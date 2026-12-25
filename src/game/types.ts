@@ -74,6 +74,7 @@ export interface GameConfig {
   lerp: number;
   diff: Difficulty;
   aiAssist: AIAssistLevel;
+  weight: number;
   mood: StadiumMood;
 }
 
@@ -425,6 +426,7 @@ export const DEFAULT_CONFIG: GameConfig = {
   lerp: 0.09,
   diff: 'Hard',
   aiAssist: 'Pro',
+  weight: 1.15,
   mood: 'Night',
 };
 

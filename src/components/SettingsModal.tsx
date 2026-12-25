@@ -125,6 +125,59 @@ export function SettingsModal({
                 </p>
               </div>
 
+              {/* Player Weight & Pace Feel */}
+              <div className="flex flex-col gap-2.5 bg-[#0d1828] border border-white/15 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-widest text-slate-200">
+                    Player Weight
+                  </span>
+                  <span className="font-display font-bold text-sm text-emerald-300 tabular-nums">
+                    {cfg.weight.toFixed(2)}x ·{' '}
+                    {cfg.weight <= 0.92
+                      ? 'Light'
+                      : cfg.weight <= 1.07
+                        ? 'Balanced'
+                        : cfg.weight <= 1.24
+                          ? 'Match'
+                          : 'Heavy'}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Player Weight"
+                  min={0.7}
+                  max={1.5}
+                  step={0.05}
+                  value={cfg.weight}
+                  onChange={(e) => onUpdateConfig({ weight: Number(e.target.value) })}
+                  className="pitch-slider"
+                />
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[
+                    { label: 'Light', val: 0.85 },
+                    { label: 'Balanced', val: 1.0 },
+                    { label: 'Match', val: 1.15 },
+                    { label: 'Heavy', val: 1.35 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => onUpdateConfig({ weight: preset.val })}
+                      className={`py-1.5 text-[11px] font-bold border cursor-pointer transition-colors ${
+                        Math.abs(cfg.weight - preset.val) < 0.03
+                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                          : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Higher weight adds heavier stride inertia and slightly calmer top speed while keeping cleat grip planted.
+                </p>
+              </div>
+
               {/* Camera Presets */}
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-bold uppercase tracking-widest text-slate-400">

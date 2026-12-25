@@ -50,9 +50,11 @@ export function teamOvrSummary(team: TeamDef): { ovr: number; atk: number; mid: 
  * max velocity as a player dribbling the ball with the same pace stat.
  * No artificial dribble slowdown penalty creating unbalanced chases.
  */
-export function computeMaxSpeed(pac: number, _dri: number, sprinting: boolean, _hasBall: boolean): number {
+export function computeMaxSpeed(pac: number, _dri: number, sprinting: boolean, _hasBall: boolean, weightScale = 1): number {
   const paceMult = pSt(pac);
-  return C.pl.spd * paceMult * (sprinting ? C.pl.sprint : 1);
+  const wScale = clamp(weightScale, 0.65, 1.65);
+  const weightSpd = clamp(1.0 - (wScale - 1) * 0.24, 0.80, 1.10);
+  return C.pl.spd * paceMult * weightSpd * (sprinting ? C.pl.sprint : 1);
 }
 
 export interface BallPhysicsState {
@@ -298,30 +300,34 @@ function predictReceiverPoint(
   const runDirX = sp > 25 ? mate.vx / sp : Math.cos(mate.fac);
   const runDirY = sp > 25 ? mate.vy / sp : Math.sin(mate.fac);
   // Subtle lead boost when teammate is actively attacking forward space
-  const isMovingForward = runDirX * atkDir > 0.2 && sp > 45;
-  const extraLead = kind === 'T' ? 42 : isMovingForward ? 26 : sp > 30 ? 14 : 0;
+  const isMovingForward = runDirX * atkDir > 0.2 && sp > 40;
+  const extraLead = kind === 'T' ? 44 : isMovingForward ? 20 : sp > 30 ? 10 : 0;
 
   let lx = mate.x + thrLead;
   let ly = mate.y;
   let flightTime = 0.35;
 
-  for (let it = 0; it < 5; it++) {
+  for (let it = 0; it < 6; it++) {
     const d = Math.hypot(lx - ballX, ly - ballY);
     if (lofted) {
-      flightTime = clamp(d / 515, 0.38, 1.18);
+      // Account subtly for aerial drag so lofted passes land on stride
+      flightTime = clamp(d / 495, 0.36, 1.22);
     } else {
       const ratio = clamp((d * K) / Math.max(280, passSpeedBase), 0, 0.78);
       flightTime = -Math.log(1 - ratio) / K;
       flightTime = clamp(flightTime, 0.08, 1.45);
     }
-    lx = mate.x + mate.vx * flightTime + thrLead + runDirX * extraLead;
-    ly = mate.y + mate.vy * flightTime + runDirY * extraLead * 0.65;
+    // Soften lateral/edge lead near touchlines so wingers receive inside the pitch
+    const nearEdgeY = mate.y < 110 || mate.y > FH - 110 ? 0.55 : 1.0;
+    const nearEdgeX = mate.x < 110 || mate.x > FW - 110 ? 0.6 : 1.0;
+    lx = mate.x + mate.vx * flightTime * 0.96 * nearEdgeX + thrLead + runDirX * extraLead * nearEdgeX;
+    ly = mate.y + mate.vy * flightTime * 0.96 * nearEdgeY + runDirY * extraLead * 0.55 * nearEdgeY;
   }
 
   // Keep target strictly inside the playable pitch margin
   return {
-    x: clamp(lx, 42, FW - 42),
-    y: clamp(ly, 42, FH - 42),
+    x: clamp(lx, 46, FW - 46),
+    y: clamp(ly, 46, FH - 46),
     flightTime,
   };
 }
@@ -409,16 +415,16 @@ export function planSmartPass(
 
     // Directional intent score:
     // If input clearly points out of bounds, relax directional weight so the ball smartly snaps to an open teammate!
-    const dirWeight = fixedAngle !== null ? 420 : hasInput && !inputPointsOut ? 340 : 120;
+    const dirWeight = fixedAngle !== null ? 440 : hasInput && !inputPointsOut ? 390 : 120;
     const dirScore = dirDot * dirWeight;
 
-    // Reward wide-open lane & receiver space; penalize blocked lane (unless chip/lofted)
+    // Reward wide-open lane & receiver space; penalize blocked lane decisively (unless chip/lofted)
     const blockPenalty =
-      kind === 'C' || kind === 'TH' ? Math.max(0, 32 - laneClear) * 1.1 : Math.max(0, 58 - laneClear) * 4.2;
-    const opennessScore = Math.min(recOpen, 180) * 0.65;
-    const forwardScore = ((pred.x - ballX) * atkDir) * (kind === 'T' ? 0.38 : 0.16);
-    const distPenalty = Math.max(0, dist - 520) * 0.28 + dist * 0.08;
-    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.3) ? 140 : 0;
+      kind === 'C' || kind === 'TH' ? Math.max(0, 30 - laneClear) * 1.0 : Math.max(0, 68 - laneClear) * 4.8;
+    const opennessScore = Math.min(recOpen, 185) * 0.78;
+    const forwardScore = ((pred.x - ballX) * atkDir) * (kind === 'T' ? 0.42 : 0.16);
+    const distPenalty = Math.max(0, dist - 520) * 0.25 + dist * 0.07;
+    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.35) ? 165 : 0;
 
     const score = dirScore + coneBonus + opennessScore + forwardScore - blockPenalty - distPenalty + gkPenalty;
     if (score > bestScore) {
@@ -462,8 +468,8 @@ export function planSmartPass(
     }
   }
 
-  // Small skill-based error only when jitter > 0 (keeps unit tests deterministic when jitter === 0)
-  const errScale = (1 - pasN) * 16 * jitter;
+  // Tight skill-based error only when jitter > 0 (keeps passes crisp & unit tests deterministic)
+  const errScale = (1 - pasN) * 6.5 * jitter;
   if (errScale > 0) {
     finalX = clamp(finalX + (Math.random() * 2 - 1) * errScale, 36, FW - 36);
     finalY = clamp(finalY + (Math.random() * 2 - 1) * errScale, 36, FH - 36);
@@ -1066,10 +1072,10 @@ export function computeAIPassTimings(diff: Difficulty): AIPassTimingProfile {
   };
 }
 
-/** Body mass scalar derived from PHY (nimble winger ~0.90, strong CB ~1.12) */
-export function computePlayerMass(phy: number): number {
+/** Body mass scalar derived from PHY and player weight config (nimble ~0.90, strong CB ~1.12, * weightScale) */
+export function computePlayerMass(phy: number, weightScale = 1): number {
   const phyN = clamp((phy - 50) / 49, 0, 1);
-  return 0.9 + phyN * 0.22;
+  return (0.9 + phyN * 0.22) * clamp(weightScale, 0.65, 1.65);
 }
 
 export interface WeightedMoveResult {
@@ -1081,7 +1087,7 @@ export interface WeightedMoveResult {
 
 /**
  * Natural weighted movement with planted-stud turf grip (ZERO drifting!):
- * - Progressive stride acceleration scaled gently by PHY mass & DRI agility
+ * - Progressive stride acceleration scaled gently by PHY mass, DRI agility & weightScale
  * - Strong lateral cleat friction removes sideways ice-skating when cutting/turning
  * - Smooth natural stopping glide when releasing controls
  */
@@ -1096,10 +1102,11 @@ export function stepWeightedVelocity(
   phy: number,
   dt: number,
   lockFacing = false,
+  weightScale = 1,
 ): WeightedMoveResult {
   const pp = C.pl;
   const dM = pSt(dri);
-  const mass = computePlayerMass(phy);
+  const mass = computePlayerMass(phy, weightScale);
   const invMass = 1 / mass;
   const mov = mx * mx + my * my > 0.04;
 
@@ -1205,12 +1212,25 @@ export function computeShotAimPreview(
   powerCharge: number,
   stick: number,
   goalX: number,
+  maxSprintSpeed = 365,
 ): ShotAimResult {
   const ct = C.ct;
   const d = Math.hypot(goalX - ballX, HH - ballY);
   const shoN = clamp((playerSho - 50) / 49, 0, 1);
   const pasN = clamp((playerPas - 50) / 49, 0, 1);
   const pw = Math.max(0.26, powerCharge);
+
+  const tgx = goalX - playerX;
+  const tgy = HH - playerY;
+  const tgl = Math.hypot(tgx, tgy) || 1;
+  const tx = tgx / tgl;
+  const ty = tgy / tgl;
+  const sp = Math.hypot(playerVx, playerVy);
+  const speedRatio = clamp(sp / Math.max(120, maxSprintSpeed), 0, 1);
+  const align = sp > 20 ? (playerVx * tx + playerVy * ty) / sp : 0;
+  const driven = speedRatio > 0.5 && align > 0.35;
+  const offBal = !driven && (speedRatio > 0.8 || (speedRatio > 0.5 && align <= 0.35));
+  const composed = speedRatio < 0.25;
 
   // Exact same target formula as fireShot!
   const targetY =
@@ -1226,9 +1246,11 @@ export function computeShotAimPreview(
   } else {
     targetH = 9 + pw * 34;
   }
+  if (driven) targetH *= 0.5;
   targetH = Math.max(2, targetH);
 
-  const force = computeShotBaseForce(playerSho, pw, d, false);
+  let force = computeShotBaseForce(playerSho, pw, d, false);
+  if (driven) force *= 1.18;
   const lat = (ballY - HH) / HH;
   const aLat = Math.abs(lat);
   const inward = lat > 0 ? -1 : 1;
@@ -1249,6 +1271,9 @@ export function computeShotAimPreview(
     if (held) { cur = held; mag *= 1 + skill * 0.42; }
     dip = Math.max(dip, 0.14 + pw * 0.28);
   }
+  if (composed) mag *= 1.25;
+  if (driven) mag *= 0.42;
+  if (offBal) mag *= 0.7;
   const spin = clamp(mag * cur * (goalX >= ballX ? 1 : -1), -2, 2);
 
   const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5);
@@ -1271,5 +1296,188 @@ export function computeShotAimPreview(
     landY,
   };
 }
+
+export interface ArcTraceResult {
+  endX: number;
+  endY: number;
+  endZ: number;
+  steps: number;
+  truncated: boolean;
+  reason: 'goal' | 'bounce' | 'bounds' | 'reach' | 'max';
+}
+
+/**
+ * Traces the ball trajectory with exact FDT steps (zero heap allocations when given scratch + pts),
+ * stopping and linearly interpolating at the first goal-line crossing, touchline/endline exit,
+ * first ground bounce, or readable preview distance cap (`maxReachPx`).
+ */
+export function traceBallArc(
+  startX: number,
+  startY: number,
+  startZ: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  spin: number,
+  dip: number,
+  knk: number,
+  scratch: BallPhysicsState,
+  ptsOut: { x: number; y: number; z: number }[],
+  opts: {
+    goalX?: number | null;
+    maxSteps?: number;
+    maxReachPx?: number;
+    stopOnBounce?: boolean;
+    minBounceStep?: number;
+  } = {},
+): ArcTraceResult {
+  const maxSteps = opts.maxSteps ?? 150;
+  const maxReachPx = opts.maxReachPx ?? Infinity;
+  const stopOnBounce = opts.stopOnBounce ?? true;
+  const minBounceStep = opts.minBounceStep ?? 6;
+  const goalX = opts.goalX ?? null;
+  const goalDir = goalX === null ? 0 : goalX > startX ? 1 : -1;
+
+  const init = () => {
+    scratch.x = startX;
+    scratch.y = startY;
+    scratch.z = startZ;
+    scratch.vx = vx;
+    scratch.vy = vy;
+    scratch.vz = vz;
+    scratch.spin = spin;
+    scratch.dip = dip;
+    scratch.knk = knk;
+    scratch.kt = 0;
+  };
+
+  init();
+  let endX = startX;
+  let endY = startY;
+  let endZ = startZ;
+  let steps = maxSteps;
+  let lastFrac = 1;
+  let reason: ArcTraceResult['reason'] = 'max';
+  let truncated = false;
+  let traveled = 0;
+
+  for (let st = 1; st <= maxSteps; st++) {
+    const px = scratch.x;
+    const py = scratch.y;
+    const pz = scratch.z;
+    const pTrav = traveled;
+    ballPhys(scratch, FDT);
+    const segLen = Math.hypot(scratch.x - px, scratch.y - py);
+    traveled += segLen;
+
+    // 1. Check goal plane crossing (exact linear interpolation onto goalX)
+    if (goalX !== null && goalDir !== 0 && (scratch.x - goalX) * goalDir >= 0) {
+      const denom = scratch.x - px;
+      const f = Math.abs(denom) > 1e-4 ? clamp((goalX - px) / denom, 0, 1) : 1;
+      endX = goalX;
+      endY = clamp(py + (scratch.y - py) * f, 0, FH);
+      endZ = Math.max(0, pz + (scratch.z - pz) * f);
+      steps = st;
+      lastFrac = f;
+      reason = 'goal';
+      break;
+    }
+
+    // 2. Check field bounds (endlines & touchlines)
+    if (scratch.x < 0 || scratch.x > FW || scratch.y < 0 || scratch.y > FH) {
+      let f = 1;
+      if (scratch.x < 0 && px > scratch.x) f = Math.min(f, px / (px - scratch.x));
+      if (scratch.x > FW && scratch.x > px) f = Math.min(f, (FW - px) / (scratch.x - px));
+      if (scratch.y < 0 && py > scratch.y) f = Math.min(f, py / (py - scratch.y));
+      if (scratch.y > FH && scratch.y > py) f = Math.min(f, (FH - py) / (scratch.y - py));
+      f = clamp(f, 0, 1);
+      endX = clamp(px + (scratch.x - px) * f, 0, FW);
+      endY = clamp(py + (scratch.y - py) * f, 0, FH);
+      endZ = Math.max(0, pz + (scratch.z - pz) * f);
+      steps = st;
+      lastFrac = f;
+      reason = 'bounds';
+      break;
+    }
+
+    // 3. Check first ground landing/bounce
+    if (stopOnBounce && st >= minBounceStep && pz > 0 && scratch.z <= 0) {
+      const f = pz > scratch.z ? clamp(pz / (pz - scratch.z), 0, 1) : 1;
+      endX = clamp(px + (scratch.x - px) * f, 0, FW);
+      endY = clamp(py + (scratch.y - py) * f, 0, FH);
+      endZ = 0;
+      steps = st;
+      lastFrac = f;
+      reason = 'bounce';
+      break;
+    }
+
+    // 4. Readable horizon cap so far-range shots don't send the marker tip off-screen
+    if (traveled >= maxReachPx) {
+      const f = segLen > 1e-4 ? clamp((maxReachPx - pTrav) / segLen, 0, 1) : 1;
+      endX = clamp(px + (scratch.x - px) * f, 0, FW);
+      endY = clamp(py + (scratch.y - py) * f, 0, FH);
+      endZ = Math.max(0, pz + (scratch.z - pz) * f);
+      steps = st;
+      lastFrac = f;
+      reason = 'reach';
+      truncated = true;
+      break;
+    }
+
+    endX = clamp(scratch.x, 0, FW);
+    endY = clamp(scratch.y, 0, FH);
+    endZ = Math.max(0, scratch.z);
+  }
+
+  // Re-sample points evenly across the exact simulated travel time [0 .. totalTime]
+  const nPts = ptsOut.length;
+  if (nPts > 0) {
+    const totalTime = ((steps - 1) + lastFrac) * FDT;
+    init();
+    let curTime = 0;
+    let prevX = startX;
+    let prevY = startY;
+    let prevZ = startZ;
+
+    for (let i = 0; i < nPts; i++) {
+      const pt = ptsOut[i];
+      if (i === nPts - 1) {
+        pt.x = endX;
+        pt.y = endY;
+        pt.z = endZ;
+        break;
+      }
+      const targetT = ((i + 1) / nPts) * totalTime;
+      while (curTime + FDT <= targetT + 1e-6) {
+        prevX = scratch.x;
+        prevY = scratch.y;
+        prevZ = scratch.z;
+        ballPhys(scratch, FDT);
+        curTime += FDT;
+      }
+      const rem = targetT - curTime;
+      if (rem > 1e-5) {
+        const px = scratch.x;
+        const py = scratch.y;
+        const pz = scratch.z;
+        ballPhys(scratch, FDT);
+        const f = clamp(rem / FDT, 0, 1);
+        pt.x = clamp(px + (scratch.x - px) * f, 0, FW);
+        pt.y = clamp(py + (scratch.y - py) * f, 0, FH);
+        pt.z = Math.max(0, pz + (scratch.z - pz) * f);
+        curTime += FDT;
+        prevX = px; prevY = py; prevZ = pz;
+      } else {
+        pt.x = clamp(scratch.x || prevX, 0, FW);
+        pt.y = clamp(scratch.y || prevY, 0, FH);
+        pt.z = Math.max(0, scratch.z ?? prevZ);
+      }
+    }
+  }
+
+  return { endX, endY, endZ, steps, truncated, reason };
+}
+
 
 

@@ -18,6 +18,7 @@ import {
   simToLine,
   stepWeightedVelocity,
   teamOvrSummary,
+  traceBallArc,
   type SimpleActor,
   type TacticalPlayerLite,
 } from './physics';
@@ -258,6 +259,93 @@ test('shot aim preview matches actual curved ball trajectory to goal line', () =
   const sim = simToLine(1120, 420, 0, aim.vx, aim.vy, aim.vz, aim.spin, aim.dip, aim.knk, FW);
   assert.equal(sim.hit, true);
   assert.ok(Math.abs(aim.landY - sim.y) < 1, 'Preview reticle must land identically on the real curved shot crossing');
+});
+
+test('configurable weightScale slows max speed and boosts inertia without re-introducing drift', () => {
+  const spdLight = computeMaxSpeed(84, 84, true, false, 0.85);
+  const spdMatch = computeMaxSpeed(84, 84, true, false, 1.15);
+  const spdHeavy = computeMaxSpeed(84, 84, true, false, 1.35);
+  assert.ok(spdLight > spdMatch && spdMatch > spdHeavy, 'Higher weight should gently reduce peak speed');
+  assert.ok(computePlayerMass(80, 1.35) > computePlayerMass(80, 1.0), 'Higher weight must increase physical mass');
+  // Off-ball and dribbling remain strictly equalized at any weight setting
+  assert.equal(computeMaxSpeed(84, 72, true, false, 1.25), computeMaxSpeed(84, 72, true, true, 1.25));
+
+  // Even at heavy weight (1.35), lateral cleat grip kills sideways drift cleanly
+  let vx = 250;
+  let vy = 0;
+  let fac = 0;
+  for (let i = 0; i < 6; i++) {
+    const step = stepWeightedVelocity(vx, vy, fac, 0, -1, 250, 84, 82, 1 / 60, false, 1.35);
+    vx = step.vx;
+    vy = step.vy;
+    fac = step.fac;
+  }
+  assert.ok(vx < 65, `Expected planted cleat grip even at heavy weight, got vx=${vx.toFixed(1)}`);
+});
+
+test('traceBallArc stops cleanly at goal plane, bounds, bounce, and maxReachPx with zero overshoot', () => {
+  const scratch = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, dip: 0, knk: 0, kt: 0 };
+  const pts = Array.from({ length: 12 }, () => ({ x: 0, y: 0, z: 0 }));
+
+  // Close-range shot hits exact goalX with zero overshoot
+  const closeAim = computeShotAimPreview(1300, 500, 0, 1290, 500, 0, 0, 85, 82, 0.65, -1, FW);
+  const closeTr = traceBallArc(1300, 500, 0, closeAim.vx, closeAim.vy, closeAim.vz, closeAim.spin, closeAim.dip, closeAim.knk, scratch, pts, {
+    goalX: FW,
+    maxSteps: 150,
+    maxReachPx: 540,
+    stopOnBounce: true,
+  });
+  assert.equal(closeTr.reason, 'goal');
+  assert.equal(closeTr.endX, FW);
+  assert.equal(pts[11].x, FW);
+  assert.equal(pts[11].y, closeTr.endY);
+
+  // Far midfield shot caps cleanly at readable maxReachPx so marker tip never goes off-screen
+  const farAim = computeShotAimPreview(760, 500, 0, 750, 500, 0, 0, 85, 82, 0.85, -1, FW);
+  const farTr = traceBallArc(760, 500, 0, farAim.vx, farAim.vy, farAim.vz, farAim.spin, farAim.dip, farAim.knk, scratch, pts, {
+    goalX: FW,
+    maxSteps: 150,
+    maxReachPx: 540,
+    stopOnBounce: true,
+  });
+  assert.equal(farTr.truncated, true);
+  assert.equal(farTr.reason, 'reach');
+  assert.ok(Math.hypot(farTr.endX - 760, farTr.endY - 500) <= 545, 'Far preview must stay within maxReachPx');
+
+  // High lob stops cleanly on the ground (endZ === 0)
+  const lobTr = traceBallArc(500, 500, 0, 320, 0, 320, 0, 0, 0, scratch, pts, {
+    goalX: null,
+    maxSteps: 120,
+    maxReachPx: 620,
+    stopOnBounce: true,
+  });
+  assert.equal(lobTr.reason, 'bounce');
+  assert.equal(lobTr.endZ, 0);
+  assert.equal(pts[11].z, 0);
+
+  // Shot aimed at sideline clamps cleanly at pitch touchline
+  const wideTr = traceBallArc(800, 80, 0, 80, -400, 140, 0, 0, 0, scratch, pts, {
+    goalX: null,
+    maxSteps: 120,
+    maxReachPx: 620,
+    stopOnBounce: true,
+  });
+  assert.equal(wideTr.reason, 'bounds');
+  assert.equal(wideTr.endY, 0);
+});
+
+test('smart pass keeps sideline wingers in bounds with tight predictive accuracy', () => {
+  const actors: SimpleActor[] = [
+    { id: 0, tm: 0, ix: 4, x: 700, y: 500, vx: 0, vy: 0, fac: 0, pas: 88, sho: 78, dri: 84, pac: 82, def: 70, off: false },
+    // Teammate sprinting up near the top touchline
+    { id: 1, tm: 0, ix: 5, x: 960, y: 95, vx: 190, vy: -90, fac: -0.4, pas: 82, sho: 82, dri: 86, pac: 90, def: 50, off: false },
+    // Blocking opponent slightly offset from the lane
+    { id: 2, tm: 1, ix: 2, x: 830, y: 310, vx: 0, vy: 0, fac: Math.PI, pas: 75, sho: 65, dri: 72, pac: 78, def: 85, off: false },
+  ];
+  const plan = planSmartPass(actors[0], 700, 500, 0.7, -0.7, 'G', 1, actors, null, 0);
+  assert.equal(plan.targetId, 1);
+  assert.ok(plan.predY >= 46 && plan.predY < 160, `Expected in-bounds lead near top winger, got predY=${plan.predY.toFixed(1)}`);
+  assert.ok(plan.predX > actors[1].x + 25 && plan.predX < FW - 46, `Expected forward stride lead, got predX=${plan.predX.toFixed(1)}`);
 });
 
 

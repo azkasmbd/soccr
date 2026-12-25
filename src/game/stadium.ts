@@ -33,47 +33,60 @@ function createPitchTextures(maxAniso: number): {
   c.height = 640;
   const g = c.getContext('2d')!;
 
-  // Deep high-contrast emerald mown grass bands so players, shadows & ball pop vividly
+  // Natural authentic UEFA stadium ryegrass (deep matte emerald, never overly bright or neon)
   for (let i = 0; i < 16; i++) {
-    g.fillStyle = i & 1 ? '#126e35' : '#0a4a21';
+    g.fillStyle = i & 1 ? '#1e5c33' : '#164928';
     g.fillRect(i * 64, 0, 65, 640);
   }
-  // Subtle cross-cut mow checkerboard sheen
+  // Delicate cross-cut mow sheen
   for (let j = 0; j < 10; j++) {
-    g.fillStyle = j & 1 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.045)';
+    g.fillStyle = j & 1 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.032)';
     g.fillRect(0, j * 64, 1024, 64);
   }
-
-  // Dense organic turf grain & micro-blade speckles
-  for (let i = 0; i < 4800; i++) {
-    const px = Math.random() * 1024;
-    const py = Math.random() * 640;
-    g.fillStyle = i % 3 === 0 ? 'rgba(220,252,231,0.055)' : i & 1 ? 'rgba(255,255,255,0.032)' : 'rgba(2,18,8,0.085)';
-    g.fillRect(px, py, i & 1 ? 2 : 1, 2);
+  // Subtle fine horizontal mower brush lines (thin natural texture)
+  for (let y = 0; y < 640; y += 4) {
+    g.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.012)' : 'rgba(0,0,0,0.016)';
+    g.fillRect(0, y, 1024, 1);
   }
 
-  // Subtle worn turf around goalmouths, penalty spots & center circle
-  const wear = (x: number, y: number, r: number, a = 0.18) => {
+  // Fine organic grass-blade & soil grain (delicate, visible up close without visual noise)
+  for (let i = 0; i < 9000; i++) {
+    const px = Math.random() * 1024;
+    const py = Math.random() * 640;
+    const mod = i % 5;
+    g.fillStyle =
+      mod === 0
+        ? 'rgba(186,214,172,0.045)'
+        : mod === 1
+          ? 'rgba(128,118,68,0.042)'
+          : mod === 2
+            ? 'rgba(6,24,11,0.095)'
+            : 'rgba(18,52,26,0.065)';
+    g.fillRect(px, py, mod === 0 ? 1 : 2, mod === 2 ? 2 : 1);
+  }
+
+  // Subtle natural turf wear around goalmouths, penalty spots & center circle
+  const wear = (x: number, y: number, r: number, a = 0.16) => {
     const gr = g.createRadialGradient(x, y, 4, x, y, r);
-    gr.addColorStop(0, `rgba(138,118,62,${a})`);
-    gr.addColorStop(1, 'rgba(138,118,62,0)');
+    gr.addColorStop(0, `rgba(118,102,56,${a})`);
+    gr.addColorStop(1, 'rgba(118,102,56,0)');
     g.fillStyle = gr;
     g.beginPath();
     g.arc(x, y, r, 0, Math.PI * 2);
     g.fill();
   };
-  wear(42, 320, 68, 0.22);
-  wear(982, 320, 68, 0.22);
-  wear(512, 320, 32, 0.12);
-  wear(148 * (1024 / FW), 320, 18, 0.16);
-  wear(1024 - 148 * (1024 / FW), 320, 18, 0.16);
+  wear(42, 320, 68, 0.24);
+  wear(982, 320, 68, 0.24);
+  wear(512, 320, 34, 0.14);
+  wear(148 * (1024 / FW), 320, 18, 0.18);
+  wear(1024 - 148 * (1024 / FW), 320, 18, 0.18);
 
-  // Crisp double-weight broadcast chalk markings
+  // Crisp realistic off-white chalk markings (high contrast without glowing glare)
   const sx = 1024 / FW;
   const sy = 640 / FH;
-  g.strokeStyle = 'rgba(255, 255, 255, 0.96)';
-  g.fillStyle = 'rgba(255, 255, 255, 0.98)';
-  g.lineWidth = 4.6;
+  g.strokeStyle = 'rgba(240, 244, 238, 0.9)';
+  g.fillStyle = 'rgba(240, 244, 238, 0.94)';
+  g.lineWidth = 4.4;
 
   g.strokeRect(5, 5, 1014, 630);
   // Technical-area coaching boxes along north touchline edge (inside texture, zero draw calls)
@@ -143,21 +156,21 @@ function createPitchTextures(maxAniso: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = Math.min(8, maxAniso);
 
-  // Procedural bump map for crisp tactile turf micro-relief
+  // Procedural bump map for subtle tactile turf blade micro-relief
   const bc = document.createElement('canvas');
   bc.width = 256;
   bc.height = 256;
   const bg = bc.getContext('2d')!;
   bg.fillStyle = '#808080';
   bg.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 6000; i++) {
-    const v = 86 + Math.floor(Math.random() * 88);
+  for (let i = 0; i < 8000; i++) {
+    const v = 90 + Math.floor(Math.random() * 80);
     bg.fillStyle = `rgb(${v},${v},${v})`;
-    bg.fillRect(Math.random() * 256, Math.random() * 256, 2, 3);
+    bg.fillRect(Math.random() * 256, Math.random() * 256, 1, 2 + (i & 1));
   }
   const bumpMap = new THREE.CanvasTexture(bc);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(10, 6);
+  bumpMap.repeat.set(14, 9);
 
   return { map, bumpMap };
 }
@@ -295,27 +308,30 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   rim.position.set(-34, 24, -28);
   scene.add(rim);
 
-  // Pitch surface
+  // Pitch surface (low envMapIntensity keeps matte grass rich and deep instead of washing out under studio reflections)
   const { map: pitchMap, bumpMap: pitchBump } = createPitchTextures(maxAniso);
+  const pitchMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: pitchMap,
+    bumpMap: pitchBump,
+    bumpScale: 0.052,
+    roughness: 0.94,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
+  });
   const pitchMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(FW * WS, FH * WS),
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: pitchMap,
-      bumpMap: pitchBump,
-      bumpScale: 0.055,
-      roughness: 0.85,
-      metalness: 0.03,
-    }),
+    pitchMat,
   );
   pitchMesh.rotation.x = -Math.PI / 2;
   pitchMesh.receiveShadow = true;
   scene.add(pitchMesh);
 
-  // Surround apron (rich deep turf frame sharpening the bright pitch edge)
+  // Surround apron (rich deep matte turf framing the pitch edge)
+  const apronMat = new THREE.MeshStandardMaterial({ color: 0x0b2618, roughness: 0.97, metalness: 0.0, envMapIntensity: 0.16 });
   const apron = new THREE.Mesh(
     new THREE.PlaneGeometry(88, 58),
-    new THREE.MeshStandardMaterial({ color: 0x072616, roughness: 0.94, metalness: 0.0 }),
+    apronMat,
   );
   apron.rotation.x = -Math.PI / 2;
   apron.position.y = -0.03;
@@ -323,9 +339,10 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   scene.add(apron);
 
   // Outer terrain extending smoothly into horizon fog
+  const outerMat = new THREE.MeshStandardMaterial({ color: 0x09131f, roughness: 0.98, metalness: 0.0, envMapIntensity: 0.12 });
   const outerGround = new THREE.Mesh(
     new THREE.PlaneGeometry(340, 260),
-    new THREE.MeshStandardMaterial({ color: 0x0d1a26, roughness: 0.95, metalness: 0.0 }),
+    outerMat,
   );
   outerGround.rotation.x = -Math.PI / 2;
   outerGround.position.y = -0.09;
@@ -661,47 +678,56 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
 
   const applyMood = (mood: StadiumMood) => {
     if (mood === 'Night') {
-      scene.background = new THREE.Color(0x070f1d);
-      scene.fog = new THREE.FogExp2(0x081222, 0.0072);
-      hemi.color.setHex(0xa8cdfc);
-      hemi.groundColor.setHex(0x0d361d);
-      hemi.intensity = 0.92;
-      sun.color.setHex(0xfff6e0);
-      sun.intensity = 2.45;
-      sun.position.set(18, 46, 24);
-      rim.color.setHex(0x60a5fa);
-      rim.intensity = 1.25;
-      coneMat.opacity = 0.24;
+      scene.background = new THREE.Color(0x050b16);
+      scene.fog = new THREE.FogExp2(0x071121, 0.0082);
+      hemi.color.setHex(0x6ea4ea);
+      hemi.groundColor.setHex(0x0a1f13);
+      hemi.intensity = 0.52;
+      sun.color.setHex(0xebf2ff);
+      sun.intensity = 1.65;
+      sun.position.set(16, 44, 22);
+      rim.color.setHex(0x4b93f5);
+      rim.intensity = 0.85;
+      coneMat.opacity = 0.28;
       floodCones.forEach((c) => (c.visible = true));
       floodBulbs.forEach((b) => (b.material = bulbMat));
-      adMat.emissiveIntensity = 0.85;
+      adMat.emissiveIntensity = 0.82;
+      pitchMat.color.setHex(0x9bb2a6);
+      apronMat.color.setHex(0x081c11);
+      outerMat.color.setHex(0x060e19);
     } else if (mood === 'Dusk') {
-      scene.background = new THREE.Color(0x211830);
-      scene.fog = new THREE.FogExp2(0x2b1e38, 0.007);
-      hemi.color.setHex(0xf9b280);
-      hemi.groundColor.setHex(0x163020);
-      hemi.intensity = 0.88;
-      sun.color.setHex(0xffcf94);
-      sun.intensity = 2.5;
-      sun.position.set(-38, 24, 24);
-      rim.color.setHex(0x93c5fd);
-      rim.intensity = 1.1;
-      coneMat.opacity = 0.14;
+      scene.background = new THREE.Color(0x2a1a35);
+      scene.fog = new THREE.FogExp2(0x3a203e, 0.0076);
+      hemi.color.setHex(0xf29f6d);
+      hemi.groundColor.setHex(0x1b2416);
+      hemi.intensity = 0.58;
+      sun.color.setHex(0xffa45b);
+      sun.intensity = 2.05;
+      sun.position.set(-40, 17, 22);
+      rim.color.setHex(0x6f94f0);
+      rim.intensity = 0.78;
+      coneMat.opacity = 0.16;
       floodCones.forEach((c) => (c.visible = true));
-      adMat.emissiveIntensity = 0.52;
+      adMat.emissiveIntensity = 0.58;
+      pitchMat.color.setHex(0xd6ad86);
+      apronMat.color.setHex(0x162115);
+      outerMat.color.setHex(0x1d1428);
     } else {
-      scene.background = new THREE.Color(0x529ce0);
-      scene.fog = new THREE.FogExp2(0x68ace6, 0.0058);
-      hemi.color.setHex(0xd8efff);
-      hemi.groundColor.setHex(0x1a542a);
-      hemi.intensity = 1.05;
-      sun.color.setHex(0xfff9ea);
-      sun.intensity = 2.25;
-      sun.position.set(22, 48, 20);
-      rim.color.setHex(0xbae6fd);
-      rim.intensity = 0.72;
+      scene.background = new THREE.Color(0x5d9fd8);
+      scene.fog = new THREE.FogExp2(0x7fb4e2, 0.0048);
+      hemi.color.setHex(0xdcf0ff);
+      hemi.groundColor.setHex(0x1f4929);
+      hemi.intensity = 0.76;
+      sun.color.setHex(0xfff5e2);
+      sun.intensity = 1.88;
+      sun.position.set(24, 46, 18);
+      rim.color.setHex(0xb8e4fb);
+      rim.intensity = 0.42;
       floodCones.forEach((c) => (c.visible = false));
-      adMat.emissiveIntensity = 0.24;
+      adMat.emissiveIntensity = 0.18;
+      pitchMat.color.setHex(0xc8d8be);
+      apronMat.color.setHex(0x153922);
+      outerMat.color.setHex(0x213b31);
     }
   };
 
