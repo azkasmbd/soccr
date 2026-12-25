@@ -38,6 +38,8 @@ export function OnlineLobbyModal({
   const [openRooms, setOpenRooms] = useState<OpenRoomInfo[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
 
+  const inRoom = net.role === 'host' || net.role === 'guest';
+
   const refreshRooms = useCallback(async () => {
     setLoadingRooms(true);
     const list = await fetchOpenRooms();
@@ -46,12 +48,11 @@ export function OnlineLobbyModal({
   }, [fetchOpenRooms]);
 
   useEffect(() => {
+    if (inRoom || net.status === 'connecting') return;
     refreshRooms();
     const t = window.setInterval(refreshRooms, 4000);
     return () => window.clearInterval(t);
-  }, [refreshRooms]);
-
-  const inRoom = net.role === 'host' || net.role === 'guest';
+  }, [refreshRooms, inRoom, net.status]);
   const connectedCount = net.slots.filter((s) => s.connected).length;
   const canStart = net.role === 'host' && connectedCount >= 2;
   const home = teams[hId] || teams[0];

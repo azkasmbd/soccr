@@ -177,19 +177,37 @@ select {
   will-change: transform;
   pointer-events: none;
   display: none;
-  width: 60px;
-  height: 7px;
-  background: rgba(7, 13, 22, 0.92);
+  width: 68px;
+  height: 8px;
+  background: rgba(7, 13, 22, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.85);
   overflow: hidden;
   z-index: 5;
   transform-origin: center;
   clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
 }
+.proj-shotbar.is-sweet {
+  border-color: #22d3ee;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.85);
+}
+.proj-shotbar .sweet-zone {
+  position: absolute;
+  left: 72%;
+  width: 14%;
+  top: 0;
+  bottom: 0;
+  background: rgba(34, 211, 238, 0.34);
+  border-left: 1px solid rgba(34, 211, 238, 0.95);
+  border-right: 1px solid rgba(250, 204, 21, 0.95);
+  pointer-events: none;
+  z-index: 2;
+}
 .proj-shotbar .fill {
+  position: relative;
   height: 100%;
   width: 0%;
   background: #34d399;
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {

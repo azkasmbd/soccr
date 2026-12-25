@@ -15,11 +15,14 @@ import {
   clamp,
   computeAIPassTimings,
   computeGKProfile,
+  computeLegMotionPose,
   computeMaxSpeed,
   computePlayerMass,
+  computeSetPieceLaunch,
   computeShotAimPreview,
   computeShotBaseForce,
   computeTeammateTacticalDecision,
+  createLegMotionPose,
   FDT,
   FH,
   FW,
@@ -30,6 +33,7 @@ import {
   GW,
   HH,
   HW,
+  isShotSweetSpot,
   ovrOf,
   planSmartPass,
   predictGKIntercept,
@@ -39,6 +43,7 @@ import {
   stepWeightedVelocity,
   traceBallArc,
   type PassKind,
+  type PassPlan,
   type SimpleActor,
 } from './physics';
 import { buildStadium, createBallTexture, type StadiumBundle } from './stadium';
@@ -230,6 +235,7 @@ export class ApexPitchEngine {
   private spDots!: THREE.InstancedMesh;
   private passArcDots!: THREE.InstancedMesh;
   private passRing!: THREE.Mesh;
+  private bounceRing!: THREE.Mesh;
   private targetRing!: THREE.Mesh;
   private aimDropLine!: THREE.Line;
   private aimDropPos = new Float32Array(6);
@@ -253,6 +259,7 @@ export class ApexPitchEngine {
   private _eu = new THREE.Euler();
   private _sc = new THREE.Vector3();
   private _cl = new THREE.Color();
+  private _legPose = createLegMotionPose();
 
   private readonly MAXP = 220;
   private parts = Array.from({ length: 220 }, () => ({
@@ -304,6 +311,11 @@ export class ApexPitchEngine {
     y: number;
     z: number;
     driven: boolean;
+    sweetCurve: boolean;
+    hasBounce: boolean;
+    bounceX: number;
+    bounceY: number;
+    reason: string;
     active: boolean;
     charge: number;
     pts: { x: number; y: number; z: number }[];
@@ -312,6 +324,11 @@ export class ApexPitchEngine {
     y: HH,
     z: 0,
     driven: false,
+    sweetCurve: false,
+    hasBounce: false,
+    bounceX: HW,
+    bounceY: HH,
+    reason: 'max',
     active: false,
     charge: 0,
     pts: Array.from({ length: 12 }, () => ({ x: HW, y: HH, z: 0 })),
@@ -617,6 +634,15 @@ export class ApexPitchEngine {
     this.passRing.visible = false;
     this.scene.add(this.passRing);
 
+    this.bounceRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.4, 0.66, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.bounceRing.rotation.x = -Math.PI / 2;
+    this.bounceRing.position.y = 0.055;
+    this.bounceRing.visible = false;
+    this.scene.add(this.bounceRing);
+
     this.targetRing = new THREE.Mesh(
       new THREE.RingGeometry(0.55, 0.88, 28),
       new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
@@ -676,9 +702,11 @@ export class ApexPitchEngine {
     });
     this.shBar = document.createElement('div');
     this.shBar.className = 'proj-shotbar';
+    const shSweet = document.createElement('div');
+    shSweet.className = 'sweet-zone';
     this.shFill = document.createElement('div');
     this.shFill.className = 'fill';
-    this.shBar.appendChild(this.shFill);
+    this.shBar.append(this.shFill, shSweet);
     this.overlayEl.appendChild(this.shBar);
   }
 
@@ -753,6 +781,25 @@ export class ApexPitchEngine {
   public setRadarCanvas(canvas: HTMLCanvasElement | null): void {
     this.radar?.dispose();
     this.radar = canvas ? new PitchRadar(canvas) : null;
+    if (this.radar && this.M.mode !== 'DEMO') {
+      for (let i = 0; i < TP; i++) {
+        const p = this.pl[i];
+        let cS = -1;
+        for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === p.id) { cS = s; break; }
+        const rd = this.radarDots[i];
+        rd.x = p.x; rd.y = p.y; rd.tm = p.tm as 0 | 1; rd.isGk = p.ix === 0; rd.off = p.off; rd.controlledSlot = cS;
+      }
+      const hTeam = this.teamO(0);
+      const aTeam = this.teamO(1);
+      this.radar.draw({
+        homeColor: hTeam.primary,
+        awayColor: aTeam.primary,
+        sidesSwapped: this.M.swp,
+        ballX: this.bl.x,
+        ballY: this.bl.y,
+        players: this.radarDots,
+      });
+    }
   }
 
   private onPointerDown = () => SFX.unlock();
@@ -1281,7 +1328,7 @@ export class ApexPitchEngine {
       },
     );
 
-    // Trace full trajectory toward goal without truncating mid-pitch on first ground skim
+    // Trace full trajectory accurately without truncating early mid-flight
     const tr = traceBallArc(
       this.bl.x,
       this.bl.y,
@@ -1296,8 +1343,8 @@ export class ApexPitchEngine {
       this.pGuideTarget.pts,
       {
         goalX,
-        maxSteps: 165,
-        maxReachPx: 880,
+        maxSteps: 210,
+        maxReachPx: 1400,
         stopOnBounce: false,
       },
     );
@@ -1307,6 +1354,11 @@ export class ApexPitchEngine {
     this.pGuideTarget.z = tr.endZ;
     this.pGuideTarget.active = true;
     this.pGuideTarget.driven = aim.driven;
+    this.pGuideTarget.sweetCurve = aim.sweetCurve;
+    this.pGuideTarget.hasBounce = tr.hasBounce;
+    this.pGuideTarget.bounceX = tr.bounceX;
+    this.pGuideTarget.bounceY = tr.bounceY;
+    this.pGuideTarget.reason = tr.reason;
     this.pGuideTarget.charge = shooter.chT;
   }
 
@@ -1586,7 +1638,7 @@ export class ApexPitchEngine {
       },
     );
 
-    const { heel, bike, driven, spin, dip, knk, force } = aim;
+    const { heel, bike, driven, sweetCurve, spin, dip, knk, force } = aim;
     const tY = aim.targetY + (Math.random() * 2 - 1) * aim.scatterY;
     const tH = Math.max(2, aim.targetH + (Math.random() * 2 - 1) * aim.scatterH);
 
@@ -1596,10 +1648,10 @@ export class ApexPitchEngine {
     if (bike) sol.vz = Math.min(sol.vz + 30, 470);
     this.bl.vx = sol.vx; this.bl.vy = sol.vy; this.bl.vz = sol.vz;
     this.bl.spin = spin; this.bl.dip = dip; this.bl.knk = knk; this.bl.kt = 0;
-    this.bl.cvT = Math.abs(spin) > 0.15 ? 1.1 : 0.5; this.bl.cvDelay = 0.18; this.bl.cvS = sl;
+    this.bl.cvT = Math.abs(spin) > 0.15 ? 1.15 : 0.5; this.bl.cvDelay = 0.18; this.bl.cvS = sl;
     this.bl.pCd = 0.2; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.hdr = air; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
-    this.bl.trCol = knk ? 0xe879f9 : driven ? 0xf59e0b : Math.abs(spin) > 0.55 ? 0x38bdf8 : air ? 0xfacc15 : 0xfb923c;
+    this.bl.trCol = knk ? 0xe879f9 : sweetCurve ? 0x22d3ee : driven ? 0xf59e0b : Math.abs(spin) > 0.55 ? 0x38bdf8 : air ? 0xfacc15 : 0xfb923c;
 
     p.noT = 0.32; p.kA = 0.34; p.kDir = 1;
     this.M.st.sh[p.tm]++;
@@ -1617,14 +1669,15 @@ export class ApexPitchEngine {
         this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0xfacc15, 2.2);
       } else if (air) {
         p.z = Math.max(p.z, 10); p.vz = 135; p.hVP += 12;
-        this.pop(p.x, p.y, 46, 'VOLLEY!', '#facc15');
+        this.pop(p.x, p.y, 46, sweetCurve ? 'SWEET VOLLEY!' : 'VOLLEY!', sweetCurve ? '#22d3ee' : '#facc15');
         this.hitstop = 0.035; this.addSh(5.5); SFX.kick(0.95, true);
-        this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0xfacc15, 1.9);
+        this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, sweetCurve ? 0x22d3ee : 0xfacc15, 1.9);
       } else {
         p.hVP += 9 * pw;
         if (pw > 0.68) { this.addSh(3.8); this.triggerShock(this.bl.x, this.bl.y, 3, this.bl.trCol, 1.45); }
         SFX.kick(pw, driven);
         if (knk) this.pop(p.x, p.y, 44, 'KNUCKLE!', '#e879f9');
+        else if (sweetCurve) this.pop(p.x, p.y, 46, 'SWEET CURVE!', '#22d3ee');
         else if (driven) this.pop(p.x, p.y, 44, 'DRIVEN!', '#f59e0b');
         else if (Math.abs(spin) > 0.6) this.pop(p.x, p.y, 44, 'CURVE!', '#38bdf8');
       }
@@ -1634,9 +1687,9 @@ export class ApexPitchEngine {
     this.burst(this.bl.x, this.bl.y, this.bl.z + 4, air ? 16 : 9, 160, 105, 0.36, 3.6, this.bl.trCol, 2);
   }
 
-  private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null): void {
-    const jitter = sl >= 0 ? 0.3 : 0.6;
-    const plan = planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter);
+  private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null, fixedPlan: PassPlan | null = null): void {
+    const jitter = fixedPlan ? 0 : sl >= 0 ? 0.3 : 0.6;
+    const plan = fixedPlan ?? planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter);
     this.bl.ow = -1;
     this.bl.vx = plan.vx;
     this.bl.vy = plan.vy;
@@ -2501,11 +2554,6 @@ export class ApexPitchEngine {
     this.syncEdges();
   }
 
-  private fkLaunch(sp: { ang: number; cur: number }, pw: number) {
-    const f = 370 + pw * 560;
-    return { vx: Math.cos(sp.ang) * f, vy: Math.sin(sp.ang) * f, vz: 30 + pw * pw * 300 + Math.abs(sp.cur) * 25 };
-  }
-
   private strikePen(tk: PlayerEnt, aY: number, aZ: number, pw: number, type: number): void {
     const gx = this.M.mode === 'PENALTY' ? FW : FW - this.gXOf(tk.tm);
     const shoN = clamp((tk.sho - 50) / 49, 0, 1);
@@ -2545,23 +2593,35 @@ export class ApexPitchEngine {
     if (sp.tp === 'PENALTY') {
       this.strikePen(tk, sp.aY, sp.aZ, type === 'S' ? pw : 0.62, type === 'C' ? 1 : type === 'G' || type === 'T' ? 2 : 0);
       this.keeperGuess(this.pl[(1 - sp.tm) * TS]);
-    } else if (type === 'S' && sp.tp !== 'THROW_IN') {
-      const f = this.fkLaunch(sp, pw);
-      const shoN = clamp((tk.sho - 50) / 49, 0, 1);
-      const e = (Math.random() - 0.5) * (0.05 - shoN * 0.035 + Math.max(0, pw - 0.85) * 0.28);
-      const c = Math.cos(e); const s = Math.sin(e);
-      this.clrPL(); this.bl.ow = -1;
-      this.bl.vx = f.vx * c - f.vy * s; this.bl.vy = f.vx * s + f.vy * c; this.bl.vz = f.vz;
-      this.bl.spin = sp.cur; this.bl.dip = Math.abs(sp.cur) * 0.25; this.bl.knk = 0;
-      this.bl.cvT = 1.1; this.bl.cvS = hs; this.bl.pCd = 0.14; this.bl.ltT = tk.tm; this.bl.ltI = tk.id;
-      this.bl.sX = this.bl.x; this.bl.sh = 1.6; this.bl.beat = -1;
-      tk.kA = 0.34; tk.noT = 0.35; this.M.st.sh[tk.tm]++;
-      SFX.kick(Math.max(0.5, pw), true); this.addSh(2 + pw * 4);
-      for (let i = 0; i < TP; i++) if (this.pl[i].wall && this.pl[i].z <= 0) this.pl[i].vz = 165;
+    } else if (sp.tp === 'THROW_IN' || sp.tp === 'CORNER' || sp.tp === 'FREE_KICK') {
+      const mode: 'S' | 'G' | 'T' | 'C' = type === 'S' ? 'S' : type === 'C' ? 'C' : type === 'T' ? 'T' : 'G';
+      const launch = computeSetPieceLaunch(sp.tp, tk, sp.x, sp.y, sp.ang, sp.cur, pw, this.aDir(sp.tm), this.pl, mode);
+      if (!launch.isPass) {
+        const shoN = clamp((tk.sho - 50) / 49, 0, 1);
+        const errMul = launch.sweetCurve ? 0.15 : 1.0;
+        const e = (Math.random() - 0.5) * (0.042 - shoN * 0.03 + Math.max(0, pw - 0.85) * 0.24) * errMul;
+        const c = Math.cos(e); const s = Math.sin(e);
+        this.clrPL(); this.bl.ow = -1;
+        this.bl.vx = launch.vx * c - launch.vy * s;
+        this.bl.vy = launch.vx * s + launch.vy * c;
+        this.bl.vz = launch.vz;
+        this.bl.spin = launch.spin; this.bl.dip = launch.dip; this.bl.knk = 0;
+        this.bl.cvT = 1.15; this.bl.cvS = hs; this.bl.pCd = 0.14; this.bl.ltT = tk.tm; this.bl.ltI = tk.id;
+        this.bl.sX = this.bl.x; this.bl.sh = 1.6; this.bl.beat = -1;
+        this.bl.trCol = launch.sweetCurve ? 0x22d3ee : Math.abs(launch.spin) > 0.55 ? 0x38bdf8 : 0xfb923c;
+        tk.kA = 0.34; tk.noT = 0.35; this.M.st.sh[tk.tm]++;
+        SFX.kick(Math.max(0.5, pw), true); this.addSh(2 + pw * 4);
+        if (launch.sweetCurve) this.pop(tk.x, tk.y, 46, 'SWEET CURVE!', '#22d3ee');
+        for (let i = 0; i < TP; i++) if (this.pl[i].wall && this.pl[i].z <= 0) this.pl[i].vz = 165;
+      } else {
+        this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), launch.passKind, hs, sp.ang, launch.passPlan);
+        this.bl.vx = launch.vx; this.bl.vy = launch.vy; this.bl.vz = launch.vz;
+        if (launch.spin && launch.passKind !== 'TH') { this.bl.spin = launch.spin; this.bl.cvT = 1; }
+      }
     } else {
-      const kind: PassKind = sp.tp === 'THROW_IN' ? 'TH' : type === 'C' || (sp.tp === 'CORNER' && type !== 'G' && type !== 'T') ? 'C' : type === 'T' ? 'T' : 'G';
+      const kind: PassKind = type === 'C' ? 'C' : type === 'T' ? 'T' : 'G';
       this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), kind, hs, sp.ang);
-      if (sp.cur && kind !== 'TH') { this.bl.spin = sp.cur * (kind === 'C' ? 0.75 : 0.4); this.bl.cvT = 1; }
+      if (sp.cur) { this.bl.spin = sp.cur * (kind === 'C' ? 0.75 : 0.4); this.bl.cvT = 1; }
     }
     if (dbl) this.bl.dt = sp.tk;
   }
@@ -2997,6 +3057,8 @@ export class ApexPitchEngine {
     st: number,
     str: number,
     speed: number,
+    vx: number,
+    vy: number,
     hp: number,
     hr: number,
     hdR: number,
@@ -3021,20 +3083,16 @@ export class ApexPitchEngine {
     const hasBall = !isReplay && this.bl.ow === p.id;
     const breath = Math.sin(animT * 2.8 + idx * 0.9) * 0.014;
     const sL = Math.sin(str);
-    const cL = Math.cos(str);
-    const sR = -sL;
-    const cR = -cL;
 
-    // Grounded FC-Mobile-inspired vertical bounce, pelvis roll & counter-rotation
-    const hipLift = stride ? Math.abs(sL) * 0.036 * sp01 : 0;
-    rig.hipPivot.position.y = 0.86 + hipLift + breath * 0.16;
-    const pelvisYaw = stride ? -sL * 0.11 * sp01 : 0;
-    const hipDrop = stride ? cL * 0.034 * sp01 : 0;
-    rig.hipPivot.rotation.set(clamp(hr * 0.25, -0.14, 0.14) + hipDrop, pelvisYaw, clamp(-hp * 0.14, -0.1, 0.1));
+    const leg = computeLegMotionPose(vx, vy, facAng, str, hr, animT, idx, kA, heel, bk, st, hasBall, this._legPose);
+
+    // Grounded FC-Mobile-inspired vertical bounce, pelvis roll & multi-directional hip dynamics
+    rig.hipPivot.position.y = 0.86 + leg.hipLift + breath * 0.16;
+    rig.hipPivot.rotation.set(leg.hipRoll + leg.hipDrop, leg.pelvisYaw, clamp(-hp * 0.14, -0.1, 0.1));
 
     const kickTwist = kA > 0 ? Math.sin((kA / 0.34) * Math.PI) * 0.46 : 0;
-    const torsoYaw = stride ? sL * 0.21 * sp01 : 0;
-    const sprintLean = stride ? (hasBall ? 0.045 : 0.085) * sp01 : 0.025;
+    const torsoYaw = leg.isMoving ? sL * 0.21 * sp01 : 0;
+    const sprintLean = leg.isMoving ? (hasBall ? 0.045 : 0.085) * sp01 : 0.025;
     const crouch = !isReplay && p.isCh ? 0.1 : p.ix === 0 && st === SN && speed < 40 ? 0.07 : 0;
     rig.torsoPivot.rotation.set(
       clamp(hr * 0.62, -0.28, 0.28),
@@ -3054,50 +3112,14 @@ export class ApexPitchEngine {
     const headPitchFix = hasBall ? -0.05 : -rig.torsoPivot.rotation.z * 0.65;
     rig.neckPivot.rotation.set(clamp(hdR * 0.5, -0.24, 0.24), headYaw, -(isReplay ? hp * 0.24 : p.hdP * 0.4) + headPitchFix);
 
-    rig.bootL.rotation.z = 0;
-    rig.bootR.rotation.z = 0;
+    // Apply full 2-axis hip / knee / boot kinematics (sagittal pitch .z + lateral left/right abduction .x)
+    rig.hipL.rotation.set(leg.hipLX, 0, leg.hipLZ);
+    rig.kneeL.rotation.set(leg.kneeLX, 0, leg.kneeLZ);
+    rig.bootL.rotation.set(leg.bootLX, 0, leg.bootLZ);
 
-    if (st === SKN) {
-      rig.hipL.rotation.z = -0.3; rig.kneeL.rotation.z = -0.7;
-      rig.hipR.rotation.z = 0.4; rig.kneeR.rotation.z = -0.9;
-    } else if (st === SSL) {
-      rig.hipL.rotation.z = 1.15; rig.kneeL.rotation.z = -0.12;
-      rig.hipR.rotation.z = -0.25; rig.kneeR.rotation.z = -1.28;
-    } else if (st === SDV) {
-      rig.hipL.rotation.z = -0.15; rig.kneeL.rotation.z = -0.3;
-      rig.hipR.rotation.z = 0.15; rig.kneeR.rotation.z = -0.35;
-    } else if (heel > 0) {
-      const k = Math.sin((1 - heel / 0.36) * Math.PI);
-      rig.hipR.rotation.z = -k * 1.18; rig.kneeR.rotation.z = -k * 0.68;
-      rig.hipL.rotation.z = 0.24 * k; rig.kneeL.rotation.z = -0.25 * k;
-    } else if (kA > 0) {
-      const k = Math.sin((kA / 0.34) * Math.PI);
-      rig.hipR.rotation.z = k * 1.28; rig.kneeR.rotation.z = -0.14 - (1 - k) * 0.44;
-      rig.hipL.rotation.z = -0.34 * k; rig.kneeL.rotation.z = -0.28 * k;
-      rig.bootR.rotation.z = -0.24 * k;
-    } else if (bk > 0) {
-      rig.hipR.rotation.z = 1.12; rig.kneeR.rotation.z = -0.2;
-      rig.hipL.rotation.z = -0.62; rig.kneeL.rotation.z = -0.92;
-    } else if (stride) {
-      const runAmp = (hasBall ? 0.54 : 0.7) * (0.45 + 0.55 * Math.min(1.1, spNorm));
-      rig.hipL.rotation.z = sL * runAmp + 0.08 * sp01;
-      rig.hipR.rotation.z = sR * runAmp + 0.08 * sp01;
-
-      const fwdFlexL = Math.pow(Math.max(0, cL), 0.85) * (0.58 + 0.26 * sp01);
-      const trailFlexL = Math.max(0, -sL) * (0.2 + 0.16 * sp01);
-      rig.kneeL.rotation.z = -clamp(0.08 + fwdFlexL + trailFlexL * 0.62, 0.08, 1.15);
-
-      const fwdFlexR = Math.pow(Math.max(0, cR), 0.85) * (0.58 + 0.26 * sp01);
-      const trailFlexR = Math.max(0, -sR) * (0.2 + 0.16 * sp01);
-      rig.kneeR.rotation.z = -clamp(0.08 + fwdFlexR + trailFlexR * 0.62, 0.08, 1.15);
-
-      rig.bootL.rotation.z = clamp(-sL * 0.25 * sp01 - cL * 0.06 * sp01, -0.35, 0.24);
-      rig.bootR.rotation.z = clamp(-sR * 0.25 * sp01 - cR * 0.06 * sp01, -0.35, 0.24);
-    } else {
-      const shift = Math.sin(animT * 2.0 + idx * 1.37) * 0.04;
-      rig.hipL.rotation.z = 0.06 + shift; rig.kneeL.rotation.z = -0.11;
-      rig.hipR.rotation.z = -0.05 - shift; rig.kneeR.rotation.z = -0.11;
-    }
+    rig.hipR.rotation.set(leg.hipRX, 0, leg.hipRZ);
+    rig.kneeR.rotation.set(leg.kneeRX, 0, leg.kneeRZ);
+    rig.bootR.rotation.set(leg.bootRX, 0, leg.bootRZ);
 
     if (celT > 0 && st === SN) {
       const pump = Math.sin(animT * 14 + idx) * 0.26;
@@ -3208,6 +3230,7 @@ export class ApexPitchEngine {
       const np = this.nps[i];
       let px: number; let py: number; let pz: number; let fc: number; let st: number;
       let hp: number; let hr: number; let hdR: number; let str: number; let bk: number; let heel: number; let par: number; let spd: number;
+      let vx: number; let vy: number;
       let kA: number; let celT: number; let gkD: number; let kdT: number; let feintT: number;
       if (isR) {
         const o1 = rB + 8 + i * this.RSTR;
@@ -3235,6 +3258,13 @@ export class ApexPitchEngine {
         heel = this.rBuf[o1 + 10];
         par = this.rBuf[o1 + 11];
         spd = this.rBuf[o1 + 12] + (this.rBuf[o2 + 12] - this.rBuf[o1 + 12]) * rFr;
+        if (o2 !== o1) {
+          vx = (this.rBuf[o2] - this.rBuf[o1]) / FDT;
+          vy = (this.rBuf[o2 + 1] - this.rBuf[o1 + 1]) / FDT;
+        } else {
+          vx = Math.cos(fc) * spd;
+          vy = Math.sin(fc) * spd;
+        }
         kA = this.rBuf[o1 + 13];
         celT = this.rBuf[o1 + 14];
         gkD = this.rBuf[o1 + 15];
@@ -3249,7 +3279,7 @@ export class ApexPitchEngine {
         }
         px = p.px + (p.x - p.px) * al; py = p.py + (p.y - p.py) * al; pz = p.pz + (p.z - p.pz) * al;
         fc = p.fac; st = p.state; hp = p.hP; hr = p.hR; hdR = p.hdR;
-        str = p.str; bk = p.bicT; heel = p.heelT; par = p.parT; spd = Math.hypot(p.vx, p.vy);
+        str = p.str; bk = p.bicT; heel = p.heelT; par = p.parT; vx = p.vx; vy = p.vy; spd = Math.hypot(vx, vy);
         kA = p.kA; celT = p.celT; gkD = p.gkD; kdT = p.kdT; feintT = p.feintT;
       }
 
@@ -3264,7 +3294,7 @@ export class ApexPitchEngine {
       rg.root.rotation.set(rX, rY, rZ, 'YXZ');
 
       const animT = isR ? this.rCur * 0.025 : this.M.t;
-      this.animateCharacterRig(rg, p, st, str, spd, hp, hr, hdR, bk, heel, par, isR, i, kA, celT, feintT, bx, by, animT, px, py, fc);
+      this.animateCharacterRig(rg, p, st, str, spd, vx, vy, hp, hr, hdR, bk, heel, par, isR, i, kA, celT, feintT, bx, by, animT, px, py, fc);
       rg.cardMesh.visible = !isR && p.yl > 0;
 
       rg.shadowMesh.visible = true;
@@ -3314,13 +3344,18 @@ export class ApexPitchEngine {
         this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
         const sx = Math.round((this._v.x * 0.5 + 0.5) * vw);
         const sy = Math.round((-this._v.y * 0.5 + 0.5) * vh + 18);
+        const sweet = isShotSweetSpot(p.chT);
         this.shBar.style.display = 'block';
+        this.shBar.classList.toggle('is-sweet', sweet);
         this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, 0)`;
         this.shFill.style.width = `${Math.round(p.chT * 100)}%`;
-        this.shFill.style.background = p.chT > 0.78 ? '#ef4444' : p.chT > 0.45 ? '#f59e0b' : '#34d399';
+        this.shFill.style.background = sweet ? '#22d3ee' : p.chT > 0.78 ? '#ef4444' : p.chT > 0.45 ? '#f59e0b' : '#34d399';
       }
     }
-    if (!bSh) this.shBar.style.display = 'none';
+    if (!bSh) {
+      this.shBar.style.display = 'none';
+      this.shBar.classList.remove('is-sweet');
+    }
 
     // Incoming pass landing ring
     this.passRing.visible = !isR && this.M.pL.a && this.bl.ow < 0;
@@ -3334,14 +3369,19 @@ export class ApexPitchEngine {
     const pg = this.pGuideTarget;
     const pgShow = !isR && pg.active;
     this.targetRing.visible = pgShow;
+    this.bounceRing.visible = pgShow && pg.hasBounce && pg.reason !== 'bounce';
     if (pgShow) {
-      const aimColor = pg.charge > 0.78 ? 0xef4444 : pg.charge > 0.45 ? 0xf59e0b : 0x34d399;
+      const aimColor = pg.sweetCurve ? 0x22d3ee : pg.charge > 0.78 ? 0xef4444 : pg.charge > 0.45 ? 0xf59e0b : 0x34d399;
       const gx = wx(pg.x);
       const gz = wz(pg.y);
       const gy = Math.max(0.18, wy(pg.z) + 0.14);
       this.targetRing.position.set(gx, 0.08, gz);
       (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
       (this.passArcDots.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
+      if (this.bounceRing.visible) {
+        this.bounceRing.position.set(wx(pg.bounceX), 0.065, wz(pg.bounceY));
+        (this.bounceRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
+      }
       for (let i = 0; i < 12; i++) {
         const pt = pg.pts[i];
         this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.14), wz(pt.y));
@@ -3382,57 +3422,59 @@ export class ApexPitchEngine {
       this.shockMat.opacity = Math.max(0, (1 - k) * 0.85);
     }
 
-    // Set-piece arc preview (dirty-guarded, exact landing/goal/bounds termination!)
+    // Set-piece arc preview: IDENTICAL computeSetPieceLaunch() solver as takeSP()!
     let spH = false;
     if (!isR && this.cfg.passGuide && this.M.ph === 'SET_PIECE' && this.M.sp.tp !== 'PENALTY') {
       for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === this.M.sp.tk) spH = true;
     }
     if (spH) {
       const S = this.M.sp;
-      let svx = 0; let svy = 0; let svz = 0;
-      if (S.tp === 'THROW_IN') { svx = Math.cos(S.ang) * 420; svy = Math.sin(S.ang) * 420; svz = 220; }
-      else if (S.tp === 'CORNER') { svx = Math.cos(S.ang) * 430; svy = Math.sin(S.ang) * 430; svz = C.ct.chZ; }
-      else { const f = this.fkLaunch(S, Math.max(0.26, S.ch || 0.55)); svx = f.vx; svy = f.vy; svz = f.vz; }
-      const spin = S.tp === 'THROW_IN' ? 0 : S.cur * (S.tp === 'CORNER' ? 0.75 : 1);
-      const dip = S.tp === 'FREE_KICK' ? Math.abs(S.cur) * 0.25 : 0;
-      const tr = traceBallArc(
-        S.x, S.y, 0, svx, svy, svz, spin, dip, 0,
-        this._simBall,
-        this._spPts,
-        {
-          goalX: S.tp === 'FREE_KICK' ? (FW - this.gXOf(S.tm)) : null,
-          maxSteps: 110,
-          maxReachPx: 620,
-          stopOnBounce: true,
-          minBounceStep: 8,
-        },
-      );
-      for (let i = 0; i < 22; i++) {
-        const pt = this._spPts[i];
-        this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
-        this._q.identity();
-        const sc = i === 21 ? 1.15 : 0.92 - (i / 22) * 0.36;
-        this._sc.set(sc, sc, sc);
-        this._m4.compose(this._v, this._q, this._sc);
-        this.spDots.setMatrixAt(i, this._m4);
-      }
-      this.spDots.instanceMatrix.needsUpdate = true;
-      if (!pgShow) {
-        const sx = wx(tr.endX); const sz = wz(tr.endY);
-        this.targetRing.position.set(sx, 0.08, sz);
-        (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(0x34d399);
-        this.targetRing.visible = true;
-        if (tr.endZ > 6) {
-          this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
-          this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(tr.endZ) + 0.16); this.aimDropPos[5] = sz;
-          (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-          (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(0x34d399);
-          this.aimDropLine.visible = true;
-        } else {
-          this.aimDropLine.visible = false;
+      const spTp = S.tp;
+      if (spTp === 'THROW_IN' || spTp === 'CORNER' || spTp === 'FREE_KICK') {
+        const tk = this.pl[S.tk];
+        const spMode: 'S' | 'G' | 'C' = spTp !== 'THROW_IN' && S.ch > 0 ? 'S' : spTp === 'CORNER' ? 'C' : 'G';
+        const launch = computeSetPieceLaunch(spTp, tk, S.x, S.y, S.ang, S.cur, Math.max(0.26, S.ch || 0.55), this.aDir(S.tm), this.pl, spMode);
+        const tr = traceBallArc(
+          S.x, S.y, 0, launch.vx, launch.vy, launch.vz, launch.spin, launch.dip, 0,
+          this._simBall,
+          this._spPts,
+          {
+            goalX: spTp === 'FREE_KICK' && !launch.isPass ? (FW - this.gXOf(S.tm)) : null,
+            maxSteps: 210,
+            maxReachPx: 1400,
+            stopOnBounce: true,
+            minBounceStep: 6,
+          },
+        );
+        const spCol = launch.sweetCurve ? 0x22d3ee : 0x34d399;
+        (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(spCol);
+        for (let i = 0; i < 22; i++) {
+          const pt = this._spPts[i];
+          this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
+          this._q.identity();
+          const sc = i === 21 ? 1.15 : 0.92 - (i / 22) * 0.36;
+          this._sc.set(sc, sc, sc);
+          this._m4.compose(this._v, this._q, this._sc);
+          this.spDots.setMatrixAt(i, this._m4);
         }
+        this.spDots.instanceMatrix.needsUpdate = true;
+        if (!pgShow) {
+          const sx = wx(tr.endX); const sz = wz(tr.endY);
+          this.targetRing.position.set(sx, 0.08, sz);
+          (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(spCol);
+          this.targetRing.visible = true;
+          if (tr.endZ > 6) {
+            this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
+            this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(tr.endZ) + 0.16); this.aimDropPos[5] = sz;
+            (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+            (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(spCol);
+            this.aimDropLine.visible = true;
+          } else {
+            this.aimDropLine.visible = false;
+          }
+        }
+        this._lastSpActive = true;
       }
-      this._lastSpActive = true;
     } else if (this._lastSpActive) {
       this._m4.makeScale(0, 0, 0);
       for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, this._m4);

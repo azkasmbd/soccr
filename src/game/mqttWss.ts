@@ -2,10 +2,17 @@ import type { OpenRoomInfo } from './types';
 
 export const ROOM_TOPIC_PREFIX = 'soccr-vercel/v1';
 
-export const CLOUD_MQTT_BROKERS = [
-  'wss://broker.emqx.io:8084/mqtt',
-  'wss://broker.hivemq.com:8884/mqtt',
-] as const;
+export interface CloudMqttBrokerSpec {
+  url: string;
+  username?: string;
+  password?: string;
+}
+
+export const CLOUD_MQTT_BROKERS: readonly CloudMqttBrokerSpec[] = [
+  { url: 'wss://broker.emqx.io:8084/mqtt' },
+  { url: 'wss://public.cloud.shiftr.io', username: 'public', password: 'public' },
+  { url: 'wss://broker.hivemq.com:8884/mqtt' },
+];
 
 const utf8Enc = new TextEncoder();
 const utf8Dec = new TextDecoder();
@@ -58,7 +65,13 @@ export interface MqttWillSpec {
   retain?: boolean;
 }
 
-export function encodeConnect(clientId: string, keepAliveSec = 30, will?: MqttWillSpec): Uint8Array {
+export function encodeConnect(
+  clientId: string,
+  keepAliveSec = 30,
+  will?: MqttWillSpec,
+  username?: string,
+  password?: string,
+): Uint8Array {
   const proto = encodeUtf8Field('MQTT');
   const level = 0x04; // MQTT 3.1.1
   let flags = 0x02; // Clean Session
@@ -66,6 +79,9 @@ export function encodeConnect(clientId: string, keepAliveSec = 30, will?: MqttWi
     flags |= 0x04; // Will Flag
     if (will.retain) flags |= 0x20; // Will Retain
   }
+  if (username) flags |= 0x80; // Username Flag
+  if (password) flags |= 0x40; // Password Flag
+
   const keepAlive = new Uint8Array([(keepAliveSec >> 8) & 0xff, keepAliveSec & 0xff]);
   const parts: Uint8Array[] = [proto, new Uint8Array([level, flags]), keepAlive, encodeUtf8Field(clientId)];
 
@@ -77,6 +93,8 @@ export function encodeConnect(clientId: string, keepAliveSec = 30, will?: MqttWi
     wp.set(will.payload, 2);
     parts.push(wp);
   }
+  if (username) parts.push(encodeUtf8Field(username));
+  if (password) parts.push(encodeUtf8Field(password));
 
   return buildPacket(0x10, concatBytes(parts));
 }
@@ -136,7 +154,7 @@ export function parseMqttPacket(firstByte: number, body: Uint8Array): DecodedMqt
     if (offset > body.length) return { kind: 'OTHER', type: pktType };
     const topic = utf8Dec.decode(body.subarray(2, offset));
     const qos = (firstByte >> 1) & 0x03;
-    if (qos > 0) offset += 2; // Skip 2-byte Packet Identifier when QoS > 0
+    if (qos > 0) offset += 2;
     const payloadText = offset <= body.length ? utf8Dec.decode(body.subarray(offset)) : '';
     return {
       kind: 'PUBLISH',
@@ -230,6 +248,10 @@ export function topicRoomSnap(code: string): string {
   return `${ROOM_TOPIC_PREFIX}/r/${code}/snap`;
 }
 
+export function topicRoomMeta(code: string): string {
+  return `${ROOM_TOPIC_PREFIX}/r/${code}/meta`;
+}
+
 export function topicRoomRes(code: string, clientId: string): string {
   return `${ROOM_TOPIC_PREFIX}/r/${code}/res/${clientId}`;
 }
@@ -237,6 +259,16 @@ export function topicRoomRes(code: string, clientId: string): string {
 export interface LobbyAdPayload extends OpenRoomInfo {
   status: 'lobby' | 'playing';
   ts: number;
+  brokerIdx?: number;
+}
+
+export interface RoomMetaPayload {
+  code: string;
+  format: '1v1' | '2v2';
+  hostId: string;
+  status: 'lobby' | 'playing';
+  ts: number;
+  brokerIdx: number;
 }
 
 export function parseOpenRoomsFromAds(
@@ -265,6 +297,7 @@ export function parseOpenRoomsFromAds(
         awayTeamId: Number.isInteger(ad.awayTeamId) ? Math.max(0, Math.min(9, Number(ad.awayTeamId))) : 1,
         status: 'lobby',
         ts,
+        brokerIdx: typeof ad.brokerIdx === 'number' ? ad.brokerIdx : prev?.brokerIdx,
       });
     }
   }

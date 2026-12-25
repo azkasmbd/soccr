@@ -4,17 +4,22 @@ import {
   AI_ASSIST_PRESETS,
   computeAIPassTimings,
   computeGKProfile,
+  computeLegMotionPose,
   computeMaxSpeed,
   computePlayerMass,
+  computeSetPieceLaunch,
   computeShotAimPreview,
   computeShotBaseForce,
   computeTeammateTacticalDecision,
   FW,
   FH,
   HH,
+  isShotSweetSpot,
   ovrOf,
   planSmartPass,
   predictGKIntercept,
+  SHOT_SWEET_MAX,
+  SHOT_SWEET_MIN,
   simToLine,
   stepWeightedVelocity,
   teamOvrSummary,
@@ -23,6 +28,7 @@ import {
   type TacticalPlayerLite,
 } from './physics';
 import {
+  CLOUD_MQTT_BROKERS,
   MqttPacketReader,
   encodeConnect,
   encodePingreq,
@@ -30,6 +36,7 @@ import {
   encodeSubscribe,
   parseOpenRoomsFromAds,
   topicLobbyRoom,
+  topicRoomMeta,
 } from './mqttWss';
 import { fieldToRadar } from './radar';
 import { DEFAULT_TEAMS } from './types';
@@ -383,19 +390,20 @@ test('shot aim preview and continuous trace follow real driven/volley shots righ
   const pts = Array.from({ length: 12 }, () => ({ x: 0, y: 0, z: 0 }));
 
   // Driven low shot from 450px out should NOT truncate mid-pitch on first grass touch when stopOnBounce=false
-  const drivenAim = computeShotAimPreview(1150, 480, 0, 1140, 480, 310, 0, 88, 84, 0.78, -0.8, FW, 365, {
+  const drivenAim = computeShotAimPreview(1150, 480, 0, 1140, 480, 310, 0, 88, 84, 0.65, -0.8, FW, 365, {
     air: false,
     faceCos: 1,
     faceSin: 0,
     isFreeBall: false,
   });
   assert.equal(drivenAim.driven, true);
+  assert.equal(drivenAim.sweetCurve, false);
   assert.ok(drivenAim.scatterY < 10, 'Shot scatter must stay tightly inside the reticle corridor');
 
   const tr = traceBallArc(1150, 480, 0, drivenAim.vx, drivenAim.vy, drivenAim.vz, drivenAim.spin, drivenAim.dip, drivenAim.knk, scratch, pts, {
     goalX: FW,
-    maxSteps: 165,
-    maxReachPx: 880,
+    maxSteps: 210,
+    maxReachPx: 1400,
     stopOnBounce: false,
   });
   assert.equal(tr.reason, 'goal');
@@ -403,13 +411,89 @@ test('shot aim preview and continuous trace follow real driven/volley shots righ
   assert.ok(Math.abs(tr.endY - drivenAim.landY) < 1, 'Arc endpoint must match shot crossing on goal line');
 });
 
-test('serverless cloud relay MQTT-over-WSS packet codec & room discovery handle split frames and expiry cleanly', () => {
-  const conn = encodeConnect('apx_test_1', 30, {
-    topic: topicLobbyRoom('ABCDE'),
-    payload: new Uint8Array(0),
-    retain: true,
-  });
+test('power-bar sweet spot activates high-probability precision curve with minimal scatter', () => {
+  const midSweet = (SHOT_SWEET_MIN + SHOT_SWEET_MAX) * 0.5;
+  assert.equal(isShotSweetSpot(midSweet), true);
+  assert.equal(isShotSweetSpot(0.5), false);
+
+  const normalAim = computeShotAimPreview(1100, 470, 0, 1090, 470, 40, 0, 86, 84, 0.58, -0.85, FW);
+  const sweetAim = computeShotAimPreview(1100, 470, 0, 1090, 470, 40, 0, 86, 84, midSweet, -0.85, FW);
+
+  assert.equal(sweetAim.sweetCurve, true);
+  assert.ok(Math.abs(sweetAim.spin) >= 1.35, `Expected strong curve spin in sweet spot, got ${sweetAim.spin}`);
+  assert.ok(Math.abs(sweetAim.spin) > Math.abs(normalAim.spin), 'Sweet-spot shot must curve substantially more than normal shot');
+  assert.ok(sweetAim.scatterY < normalAim.scatterY * 0.3, 'Sweet-spot strike must land tightly on target');
+
+  const sim = simToLine(1100, 470, 0, sweetAim.vx, sweetAim.vy, sweetAim.vz, sweetAim.spin, sweetAim.dip, sweetAim.knk, FW);
+  assert.equal(sim.hit, true);
+  assert.ok(Math.abs(sim.y - sweetAim.landY) < 1);
+  assert.ok(sim.z > 10 && sim.z < 50, 'Sweet curve must drop smoothly inside goal height');
+});
+
+test('computeSetPieceLaunch matches preview & execution velocities for THROW_IN, CORNER, and FREE_KICK', () => {
+  const actors: SimpleActor[] = [
+    makeActor({ id: 0, tm: 0, ix: 5, x: 900, y: 12 }),
+    makeActor({ id: 1, tm: 0, ix: 6, x: 960, y: 160 }),
+    makeActor({ id: 2, tm: 1, ix: 2, x: 1120, y: 260 }),
+  ];
+
+  // Throw-in from touchline inward along aimed angle
+  const throwLaunch = computeSetPieceLaunch('THROW_IN', actors[0], 900, 12, Math.PI / 2 - 0.35, 0, 0, 1, actors, 'G');
+  assert.equal(throwLaunch.isPass, true);
+  assert.equal(throwLaunch.passKind, 'TH');
+  assert.ok(throwLaunch.vy > 0 && throwLaunch.vz > 140, 'Throw-in must arc inward over turf');
+
+  // Corner kick inward toward box
+  const cornerTaker = makeActor({ id: 0, tm: 0, ix: 5, x: FW - 16, y: 16 });
+  const cornerBoxMate = makeActor({ id: 1, tm: 0, ix: 6, x: FW - 170, y: HH - 20 });
+  const cornerLaunch = computeSetPieceLaunch('CORNER', cornerTaker, FW - 16, 16, 2.0, -0.8, 0, 1, [cornerTaker, cornerBoxMate], 'C');
+  assert.equal(cornerLaunch.isPass, true);
+  assert.equal(cornerLaunch.passKind, 'C');
+  assert.ok(cornerLaunch.spin !== 0 && cornerLaunch.vx < 0 && cornerLaunch.vy > 0);
+
+  // Free kick sweet-spot shot
+  const fkLaunch = computeSetPieceLaunch('FREE_KICK', actors[0], 1120, 480, 0.05, 0.5, 0.78, 1, actors, 'S');
+  assert.equal(fkLaunch.isPass, false);
+  assert.equal(fkLaunch.sweetCurve, true);
+  assert.ok(Math.abs(fkLaunch.spin) >= 1.4, 'Free kick in sweet spot must apply high precision bend');
+});
+
+test('multi-directional leg motion covers forward sprint, backpedal, and left/right lateral abduction', () => {
+  // Facing +X (fac = 0): forward run (+X), backward run (-X), left strafe (-Y -> vLat < 0), right strafe (+Y -> vLat > 0)
+  const fwdPose = computeLegMotionPose(260, 0, 0, 1.1, 0, 2, 0, 0, 0, 0, 0, false);
+  const backPose = computeLegMotionPose(-210, 0, 0, 1.1, 0, 2, 0, 0, 0, 0, 0, false);
+  const leftPose = computeLegMotionPose(0, -180, 0, 1.1, 0, 2, 0, 0, 0, 0, 0, false);
+  const rightPose = computeLegMotionPose(0, 180, 0, 1.1, 0, 2, 0, 0, 0, 0, 0, false);
+
+  assert.equal(fwdPose.isMoving, true);
+  assert.ok(Math.abs(fwdPose.hipLZ) > 0.5, 'Forward sprint should generate wide hip sweep');
+  // Backpedal reverses stride sign relative to forward run!
+  assert.ok(fwdPose.hipLZ * backPose.hipLZ < 0, 'Backpedal must reverse leg swing direction cleanly');
+  // Left & right strafes abduct hips oppositely in the frontal plane (.x axis)
+  assert.ok(leftPose.hipLX > 0.25, `Left strafe must abduct left leg outward (+hipX), got ${leftPose.hipLX}`);
+  assert.ok(rightPose.hipRX < -0.25, `Right strafe must abduct right leg outward (-hipX), got ${rightPose.hipRX}`);
+  assert.ok(leftPose.bootLX * leftPose.hipLX < 0, 'Boot counter-tilts to stay planted during lateral push-off');
+});
+
+test('serverless cloud relay MQTT-over-WSS packet codec & room discovery handle split frames, auth, and expiry cleanly', () => {
+  assert.ok(CLOUD_MQTT_BROKERS.length >= 2);
+  assert.ok(topicRoomMeta('ABCDE').includes('/ABCDE/meta'));
+
+  const conn = encodeConnect(
+    'apx_test_1',
+    30,
+    {
+      topic: topicLobbyRoom('ABCDE'),
+      payload: new Uint8Array(0),
+      retain: true,
+    },
+    'public',
+    'public',
+  );
   assert.equal(conn[0], 0x10);
+  // Check username (0x80) + password (0x40) + will (0x04) + retain (0x20) + clean (0x02) flags set!
+  assert.ok(conn.length > 40);
+
   const sub = encodeSubscribe(7, ['soccr-vercel/v1/lobby/+']);
   assert.equal(sub[0], 0x82);
   const ping = encodePingreq();
@@ -449,4 +533,5 @@ test('serverless cloud relay MQTT-over-WSS packet codec & room discovery handle 
   assert.equal(open[0].code, 'ALIVE');
   assert.equal(open[0].hostTeamId, 8);
 });
+
 

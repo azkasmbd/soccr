@@ -13,9 +13,11 @@ import {
   topicLobbyWildcard,
   topicRoomCtrl,
   topicRoomIn,
+  topicRoomMeta,
   topicRoomRes,
   topicRoomSnap,
   topicRoomState,
+  type CloudMqttBrokerSpec,
   type LobbyAdPayload,
   type MqttWillSpec,
 } from './mqttWss';
@@ -58,8 +60,16 @@ interface CloudHostRoom {
   awayTeamId: number;
   status: 'lobby' | 'playing';
   hostTeam: 0 | 1;
+  brokerIdx: number;
   peers: Map<number, CloudPeer>; // slot -> peer
   clientToSlot: Map<string, number>;
+}
+
+interface ProbeHandle {
+  ws: WebSocket;
+  brokerIdx: number;
+  retryTimer: number | null;
+  closed: boolean;
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -81,8 +91,8 @@ function makeRandomCode(): string {
 /**
  * Dual-transport multiplayer client:
  * 1) Same-origin /ws when hosted on Express+ws (AI Studio / localhost / Node).
- * 2) Automatic Serverless Cloud Relay (MQTT over WSS + WebRTC DataChannel P2P upgrade)
- *    when hosted on static/serverless platforms like soccr.vercel.app!
+ * 2) Multi-broker Cloud Relay (MQTT over WSS on :8084 & :443 + WebRTC DataChannel P2P)
+ *    with guaranteed SUBACK synchronization & automatic join retries for soccr.vercel.app.
  */
 export class MultiplayerClient {
   private transport: TransportMode = 'unknown';
@@ -94,10 +104,13 @@ export class MultiplayerClient {
 
   // Cloud relay (MQTT-over-WSS + WebRTC) state
   private clientId = `apx_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36).slice(-4)}`;
+  private mqttConnSeq = 0;
   private mqttWs: WebSocket | null = null;
+  private activeBrokerIdx = 0;
   private mqttConnectPromise: Promise<WebSocket> | null = null;
   private mqttReader = new MqttPacketReader();
   private mqttPktId = 1;
+  private pendingSubacks = new Map<number, () => void>();
   private mqttKeepAliveTimer: number | null = null;
   private subscribedLobby = false;
   private lobbyAds = new Map<string, LobbyAdPayload>();
@@ -106,6 +119,9 @@ export class MultiplayerClient {
   private cloudHostRoom: CloudHostRoom | null = null;
   private cloudAdTimer: number | null = null;
   private cloudJoinTimer: number | null = null;
+  private cloudJoinRetryTimer: number | null = null;
+  private cloudJoinAttemptId = 0;
+  private joinProbes: ProbeHandle[] = [];
   private cloudSnapLastMs = 0;
   private guestPc: RTCPeerConnection | null = null;
   private guestDc: RTCDataChannel | null = null;
@@ -234,8 +250,7 @@ export class MultiplayerClient {
   }
 
   /* ============================================================
-     CLOUD RELAY (MQTT-OVER-WSS + WEBRTC DATACHANNEL P2P UPGRADE)
-     Works on static serverless deployments like soccr.vercel.app
+     CLOUD RELAY (MULTI-BROKER MQTT-OVER-WSS + WEBRTC P2P UPGRADE)
      ============================================================ */
 
   private nextPacketId(): number {
@@ -243,18 +258,27 @@ export class MultiplayerClient {
     return this.mqttPktId;
   }
 
-  private mqttSend(packet: Uint8Array): void {
-    if (this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
+  private nextWireClientId(): string {
+    this.mqttConnSeq += 1;
+    return `${this.clientId}_${this.mqttConnSeq}`;
+  }
+
+  private mqttSendOn(ws: WebSocket | null, packet: Uint8Array): void {
+    if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         const ab =
           packet.byteOffset === 0 && packet.byteLength === packet.buffer.byteLength
             ? (packet.buffer as ArrayBuffer)
             : packet.slice().buffer;
-        this.mqttWs.send(ab);
+        ws.send(ab);
       } catch {
         // ignore transient close
       }
     }
+  }
+
+  private mqttSend(packet: Uint8Array): void {
+    this.mqttSendOn(this.mqttWs, packet);
   }
 
   private mqttPublish(topic: string, data: unknown, retain = false): void {
@@ -262,9 +286,22 @@ export class MultiplayerClient {
     this.mqttSend(encodePublish(topic, payload, retain));
   }
 
-  private mqttSubscribe(topics: string[]): void {
-    if (topics.length === 0) return;
-    this.mqttSend(encodeSubscribe(this.nextPacketId(), topics));
+  private mqttSubscribe(topics: string[]): Promise<void> {
+    if (topics.length === 0 || !this.mqttWs || this.mqttWs.readyState !== WebSocket.OPEN) {
+      return Promise.resolve();
+    }
+    const pid = this.nextPacketId();
+    return new Promise<void>((resolve) => {
+      const t = window.setTimeout(() => {
+        this.pendingSubacks.delete(pid);
+        resolve();
+      }, 1800);
+      this.pendingSubacks.set(pid, () => {
+        window.clearTimeout(t);
+        resolve();
+      });
+      this.mqttSend(encodeSubscribe(pid, topics));
+    });
   }
 
   private mqttUnsubscribe(topics: string[]): void {
@@ -272,11 +309,11 @@ export class MultiplayerClient {
     this.mqttSend(encodeUnsubscribe(this.nextPacketId(), topics));
   }
 
-  private connectBrokerUrl(url: string, will?: MqttWillSpec): Promise<WebSocket> {
+  private connectBrokerSpec(spec: CloudMqttBrokerSpec, brokerIdx: number, will?: MqttWillSpec): Promise<WebSocket> {
     return new Promise<WebSocket>((resolve, reject) => {
       let settled = false;
       const reader = new MqttPacketReader();
-      const ws = new WebSocket(url, 'mqtt');
+      const ws = new WebSocket(spec.url, 'mqtt');
       ws.binaryType = 'arraybuffer';
 
       const timer = window.setTimeout(() => {
@@ -287,13 +324,13 @@ export class MultiplayerClient {
           } catch {
             // ignore
           }
-          reject(new Error(`Relay timeout (${url})`));
+          reject(new Error(`Relay timeout (${spec.url})`));
         }
-      }, 4500);
+      }, 4200);
 
       ws.onopen = () => {
         try {
-          const pkt = encodeConnect(this.clientId, 30, will);
+          const pkt = encodeConnect(this.nextWireClientId(), 30, will, spec.username, spec.password);
           ws.send(pkt.slice().buffer);
         } catch (err) {
           if (!settled) {
@@ -322,11 +359,18 @@ export class MultiplayerClient {
               window.clearTimeout(timer);
               if (pkt.returnCode === 0) {
                 this.mqttReader = reader;
+                this.activeBrokerIdx = brokerIdx;
                 resolve(ws);
               } else {
                 ws.close();
                 reject(new Error(`Relay rejected connection (${pkt.returnCode})`));
               }
+            }
+          } else if (pkt.kind === 'SUBACK') {
+            const cb = this.pendingSubacks.get(pkt.packetId);
+            if (cb) {
+              this.pendingSubacks.delete(pkt.packetId);
+              cb();
             }
           } else if (pkt.kind === 'PUBLISH') {
             this.handleCloudPublish(pkt.topic, pkt.payloadText);
@@ -338,7 +382,7 @@ export class MultiplayerClient {
         if (!settled) {
           settled = true;
           window.clearTimeout(timer);
-          reject(new Error(`Relay unreachable (${url})`));
+          reject(new Error(`Relay unreachable (${spec.url})`));
         }
       };
 
@@ -354,7 +398,30 @@ export class MultiplayerClient {
           this.stopMqttKeepAlive();
           this.subscribedLobby = false;
           this.activeRoomSubs = [];
-          if (this.state.status === 'connected' || this.state.status === 'waiting') {
+          this.flushPendingSubacks();
+          if (this.cloudHostRoom) {
+            // Silently attempt host relay auto-recovery without kicking the match
+            const room = this.cloudHostRoom;
+            window.setTimeout(() => {
+              if (this.cloudHostRoom === room && !this.mqttWs) {
+                const recWill: MqttWillSpec = {
+                  topic: topicLobbyRoom(room.code),
+                  payload: new Uint8Array(0),
+                  retain: true,
+                };
+                this.ensureCloudSocket(recWill, true)
+                  .then(() => this.setRoomSubscriptions([topicRoomCtrl(room.code), topicRoomIn(room.code)]))
+                  .then(() => {
+                    if (this.cloudHostRoom === room) this.publishRoomMetaAndAd(room);
+                  })
+                  .catch(() => {
+                    this.state.status = 'error';
+                    this.state.message = 'Relay connection lost';
+                    this.emit();
+                  });
+              }
+            }, 350);
+          } else if (this.state.status === 'connected' || this.state.status === 'waiting') {
             this.state.status = 'error';
             this.state.message = 'Relay connection lost';
             this.emit();
@@ -364,7 +431,14 @@ export class MultiplayerClient {
     });
   }
 
-  private async ensureCloudSocket(will?: MqttWillSpec, forceReconnect = false): Promise<WebSocket> {
+  private flushPendingSubacks(): void {
+    for (const cb of this.pendingSubacks.values()) {
+      cb();
+    }
+    this.pendingSubacks.clear();
+  }
+
+  private async ensureCloudSocket(will?: MqttWillSpec, forceReconnect = false, preferredBrokerIdx?: number): Promise<WebSocket> {
     if (!forceReconnect && this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
       return this.mqttWs;
     }
@@ -373,29 +447,40 @@ export class MultiplayerClient {
     }
 
     if (forceReconnect && this.mqttWs) {
-      try {
-        this.mqttWs.close();
-      } catch {
-        // ignore
-      }
+      const oldWs = this.mqttWs;
       this.mqttWs = null;
       this.subscribedLobby = false;
       this.activeRoomSubs = [];
+      this.flushPendingSubacks();
+      try {
+        oldWs.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    const order: number[] = [];
+    if (typeof preferredBrokerIdx === 'number' && preferredBrokerIdx >= 0 && preferredBrokerIdx < CLOUD_MQTT_BROKERS.length) {
+      order.push(preferredBrokerIdx);
+    }
+    for (let i = 0; i < CLOUD_MQTT_BROKERS.length; i++) {
+      if (!order.includes(i)) order.push(i);
     }
 
     const work = (async (): Promise<WebSocket> => {
       let lastErr: Error | null = null;
-      for (let i = 0; i < CLOUD_MQTT_BROKERS.length; i++) {
+      for (let idxPos = 0; idxPos < order.length; idxPos++) {
+        const i = order[idxPos];
         try {
-          const ws = await this.connectBrokerUrl(CLOUD_MQTT_BROKERS[i], will);
+          const ws = await this.connectBrokerSpec(CLOUD_MQTT_BROKERS[i], i, will);
           this.mqttWs = ws;
           this.startMqttKeepAlive();
           this.startHeartbeat();
           if (this.subscribedLobby) {
-            this.mqttSubscribe([topicLobbyWildcard()]);
+            await this.mqttSubscribe([topicLobbyWildcard()]);
           }
           if (this.activeRoomSubs.length > 0) {
-            this.mqttSubscribe(this.activeRoomSubs);
+            await this.mqttSubscribe(this.activeRoomSubs);
           }
           return ws;
         } catch (err) {
@@ -419,7 +504,7 @@ export class MultiplayerClient {
       if (this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
         this.mqttSend(encodePingreq());
       }
-    }, 18_000);
+    }, 15_000);
   }
 
   private stopMqttKeepAlive(): void {
@@ -429,14 +514,38 @@ export class MultiplayerClient {
     }
   }
 
-  private setRoomSubscriptions(topics: string[]): void {
+  private async setRoomSubscriptions(topics: string[]): Promise<void> {
     if (this.activeRoomSubs.length > 0) {
       this.mqttUnsubscribe(this.activeRoomSubs);
     }
     this.activeRoomSubs = topics;
     if (topics.length > 0) {
-      this.mqttSubscribe(topics);
+      await this.mqttSubscribe(topics);
     }
+  }
+
+  private clearJoinTimersAndProbes(): void {
+    if (this.cloudJoinTimer !== null) {
+      window.clearTimeout(this.cloudJoinTimer);
+      this.cloudJoinTimer = null;
+    }
+    if (this.cloudJoinRetryTimer !== null) {
+      window.clearInterval(this.cloudJoinRetryTimer);
+      this.cloudJoinRetryTimer = null;
+    }
+    for (let i = 0; i < this.joinProbes.length; i++) {
+      const p = this.joinProbes[i];
+      p.closed = true;
+      if (p.retryTimer !== null) window.clearInterval(p.retryTimer);
+      if (p.ws !== this.mqttWs) {
+        try {
+          p.ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.joinProbes = [];
   }
 
   private serializeCloudLobby(room: CloudHostRoom) {
@@ -466,7 +575,19 @@ export class MultiplayerClient {
     };
   }
 
-  private publishLobbyAd(room: CloudHostRoom): void {
+  private publishRoomMetaAndAd(room: CloudHostRoom): void {
+    this.mqttPublish(
+      topicRoomMeta(room.code),
+      {
+        code: room.code,
+        format: room.format,
+        hostId: this.clientId,
+        status: room.status,
+        ts: Date.now(),
+        brokerIdx: room.brokerIdx,
+      },
+      true,
+    );
     if (room.status !== 'lobby') {
       this.mqttPublish(topicLobbyRoom(room.code), '', true);
       return;
@@ -481,6 +602,7 @@ export class MultiplayerClient {
       awayTeamId: room.awayTeamId,
       status: 'lobby',
       ts: Date.now(),
+      brokerIdx: room.brokerIdx,
     };
     this.lobbyAds.set(room.code, ad);
     this.mqttPublish(topicLobbyRoom(room.code), ad, true);
@@ -492,7 +614,7 @@ export class MultiplayerClient {
     const stateMsg = this.serializeCloudLobby(room);
     this.mqttPublish(topicRoomState(room.code), stateMsg, false);
     this.handleMessageObj(stateMsg);
-    this.publishLobbyAd(room);
+    this.publishRoomMetaAndAd(room);
   }
 
   private cleanupCloudPeer(peer: CloudPeer): void {
@@ -660,11 +782,8 @@ export class MultiplayerClient {
     if (msg.to && String(msg.to) !== this.clientId) return;
     if (msg.type === 'ping') return; // guests don't answer pings
 
-    if (topic === topicRoomRes(this.state.code, this.clientId)) {
-      if (this.cloudJoinTimer !== null) {
-        window.clearTimeout(this.cloudJoinTimer);
-        this.cloudJoinTimer = null;
-      }
+    if (topic === topicRoomRes(this.state.code, this.clientId) || (msg.to === this.clientId && msg.type === 'room:joined')) {
+      this.clearJoinTimersAndProbes();
       if (msg.type === 'rtc:offer' && msg.sdp) {
         this.handleGuestRtcOffer(this.state.code, msg.sdp as RTCSessionDescriptionInit);
         return;
@@ -692,15 +811,18 @@ export class MultiplayerClient {
     }
 
     if (type === 'room:join') {
-      // Idempotent reconnect check
+      // Idempotent reconnect check (safe when Guest retries join packet!)
       const existingSlot = room.clientToSlot.get(fromId);
       if (existingSlot !== undefined && room.peers.has(existingSlot)) {
-        this.mqttPublish(topicRoomRes(room.code, fromId), {
+        const joinedMsg = {
           type: 'room:joined',
           role: 'guest',
           slot: existingSlot,
           code: room.code,
-        });
+          to: fromId,
+        };
+        this.mqttPublish(topicRoomRes(room.code, fromId), joinedMsg);
+        this.mqttPublish(topicRoomState(room.code), joinedMsg);
         this.broadcastCloudLobbyState();
         return;
       }
@@ -717,6 +839,7 @@ export class MultiplayerClient {
         this.mqttPublish(topicRoomRes(room.code, fromId), {
           type: 'room:error',
           message: 'Room is already full',
+          to: fromId,
         });
         return;
       }
@@ -734,12 +857,15 @@ export class MultiplayerClient {
       room.peers.set(openSlot, peer);
       room.clientToSlot.set(fromId, openSlot);
 
-      this.mqttPublish(topicRoomRes(room.code, fromId), {
+      const joinedMsg = {
         type: 'room:joined',
         role: 'guest',
         slot: openSlot,
         code: room.code,
-      });
+        to: fromId,
+      };
+      this.mqttPublish(topicRoomRes(room.code, fromId), joinedMsg);
+      this.mqttPublish(topicRoomState(room.code), joinedMsg);
       this.broadcastCloudLobbyState();
       this.initiateHostPeerRtc(room, peer);
       return;
@@ -769,6 +895,167 @@ export class MultiplayerClient {
     if (type === 'rtc:ice' && msg.candidate && peer.pc) {
       peer.pc.addIceCandidate(msg.candidate as RTCIceCandidateInit).catch(() => {});
     }
+  }
+
+  /**
+   * Opens an auxiliary probe socket on an alternate MQTT broker during joinRoom()
+   * so Host & Guest NEVER suffer cross-broker split-brain on different networks.
+   */
+  private launchJoinBrokerProbe(
+    code: string,
+    brokerIdx: number,
+    attemptId: number,
+    joinMsg: Record<string, unknown>,
+  ): void {
+    const spec = CLOUD_MQTT_BROKERS[brokerIdx];
+    if (!spec) return;
+
+    const reader = new MqttPacketReader();
+    const ws = new WebSocket(spec.url, 'mqtt');
+    ws.binaryType = 'arraybuffer';
+
+    const probe: ProbeHandle = { ws, brokerIdx, retryTimer: null, closed: false };
+    this.joinProbes.push(probe);
+
+    const subPid = this.nextPacketId();
+    const topics = [topicRoomRes(code, this.clientId), topicRoomState(code), topicRoomSnap(code)];
+
+    const cleanupProbe = () => {
+      probe.closed = true;
+      if (probe.retryTimer !== null) {
+        window.clearInterval(probe.retryTimer);
+        probe.retryTimer = null;
+      }
+      if (this.mqttWs !== ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    ws.onopen = () => {
+      if (probe.closed || attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') {
+        cleanupProbe();
+        return;
+      }
+      this.mqttSendOn(ws, encodeConnect(this.nextWireClientId(), 30, undefined, spec.username, spec.password));
+    };
+
+    ws.onmessage = (ev) => {
+      if (probe.closed) return;
+      const bytes =
+        ev.data instanceof ArrayBuffer
+          ? new Uint8Array(ev.data)
+          : typeof ev.data === 'string'
+            ? new TextEncoder().encode(ev.data)
+            : new Uint8Array(0);
+      if (bytes.length === 0) return;
+
+      const pkts = reader.push(bytes);
+      for (let i = 0; i < pkts.length; i++) {
+        const pkt = pkts[i];
+        if (pkt.kind === 'CONNACK') {
+          if (pkt.returnCode === 0 && attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
+            this.mqttSendOn(ws, encodeSubscribe(subPid, topics));
+          } else {
+            cleanupProbe();
+          }
+        } else if (pkt.kind === 'SUBACK' && pkt.packetId === subPid) {
+          if (attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
+            this.mqttSendOn(ws, encodePublish(topicRoomCtrl(code), JSON.stringify(joinMsg), false));
+            probe.retryTimer = window.setInterval(() => {
+              if (probe.closed || attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') {
+                if (probe.retryTimer !== null) {
+                  window.clearInterval(probe.retryTimer);
+                  probe.retryTimer = null;
+                }
+                return;
+              }
+              this.mqttSendOn(ws, encodePublish(topicRoomCtrl(code), JSON.stringify(joinMsg), false));
+            }, 500);
+          }
+        } else if (pkt.kind === 'PUBLISH' && pkt.payloadText) {
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            parsed = JSON.parse(pkt.payloadText) as Record<string, unknown>;
+          } catch {
+            parsed = null;
+          }
+          if (!parsed) continue;
+          const isJoinAck =
+            parsed.type === 'room:joined' && (!parsed.to || String(parsed.to) === this.clientId);
+          const isErr =
+            parsed.type === 'room:error' && (!parsed.to || String(parsed.to) === this.clientId);
+
+          if ((isJoinAck || isErr) && attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
+            // Promote winning probe socket to primary mqttWs!
+            const oldWs = this.mqttWs;
+            this.mqttWs = ws;
+            this.activeBrokerIdx = brokerIdx;
+            this.mqttReader = reader;
+            this.activeRoomSubs = topics;
+            this.subscribedLobby = false;
+            if (oldWs && oldWs !== ws) {
+              try {
+                oldWs.close();
+              } catch {
+                // ignore
+              }
+            }
+            this.startMqttKeepAlive();
+            this.startHeartbeat();
+            // Wire permanent message/close handlers onto winning probe socket
+            ws.onmessage = (mev) => {
+              const b2 =
+                mev.data instanceof ArrayBuffer
+                  ? new Uint8Array(mev.data)
+                  : typeof mev.data === 'string'
+                    ? new TextEncoder().encode(mev.data)
+                    : new Uint8Array(0);
+              if (b2.length === 0) return;
+              const p2 = this.mqttReader.push(b2);
+              for (let j = 0; j < p2.length; j++) {
+                const subPkt = p2[j];
+                if (subPkt.kind === 'SUBACK') {
+                  const cb = this.pendingSubacks.get(subPkt.packetId);
+                  if (cb) {
+                    this.pendingSubacks.delete(subPkt.packetId);
+                    cb();
+                  }
+                } else if (subPkt.kind === 'PUBLISH') {
+                  this.handleCloudPublish(subPkt.topic, subPkt.payloadText);
+                }
+              }
+            };
+            ws.onclose = () => {
+              if (this.mqttWs === ws) {
+                this.mqttWs = null;
+                this.stopMqttKeepAlive();
+                this.subscribedLobby = false;
+                this.activeRoomSubs = [];
+                this.flushPendingSubacks();
+                if (this.state.status === 'connected' || this.state.status === 'waiting') {
+                  this.state.status = 'error';
+                  this.state.message = 'Relay connection lost';
+                  this.emit();
+                }
+              }
+            };
+            this.clearJoinTimersAndProbes();
+            this.handleCloudPublish(pkt.topic, pkt.payloadText);
+            return;
+          }
+          if (this.mqttWs === ws) {
+            this.handleCloudPublish(pkt.topic, pkt.payloadText);
+          }
+        }
+      }
+    };
+
+    ws.onerror = () => cleanupProbe();
+    ws.onclose = () => cleanupProbe();
   }
 
   /* ============================================================
@@ -855,7 +1142,7 @@ export class MultiplayerClient {
               // ignore
             }
           }
-          this.mqttPublish(topicRoomState(this.cloudHostRoom.code), { type: 'pong', ts: msg.ts, to: fromClientId });
+          this.mqttPublish(topicRoomState(this.cloudHostRoom.code), { type: 'pong', ts: msg.ts, to: fromIdOrEmpty(fromClientId) });
           return;
         }
         if (msg.type === 'game:input') msg.slot = slot;
@@ -876,6 +1163,7 @@ export class MultiplayerClient {
     }
 
     if (type === 'room:joined') {
+      this.clearJoinTimersAndProbes();
       this.state.role = msg.role === 'host' ? 'host' : 'guest';
       this.state.mySlot = Number(msg.slot || 0);
       this.state.code = String(msg.code || '');
@@ -904,6 +1192,7 @@ export class MultiplayerClient {
     }
 
     if (type === 'room:error') {
+      this.clearJoinTimersAndProbes();
       this.state.status = 'error';
       this.state.message = String(msg.message || 'Room error');
       this.callbacks.onToast(this.state.message, 'err');
@@ -988,18 +1277,20 @@ export class MultiplayerClient {
         awayTeamId,
         status: 'lobby',
         hostTeam: 0,
+        brokerIdx: this.activeBrokerIdx,
         peers: new Map(),
         clientToSlot: new Map(),
       };
       this.cloudHostRoom = room;
-      this.setRoomSubscriptions([topicRoomCtrl(code), topicRoomIn(code)]);
+      // Wait for SUBACK before declaring room ready so Guest joins NEVER hit an unsubscribed host!
+      await this.setRoomSubscriptions([topicRoomCtrl(code), topicRoomIn(code)]);
       this.handleMessageObj({ type: 'room:joined', role: 'host', slot: 0, code });
       this.broadcastCloudLobbyState();
 
       if (this.cloudAdTimer !== null) window.clearInterval(this.cloudAdTimer);
       this.cloudAdTimer = window.setInterval(() => {
         if (this.cloudHostRoom && this.cloudHostRoom.status === 'lobby') {
-          this.publishLobbyAd(this.cloudHostRoom);
+          this.publishRoomMetaAndAd(this.cloudHostRoom);
         }
       }, 12_000);
     } catch (err) {
@@ -1026,38 +1317,64 @@ export class MultiplayerClient {
         return;
       }
 
-      // Cloud Relay guest join (works 100% on soccr.vercel.app)
+      // Cloud Relay guest join (works 100% on soccr.vercel.app across different devices & brokers)
       this.disconnect(false);
+      this.cloudJoinAttemptId += 1;
+      const attemptId = this.cloudJoinAttemptId;
+
       this.state.status = 'connecting';
       this.state.code = code;
       this.state.message = `Joining room ${code}...`;
       this.emit();
 
-      await this.ensureCloudSocket();
-      this.setRoomSubscriptions([
+      const preferredBroker = this.lobbyAds.get(code)?.brokerIdx;
+      await this.ensureCloudSocket(undefined, false, preferredBroker);
+      if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') return;
+
+      // Subscribe cleanly and WAIT for SUBACK BEFORE transmitting join!
+      await this.setRoomSubscriptions([
         topicRoomRes(code, this.clientId),
         topicRoomState(code),
         topicRoomSnap(code),
       ]);
+      if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') return;
 
       const joinMsg = { type: 'room:join', code, clientId: this.clientId, name: 'Player' };
-      // Brief pause lets SUBACK settle cleanly before publishing join
-      window.setTimeout(() => {
-        if (this.state.role === 'none' && this.state.code === code) {
-          this.mqttPublish(topicRoomCtrl(code), joinMsg);
-        }
-      }, 180);
+      this.mqttPublish(topicRoomCtrl(code), joinMsg);
 
-      if (this.cloudJoinTimer !== null) window.clearTimeout(this.cloudJoinTimer);
+      // Retry join every 450ms in case host SUBACK or transient packet was delayed
+      this.cloudJoinRetryTimer = window.setInterval(() => {
+        if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none' || this.state.code !== code) {
+          if (this.cloudJoinRetryTimer !== null) {
+            window.clearInterval(this.cloudJoinRetryTimer);
+            this.cloudJoinRetryTimer = null;
+          }
+          return;
+        }
+        this.mqttPublish(topicRoomCtrl(code), joinMsg);
+      }, 450);
+
+      // Also fan out probes to alternate brokers if primary hasn't answered after 850ms
+      window.setTimeout(() => {
+        if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none' || this.state.code !== code) return;
+        for (let b = 0; b < Math.min(2, CLOUD_MQTT_BROKERS.length); b++) {
+          if (b !== this.activeBrokerIdx) {
+            this.launchJoinBrokerProbe(code, b, attemptId, joinMsg);
+          }
+        }
+      }, 850);
+
       this.cloudJoinTimer = window.setTimeout(() => {
-        if (this.state.role === 'none') {
+        if (attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
+          this.clearJoinTimersAndProbes();
           this.state.status = 'error';
           this.state.message = `Room "${code}" not found or host offline`;
           this.callbacks.onToast(this.state.message, 'err');
           this.emit();
         }
-      }, 6500);
+      }, 9500);
     } catch (err) {
+      this.clearJoinTimersAndProbes();
       this.state.status = 'error';
       this.state.message = err instanceof Error ? err.message : 'Failed to join room';
       this.callbacks.onToast(this.state.message, 'err');
@@ -1115,7 +1432,7 @@ export class MultiplayerClient {
 
     if (this.cloudHostRoom) {
       this.cloudHostRoom.status = 'playing';
-      this.publishLobbyAd(this.cloudHostRoom); // clears open room listing once live
+      this.publishRoomMetaAndAd(this.cloudHostRoom);
       this.mqttPublish(topicRoomState(this.cloudHostRoom.code), {
         type: 'match:start',
         tIds,
@@ -1152,8 +1469,8 @@ export class MultiplayerClient {
 
     if (needMqttFallback) {
       const now = performance.now();
-      // Keep public MQTT WSS relay smooth & un-congested (~20Hz) while WebRTC sends at full rate
-      if (now - this.cloudSnapLastMs >= 48) {
+      // Smooth ~22Hz MQTT WSS relay while WebRTC delivers full rate when NAT permits
+      if (now - this.cloudSnapLastMs >= 44) {
         this.cloudSnapLastMs = now;
         this.mqttPublish(topicRoomSnap(room.code), json);
       }
@@ -1213,8 +1530,8 @@ export class MultiplayerClient {
       const firstSub = !this.subscribedLobby;
       if (firstSub) {
         this.subscribedLobby = true;
-        this.mqttSubscribe([topicLobbyWildcard()]);
-        await new Promise((r) => window.setTimeout(r, 420));
+        await this.mqttSubscribe([topicLobbyWildcard()]);
+        await new Promise((r) => window.setTimeout(r, 340));
       }
       return parseOpenRoomsFromAds(Array.from(this.lobbyAds.values()), Date.now());
     } catch {
@@ -1224,13 +1541,11 @@ export class MultiplayerClient {
 
   disconnect(resetMessage = true): void {
     this.stopHeartbeat();
+    this.cloudJoinAttemptId += 1;
+    this.clearJoinTimersAndProbes();
     if (this.cloudAdTimer !== null) {
       window.clearInterval(this.cloudAdTimer);
       this.cloudAdTimer = null;
-    }
-    if (this.cloudJoinTimer !== null) {
-      window.clearTimeout(this.cloudJoinTimer);
-      this.cloudJoinTimer = null;
     }
 
     if (this.ws) {
@@ -1249,6 +1564,7 @@ export class MultiplayerClient {
       this.lobbyAds.delete(code);
       if (this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
         this.mqttPublish(topicLobbyRoom(code), '', true);
+        this.mqttPublish(topicRoomMeta(code), '', true);
         this.mqttPublish(topicRoomState(code), { type: 'room:closed', reason: 'Host left the room' });
       }
       for (const peer of this.cloudHostRoom.peers.values()) {
@@ -1260,10 +1576,9 @@ export class MultiplayerClient {
     }
 
     this.cleanupGuestRtc();
-    this.setRoomSubscriptions([]);
+    void this.setRoomSubscriptions([]);
 
     if (this.state.role !== 'none' && this.mqttWs && resetMessage) {
-      // Keep socket clean if closing completely
       this.mqttSend(encodeDisconnect());
       try {
         this.mqttWs.close();
@@ -1272,6 +1587,7 @@ export class MultiplayerClient {
       }
       this.mqttWs = null;
       this.subscribedLobby = false;
+      this.flushPendingSubacks();
     }
 
     this.state.role = 'none';
@@ -1288,4 +1604,8 @@ export class MultiplayerClient {
     }
     this.emit();
   }
+}
+
+function fromIdOrEmpty(v: string | undefined): string {
+  return v ? String(v) : '';
 }

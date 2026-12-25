@@ -427,9 +427,12 @@ export function planSmartPass(
     const laneClear = laneClearanceFor(ballX, ballY, pred.x, pred.y, actors, passer.tm);
     const recOpen = nearestDefenderDist(pred.x, pred.y, actors, passer.tm);
 
+    // When manual fixedAngle is supplied (corner / throw-in / free kick), strictly honor the aimed corridor
+    if (fixedAngle !== null && dirDot < 0.86) continue;
+
     // Directional intent score:
     // If input clearly points out of bounds, relax directional weight so the ball smartly snaps to an open teammate!
-    const dirWeight = fixedAngle !== null ? 440 : hasInput && !inputPointsOut ? 390 : 120;
+    const dirWeight = fixedAngle !== null ? 520 : hasInput && !inputPointsOut ? 390 : 120;
     const dirScore = dirDot * dirWeight;
 
     // Reward wide-open lane & receiver space; penalize blocked lane decisively (unless chip/lofted)
@@ -462,12 +465,13 @@ export function planSmartPass(
   let speed = clamp((arriveBase + targetDist * K + tightLaneBoost + pressureBoost + longBoost) * pSpMult, 410, 920);
   if (kind === 'T') speed = clamp(speed * 1.07, 460, 940);
 
-  // If fixedAngle (free kick/corner), preserve manual direction when no teammate near that angle
+  // If fixedAngle (free kick/corner/throw-in), preserve manual direction cleanly when no teammate is inside corridor
   let finalX = bestPredX;
   let finalY = bestPredY;
   if (fixedAngle !== null && bestId < 0) {
-    finalX = clamp(ballX + aimX * 320, 40, FW - 40);
-    finalY = clamp(ballY + aimY * 320, 40, FH - 40);
+    const manualDist = kind === 'C' ? 410 : kind === 'TH' ? 275 : 340;
+    finalX = clamp(ballX + aimX * manualDist, 28, FW - 28);
+    finalY = clamp(ballY + aimY * manualDist, 28, FH - 28);
   }
 
   // Re-predict with final adaptive speed for pinpoint accuracy!
@@ -1198,6 +1202,20 @@ export function stepWeightedVelocity(
    Guarantees the aim marker & arc dots match fireShot() EXACTLY!
    ============================================================ */
 
+export const SHOT_SWEET_MIN = 0.72;
+export const SHOT_SWEET_MAX = 0.86;
+
+export function isShotSweetSpot(powerCharge: number): boolean {
+  return powerCharge >= SHOT_SWEET_MIN && powerCharge <= SHOT_SWEET_MAX;
+}
+
+export function sweetSpotQuality(powerCharge: number): number {
+  if (!isShotSweetSpot(powerCharge)) return 0;
+  const mid = (SHOT_SWEET_MIN + SHOT_SWEET_MAX) * 0.5;
+  const half = (SHOT_SWEET_MAX - SHOT_SWEET_MIN) * 0.5;
+  return clamp(1 - Math.abs(powerCharge - mid) / Math.max(0.01, half), 0, 1);
+}
+
 export interface ShotAimOptions {
   air?: boolean;
   faceCos?: number;
@@ -1225,6 +1243,7 @@ export interface ShotAimResult {
   driven: boolean;
   heel: boolean;
   bike: boolean;
+  sweetCurve: boolean;
   scatterY: number;
   scatterH: number;
 }
@@ -1263,10 +1282,13 @@ export function computeShotAimPreview(
   const heel = !air && faceDot < -0.4;
   const bike = air && faceDot < -0.4;
 
+  const sweetQ = sweetSpotQuality(pw);
+  const sweetCurve = !heel && isShotSweetSpot(pw);
+
   const sp = Math.hypot(playerVx, playerVy);
   const speedRatio = clamp(sp / Math.max(120, maxSprintSpeed), 0, 1);
   const align = sp > 20 ? (playerVx * tx + playerVy * ty) / sp : 0;
-  const driven = !air && speedRatio > 0.5 && align > 0.35;
+  const driven = !air && !sweetCurve && speedRatio > 0.5 && align > 0.35;
   const offBal = !driven && (speedRatio > 0.8 || (speedRatio > 0.5 && align <= 0.35));
   const composed = speedRatio < 0.25;
   const bounce = !air && (ballZ > 8 || Math.abs(opts.ballVz ?? 0) > 60);
@@ -1289,10 +1311,15 @@ export function computeShotAimPreview(
   if (driven) targetH *= 0.5;
   if (bounce) targetH += 8;
   if (heel) targetH = 8 + pw * 22;
+  if (sweetCurve) {
+    // Timed sweet-spot strike drops cleanly into the upper/mid corner under the bar
+    targetH = clamp(targetH * 0.78, 16, 40);
+  }
   targetH = Math.max(2, targetH);
 
   let force = computeShotBaseForce(playerSho, pw, d, air);
   if (driven) force *= 1.18;
+  if (sweetCurve) force *= 1.07 + 0.05 * sweetQ;
   if (inSpd > 180) force *= 1 + Math.min(0.26, inSpd / 2000);
   if (heel) force *= 0.82;
 
@@ -1309,7 +1336,7 @@ export function computeShotAimPreview(
   if (!heel) {
     if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
     else if (aLat > 0.2) { cur = inward; mag = 0.46 + skill * 0.44; }
-    else if (d > 450 && pw > 0.72 && !held) { knk = 250 + skill * 210; dip = 0.32; }
+    else if (d > 450 && pw > 0.72 && !held && !sweetCurve) { knk = 250 + skill * 210; dip = 0.32; }
     else { cur = held || (Math.abs(playerVy) > 25 ? Math.sign(playerVy) : playerY < HH ? 1 : -1); mag = 0.18 + skill * 0.24; }
     if (d <= 300) mag *= 0.55;
     if (d > 550) {
@@ -1320,6 +1347,14 @@ export function computeShotAimPreview(
     if (composed) mag *= 1.25;
     if (driven) mag *= 0.42;
     if (offBal) mag *= 0.7;
+
+    if (sweetCurve) {
+      // Hitting the sweet-spot zone unleashes a sweeping precision curl around keeper & wall!
+      knk = 0;
+      cur = aLat > 0.1 ? inward : held || (playerY < HH ? 1 : -1);
+      mag = Math.max(mag, 1.38 + (0.28 + skill * 0.28) * (0.6 + 0.4 * sweetQ));
+      dip = Math.max(dip, 0.24 + 0.14 * sweetQ);
+    }
   }
   if (inSpd > 180) { dip += Math.min(0.32, inSpd / 2200); mag *= 1.15; }
   if (air && !bike) dip += 0.18;
@@ -1333,8 +1368,9 @@ export function computeShotAimPreview(
   if (offBal) scatterY *= 1.25;
   if (air) scatterY *= 1.15;
   if (heel) scatterY *= 1.25;
+  if (sweetCurve) scatterY *= 0.18;
   scatterY *= diffErr;
-  const scatterH = scatterY * 0.45 + (offBal ? 5 : 0);
+  const scatterH = scatterY * 0.45 + (offBal && !sweetCurve ? 5 : 0);
 
   const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5);
   if (bike) sol.vz = Math.min(sol.vz + 30, 470);
@@ -1358,6 +1394,7 @@ export function computeShotAimPreview(
     driven,
     heel,
     bike,
+    sweetCurve,
     scatterY,
     scatterH,
   };
@@ -1370,6 +1407,9 @@ export interface ArcTraceResult {
   steps: number;
   truncated: boolean;
   reason: 'goal' | 'bounce' | 'bounds' | 'reach' | 'max';
+  hasBounce: boolean;
+  bounceX: number;
+  bounceY: number;
 }
 
 /**
@@ -1426,6 +1466,9 @@ export function traceBallArc(
   let reason: ArcTraceResult['reason'] = 'max';
   let truncated = false;
   let traveled = 0;
+  let hasBounce = false;
+  let bounceX = startX;
+  let bounceY = startY;
 
   for (let st = 1; st <= maxSteps; st++) {
     const px = scratch.x;
@@ -1435,6 +1478,14 @@ export function traceBallArc(
     ballPhys(scratch, FDT);
     const segLen = Math.hypot(scratch.x - px, scratch.y - py);
     traveled += segLen;
+
+    // Record first ground landing/bounce even when tracing past it to goal
+    if (!hasBounce && st >= minBounceStep && pz > 0 && scratch.z <= 0) {
+      const bf = pz > scratch.z ? clamp(pz / (pz - scratch.z), 0, 1) : 1;
+      hasBounce = true;
+      bounceX = clamp(px + (scratch.x - px) * bf, 0, FW);
+      bounceY = clamp(py + (scratch.y - py) * bf, 0, FH);
+    }
 
     // 1. Check goal plane crossing (exact linear interpolation onto goalX)
     if (goalX !== null && goalDir !== 0 && (scratch.x - goalX) * goalDir >= 0) {
@@ -1478,7 +1529,7 @@ export function traceBallArc(
       break;
     }
 
-    // 4. Readable horizon cap so far-range shots don't send the marker tip off-screen
+    // 4. Readable horizon cap
     if (traveled >= maxReachPx) {
       const f = segLen > 1e-4 ? clamp((maxReachPx - pTrav) / segLen, 0, 1) : 1;
       endX = clamp(px + (scratch.x - px) * f, 0, FW);
@@ -1535,14 +1586,267 @@ export function traceBallArc(
         curTime += FDT;
         prevX = px; prevY = py; prevZ = pz;
       } else {
-        pt.x = clamp(scratch.x || prevX, 0, FW);
-        pt.y = clamp(scratch.y || prevY, 0, FH);
-        pt.z = Math.max(0, scratch.z ?? prevZ);
+        pt.x = clamp(Number.isFinite(scratch.x) ? scratch.x : prevX, 0, FW);
+        pt.y = clamp(Number.isFinite(scratch.y) ? scratch.y : prevY, 0, FH);
+        pt.z = Math.max(0, Number.isFinite(scratch.z) ? scratch.z : prevZ);
       }
     }
   }
 
-  return { endX, endY, endZ, steps, truncated, reason };
+  return { endX, endY, endZ, steps, truncated, reason, hasBounce, bounceX, bounceY };
+}
+
+/* ============================================================
+   UNIFIED SET-PIECE LAUNCH SOLVER (THROW_IN / CORNER / FREE_KICK)
+   Guarantees preview dots & landing ring match takeSP() 100%!
+   ============================================================ */
+
+export interface SetPieceLaunchPlan {
+  vx: number;
+  vy: number;
+  vz: number;
+  spin: number;
+  dip: number;
+  sweetCurve: boolean;
+  isPass: boolean;
+  passKind: PassKind;
+  passPlan: PassPlan | null;
+}
+
+export function computeSetPieceLaunch(
+  tp: 'THROW_IN' | 'CORNER' | 'FREE_KICK',
+  taker: SimpleActor,
+  spX: number,
+  spY: number,
+  ang: number,
+  cur: number,
+  ch: number,
+  atkDir: number,
+  actors: SimpleActor[],
+  mode: 'S' | 'G' | 'T' | 'C',
+): SetPieceLaunchPlan {
+  const pw = Math.max(0.26, ch || 0.55);
+  if (mode === 'S' && tp !== 'THROW_IN') {
+    const sweet = isShotSweetSpot(pw);
+    const sweetQ = sweetSpotQuality(pw);
+    const baseCur = sweet
+      ? (Math.abs(cur) > 0.15 ? Math.sign(cur) : atkDir >= 0 ? -1 : 1) * Math.max(Math.abs(cur), 1.42 + 0.35 * sweetQ)
+      : cur;
+    const f = 370 + pw * 560 * (sweet ? 1.05 : 1);
+    return {
+      vx: Math.cos(ang) * f,
+      vy: Math.sin(ang) * f,
+      vz: 30 + pw * pw * 300 + Math.abs(baseCur) * 25,
+      spin: clamp(baseCur, -2, 2),
+      dip: Math.max(Math.abs(baseCur) * 0.25, sweet ? 0.26 + 0.12 * sweetQ : 0),
+      sweetCurve: sweet,
+      isPass: false,
+      passKind: 'G',
+      passPlan: null,
+    };
+  }
+
+  const kind: PassKind = tp === 'THROW_IN' ? 'TH' : mode === 'C' || (tp === 'CORNER' && mode !== 'G' && mode !== 'T') ? 'C' : mode === 'T' ? 'T' : 'G';
+  const plan = planSmartPass(taker, spX, spY, Math.cos(ang), Math.sin(ang), kind, atkDir, actors, ang, 0);
+  const spin = kind === 'TH' ? 0 : cur * (kind === 'C' ? 0.75 : 0.4);
+  return {
+    vx: plan.vx,
+    vy: plan.vy,
+    vz: plan.vz,
+    spin,
+    dip: 0,
+    sweetCurve: false,
+    isPass: true,
+    passKind: kind,
+    passPlan: plan,
+  };
+}
+
+/* ============================================================
+   MULTI-DIRECTIONAL LEG BIOMECHANICS SOLVER (0° - 360°)
+   Drives natural forward sprint, backward backpedal, & wide
+   left/right lateral shuffle/abduction smoothly at 60+ FPS!
+   ============================================================ */
+
+export interface LegMotionPose {
+  hipLX: number;
+  hipLZ: number;
+  kneeLX: number;
+  kneeLZ: number;
+  bootLX: number;
+  bootLZ: number;
+  hipRX: number;
+  hipRZ: number;
+  kneeRX: number;
+  kneeRZ: number;
+  bootRX: number;
+  bootRZ: number;
+  hipLift: number;
+  pelvisYaw: number;
+  hipDrop: number;
+  hipRoll: number;
+  isMoving: boolean;
+}
+
+export function createLegMotionPose(): LegMotionPose {
+  return {
+    hipLX: 0,
+    hipLZ: 0,
+    kneeLX: 0,
+    kneeLZ: -0.11,
+    bootLX: 0,
+    bootLZ: 0,
+    hipRX: 0,
+    hipRZ: 0,
+    kneeRX: 0,
+    kneeRZ: -0.11,
+    bootRX: 0,
+    bootRZ: 0,
+    hipLift: 0,
+    pelvisYaw: 0,
+    hipDrop: 0,
+    hipRoll: 0,
+    isMoving: false,
+  };
+}
+
+export function computeLegMotionPose(
+  vx: number,
+  vy: number,
+  facAng: number,
+  str: number,
+  hr: number,
+  animT: number,
+  idx: number,
+  kA: number,
+  heel: number,
+  bk: number,
+  st: number, // 0=SN, 1=SSL, 2=SKN, 3=SDV
+  hasBall: boolean,
+  out: LegMotionPose = createLegMotionPose(),
+): LegMotionPose {
+  const cosF = Math.cos(facAng);
+  const sinF = Math.sin(facAng);
+  // Signed body-local forward (+)/backward (-) velocity and left (-)/right (+) lateral velocity
+  const vFwd = vx * cosF + vy * sinF;
+  const vLat = -vx * sinF + vy * cosF;
+  const speed = Math.hypot(vx, vy);
+
+  const spNorm = clamp(speed / 245, 0, 1.35);
+  const sp01 = Math.min(1, spNorm);
+  const fwdNorm = clamp(vFwd / 245, -1.15, 1.35);
+  // Combine lateral strafe velocity with sharp turn roll impulse for crisp cutting steps
+  const latNorm = clamp(vLat / 185 - hr * 0.65, -1.3, 1.3);
+  const moving = speed > 14;
+  out.isMoving = moving;
+
+  // Determine signed stride phase: smoothly reverses gait when moving backward (vFwd < 0)!
+  const revBlend = clamp(-fwdNorm * 2.2, 0, 1);
+  const signedSin = Math.sin(str) * (1 - 2 * revBlend);
+  const signedCos = Math.cos(str);
+  const sL = signedSin;
+  const cL = signedCos;
+  const sR = -signedSin;
+  const cR = -signedCos;
+
+  // Default balanced hip & foot values
+  out.hipLX = 0; out.hipRX = 0;
+  out.kneeLX = 0; out.kneeRX = 0;
+  out.bootLX = 0; out.bootRX = 0;
+  out.hipLift = moving ? Math.abs(sL) * 0.042 * sp01 : 0;
+  out.pelvisYaw = moving ? -sL * 0.13 * sp01 : 0;
+  out.hipDrop = moving ? cL * 0.04 * sp01 : 0;
+  out.hipRoll = clamp(hr * 0.28 + latNorm * 0.12, -0.22, 0.22);
+
+  if (st === 2) {
+    // SKN (knockdown)
+    out.hipLZ = -0.3; out.kneeLZ = -0.7;
+    out.hipRZ = 0.4; out.kneeRZ = -0.9;
+    out.hipLX = 0.12; out.hipRX = -0.12;
+  } else if (st === 1) {
+    // SSL (slide tackle)
+    out.hipLZ = 1.18; out.kneeLZ = -0.12;
+    out.hipRZ = -0.28; out.kneeRZ = -1.28;
+    out.hipLX = 0.15; out.hipRX = -0.15;
+  } else if (st === 3) {
+    // SDV (GK dive)
+    out.hipLZ = -0.15; out.kneeLZ = -0.3;
+    out.hipRZ = 0.15; out.kneeRZ = -0.35;
+    out.hipLX = 0.18; out.hipRX = -0.18;
+  } else if (heel > 0) {
+    const k = Math.sin((1 - heel / 0.36) * Math.PI);
+    out.hipRZ = -k * 1.24; out.kneeRZ = -k * 0.72;
+    out.hipLZ = 0.28 * k; out.kneeLZ = -0.28 * k;
+    out.hipLX = 0.18 * k; out.hipRX = -0.16 * k;
+  } else if (kA > 0) {
+    const k = Math.sin((kA / 0.34) * Math.PI);
+    out.hipRZ = k * 1.34; out.kneeRZ = -0.14 - (1 - k) * 0.46;
+    out.hipLZ = -0.38 * k; out.kneeLZ = -0.32 * k;
+    out.bootRZ = -0.26 * k;
+    // Open planting stance laterally during powerful follow-through
+    out.hipLX = 0.22 * k;
+    out.hipRX = -0.18 * k;
+    out.bootLX = -0.14 * k;
+  } else if (bk > 0) {
+    out.hipRZ = 1.16; out.kneeRZ = -0.22;
+    out.hipLZ = -0.66; out.kneeLZ = -0.94;
+  } else if (moving) {
+    const absFwd = Math.abs(fwdNorm);
+    const absLat = Math.abs(latNorm);
+    const dirDom = clamp(absFwd / Math.max(0.08, absFwd + absLat * 0.65), 0.25, 1);
+
+    // Wide forward/backpedal sagittal sweep: smooth scaling up to ~0.92 rad on sprint
+    const baseAmp = (hasBall ? 0.62 : 0.84) * (0.42 + 0.58 * Math.min(1.15, spNorm));
+    const amp = baseAmp * (revBlend > 0.4 ? 0.78 : 1.0) * (0.45 + 0.55 * dirDom);
+    const leanBias = fwdNorm >= 0 ? 0.09 * sp01 : -0.12 * revBlend * sp01;
+
+    out.hipLZ = sL * amp + leanBias;
+    out.hipRZ = sR * amp + leanBias;
+
+    const fwdFlexL = Math.pow(Math.max(0, cL), 0.82) * (0.64 + 0.34 * sp01);
+    const trailFlexL = Math.max(0, -sL) * (0.24 + 0.22 * sp01);
+    out.kneeLZ = -clamp(0.10 + fwdFlexL + trailFlexL * 0.68, 0.08, 1.32);
+
+    const fwdFlexR = Math.pow(Math.max(0, cR), 0.82) * (0.64 + 0.34 * sp01);
+    const trailFlexR = Math.max(0, -sR) * (0.24 + 0.22 * sp01);
+    out.kneeRZ = -clamp(0.10 + fwdFlexR + trailFlexR * 0.68, 0.08, 1.32);
+
+    out.bootLZ = clamp(-sL * 0.32 * sp01 - cL * 0.08 * sp01, -0.44, 0.32);
+    out.bootRZ = clamp(-sR * 0.32 * sp01 - cR * 0.08 * sp01, -0.44, 0.32);
+
+    // Dynamic wide-range LEFT / RIGHT lateral leg abduction & shuffle!
+    // Remember: +hip.x moves leg OUTWARD TO LEFT (-Z); -hip.x moves leg OUTWARD TO RIGHT (+Z)
+    const latStepAmp = clamp(0.14 + absLat * 0.38, 0.14, 0.54);
+    const stepWaveL = 0.5 + 0.5 * Math.sin(str);
+    const stepWaveR = 0.5 - 0.5 * Math.sin(str);
+    // Athletic widened stance when moving/jockeying + strong directional push-off left or right
+    const baseStance = 0.06 * sp01 + absLat * 0.09;
+    const latBias = -latNorm * 0.28; // latNorm < 0 (moving LEFT) -> +latBias -> positive hip.x (swinging legs left!)
+    const cutSwingL = (-latNorm >= 0 ? 1 : -1) * stepWaveL * latStepAmp * Math.min(1, absLat * 1.15);
+    const cutSwingR = (-latNorm >= 0 ? 1 : -1) * stepWaveR * latStepAmp * Math.min(1, absLat * 1.15);
+
+    out.hipLX = clamp(baseStance + latBias * 0.65 + cutSwingL * 0.72, -0.48, 0.58);
+    out.hipRX = clamp(-baseStance + latBias * 0.65 + cutSwingR * 0.72, -0.58, 0.48);
+
+    // Counter-tilt knees & boots slightly so cleats stay flush over turf while cutting sideways
+    out.kneeLX = clamp(-out.hipLX * 0.22, -0.18, 0.18);
+    out.kneeRX = clamp(-out.hipRX * 0.22, -0.18, 0.18);
+    out.bootLX = clamp(-out.hipLX * 0.52, -0.28, 0.28);
+    out.bootRX = clamp(-out.hipRX * 0.52, -0.28, 0.28);
+  } else {
+    // Grounded athletic ready stance with gentle breathing weight shift left/right
+    const shift = Math.sin(animT * 2.1 + idx * 1.37) * 0.05;
+    out.hipLZ = 0.07 + shift;
+    out.kneeLZ = -0.14;
+    out.hipRZ = -0.06 - shift;
+    out.kneeRZ = -0.14;
+    out.hipLX = 0.045;
+    out.hipRX = -0.045;
+    out.bootLX = -0.025;
+    out.bootRX = 0.025;
+  }
+
+  return out;
 }
 
 
