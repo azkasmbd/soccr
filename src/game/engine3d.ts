@@ -1684,8 +1684,9 @@ export class ApexPitchEngine {
       this.bl.z <= C.ct.vMax &&
       this.bl.pCd <= 0;
     const beta = normalizeBetaPosture(this.cfg);
+    const gBallCfg = normalizeBallConfig(this.cfg);
 
-    // Exact same target, curve, spin, dip, and force solver as fireShot()!
+    // Exact same target, curve, spin, dip, and force solver as fireShot() & Beta Power Shot!
     const aim = computeShotAimPreview(
       this.bl.x,
       this.bl.y,
@@ -1709,11 +1710,12 @@ export class ApexPitchEngine {
         ballVz: this.bl.vz,
         isFreeBall: this.bl.ow < 0,
         betaProPosture: beta,
+        ballSpeedScale: gBallCfg.ballSpeed,
+        ballGravityScale: gBallCfg.ballGravity,
       },
     );
     shooter.kickStyle = aim.kickStyle;
 
-    // Trace full trajectory accurately without truncating early mid-flight
     const tr = traceBallArc(
       this.bl.x,
       this.bl.y,
@@ -1731,6 +1733,7 @@ export class ApexPitchEngine {
         maxSteps: 210,
         maxReachPx: 1400,
         stopOnBounce: false,
+        gravScale: gBallCfg.ballGravity,
       },
     );
 
@@ -2208,22 +2211,58 @@ export class ApexPitchEngine {
     this.clrPL();
     this.bl.ow = -1;
     const isHdr = sel.style === 'HEADER';
-    this.bl.vx = sel.vx;
-    this.bl.vy = sel.vy;
-    this.bl.vz = isHdr ? Math.min(sel.vz, 65) : sel.vz;
-    this.bl.spin = sel.sideSpin / 8.0; this.bl.sideSpin = sel.sideSpin; this.bl.topSpin = sel.topSpin;
-    this.bl.knk = sel.knk; this.bl.kt = 0; this.bl.dip = 0; this.bl.backspin = 0; this.bl.drivenGround = false;
-    this.bl.realistic = true; this.bl.airHeadTime = 0;
-    if (isHdr) {
-      this.bl.headStreak = 1;
-      p.headCd = 0.68;
+    if (sel.style === 'INSTEP_KICK') {
+      // Power Shot follows the EXACT aim marker (computeShotAimPreview + solveLaunch + ballPhys)!
+      const pwFromHold = Math.max(0.26, clamp((holdSec - REAL_HOLD_MIN_S) / (REAL_HOLD_MAX_S - REAL_HOLD_MIN_S), 0.05, 1));
+      const maxSp = computeMaxSpeed(p.pac, p.dri, true, false, this.cfg.weight);
+      const aim = computeShotAimPreview(
+        this.bl.x, this.bl.y, this.bl.z, p.x, p.y, p.vx, p.vy,
+        p.sho, p.pas, pwFromHold, stickY, gx, maxSp,
+        {
+          air: false,
+          faceCos: Math.cos(p.fac),
+          faceSin: Math.sin(p.fac),
+          ballVx: this.bl.vx, ballVy: this.bl.vy, ballVz: this.bl.vz,
+          isFreeBall: false,
+          diffErr,
+          betaProPosture: normalizeBetaPosture(this.cfg),
+          ballSpeedScale: ballCfg.ballSpeed,
+          ballGravityScale: ballCfg.ballGravity,
+        },
+      );
+      const tY = aim.targetY + (Math.random() * 2 - 1) * aim.scatterY * 0.4;
+      const tH = Math.max(2, aim.targetH + (Math.random() * 2 - 1) * aim.scatterH * 0.4);
+      const sol = solveLaunch(
+        this.bl.x, this.bl.y, this.bl.z, gx, tY, tH,
+        aim.force, aim.spin, aim.dip, aim.knk,
+        p.vx * C.ct.momInh * 0.5, p.vy * C.ct.momInh * 0.5,
+        undefined, ballCfg.ballGravity,
+      );
+      this.bl.vx = sol.vx; this.bl.vy = sol.vy; this.bl.vz = sol.vz;
+      this.bl.spin = aim.spin; this.bl.dip = aim.dip; this.bl.knk = aim.knk; this.bl.kt = 0;
+      this.bl.sideSpin = aim.spin * 6.5; this.bl.topSpin = aim.dip * 14;
+      this.bl.backspin = 0; this.bl.drivenGround = aim.driven;
+      this.bl.realistic = false; // matches ballPhys() used by updatePassGuide() 100%!
+      this.bl.headStreak = 0; this.bl.airHeadTime = 0;
+      this.bl.trCol = aim.knk > 0 ? 0xe879f9 : aim.sweetCurve ? 0x22d3ee : aim.driven ? 0xf59e0b : 0xfb923c;
     } else {
-      this.bl.headStreak = 0;
+      this.bl.vx = sel.vx;
+      this.bl.vy = sel.vy;
+      this.bl.vz = isHdr ? Math.min(sel.vz, 65) : sel.vz;
+      this.bl.spin = sel.sideSpin / 8.0; this.bl.sideSpin = sel.sideSpin; this.bl.topSpin = sel.topSpin;
+      this.bl.knk = sel.knk; this.bl.kt = 0; this.bl.dip = 0; this.bl.backspin = 0; this.bl.drivenGround = false;
+      this.bl.realistic = true; this.bl.airHeadTime = 0;
+      if (isHdr) {
+        this.bl.headStreak = 1;
+        p.headCd = 0.68;
+      } else {
+        this.bl.headStreak = 0;
+      }
+      this.bl.trCol = sel.knk > 0.2 ? 0xe879f9 : sel.style === 'OUTSIDE_FOOT' ? 0xf59e0b : sel.style === 'INSIDE_FOOT' ? 0x22d3ee : sel.style === 'CHIP' ? 0x38bdf8 : 0xfb923c;
     }
     this.bl.cvT = 0.9; this.bl.cvDelay = 0.18; this.bl.cvS = sl;
     this.bl.pCd = 0.2; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.hdr = sel.style === 'HEADER'; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
-    this.bl.trCol = sel.knk > 0.2 ? 0xe879f9 : sel.style === 'OUTSIDE_FOOT' ? 0xf59e0b : sel.style === 'INSIDE_FOOT' ? 0x22d3ee : sel.style === 'CHIP' ? 0x38bdf8 : 0xfb923c;
 
     p.noT = 0.3; p.kA = 0.34; p.kDir = sel.kickSide;
     p.rsStyle = sel.style; p.rsKickSide = sel.kickSide; p.rsPlantOffM = sel.plantFootOffsetM;
@@ -2244,24 +2283,25 @@ export class ApexPitchEngine {
     else if (sel.style === 'BICYCLE') { p.bicT = 0.48; p.z = Math.max(p.z, 16); p.vz = 155; }
     else if (sel.style === 'VOLLEY' || sel.style === 'SIDE_VOLLEY') { p.z = Math.max(p.z, 8); p.vz = 115; }
     else if (sel.style === 'BACKHEEL') { p.heelT = 0.36; }
-    else { p.fac = Math.atan2(sel.vy, sel.vx); }
+    else { p.fac = Math.atan2(this.bl.vy, this.bl.vx); }
 
     this.M.st.sh[p.tm]++;
     if (this.pStats[p.id]) this.pStats[p.id].shots++;
 
-    const kmh = Math.round(sel.speedMs * 3.6);
-    this.pop(p.x, p.y, 46, sel.label, sel.style === 'OUTSIDE_FOOT' ? '#f59e0b' : sel.style === 'INSIDE_FOOT' ? '#22d3ee' : sel.knk > 0.2 ? '#e879f9' : '#facc15');
+    const actualMs = Math.hypot(this.bl.vx, this.bl.vy, this.bl.vz) * WS;
+    const kmh = Math.round(actualMs * 3.6);
+    this.pop(p.x, p.y, 46, sel.label, sel.style === 'OUTSIDE_FOOT' ? '#f59e0b' : sel.style === 'INSIDE_FOOT' ? '#22d3ee' : sel.knk > 0.2 || this.bl.knk > 0 ? '#e879f9' : '#facc15');
     this.pop(p.x, p.y, 68, `${kmh} km/h`, '#f8fafc');
-    SFX.kick(clamp((sel.speedMs - 14) / 22, 0.3, 1), sel.style === 'INSTEP_KICK' || sel.style === 'TOE_POKE');
-    SFX.ballFlightWhoosh(clamp(sel.speedMs / 32, 0.3, 1.2), Math.abs(sel.sideSpin) / 8);
+    SFX.kick(clamp((actualMs - 14) / 22, 0.3, 1), sel.style === 'INSTEP_KICK' || sel.style === 'TOE_POKE');
+    SFX.ballFlightWhoosh(clamp(actualMs / 32, 0.3, 1.2), Math.abs(this.bl.spin));
     SFX.bumpCrowdExcitement(0.5);
     this.lastAirWhooshMs = performance.now();
-    this.lastShooter = { x: p.x, y: p.y, fac: p.fac, curved: Math.abs(sel.sideSpin) > 6 || sel.knk > 0.2 };
+    this.lastShooter = { x: p.x, y: p.y, fac: p.fac, curved: Math.abs(this.bl.spin) > 0.55 || this.bl.knk > 0 };
     if (this.M.mode !== 'DEMO') {
-      COMMENTATOR.say(sel.speedMs > 26 || Math.abs(sel.sideSpin) > 8 ? 'big_shot' : 'shot', { player: p.name, team: this.teamO(p.tm).name });
+      COMMENTATOR.say(actualMs > 26 || Math.abs(this.bl.spin) > 0.65 ? 'big_shot' : 'shot', { player: p.name, team: this.teamO(p.tm).name });
     }
-    this.addSh(clamp((sel.speedMs - 16) * 0.28, 2.5, 6.5));
-    if (sel.speedMs > 28) this.fovKick = Math.max(this.fovKick, 6.0);
+    this.addSh(clamp((actualMs - 16) * 0.28, 2.5, 6.5));
+    if (actualMs > 28) this.fovKick = Math.max(this.fovKick, 6.0);
     this.burst(this.bl.x, this.bl.y, this.bl.z + 4, 14, 165, 105, 0.36, 3.4, this.bl.trCol, 2);
   }
 
@@ -2282,6 +2322,7 @@ export class ApexPitchEngine {
     const maxSp = computeMaxSpeed(p.pac, p.dri, true, false, this.cfg.weight);
     const diffErr = sl < 0 ? (this.cfg.diff === 'Easy' ? 1.5 : this.cfg.diff === 'Hard' ? 0.72 : 1.0) : 1.0;
     const beta = normalizeBetaPosture(this.cfg);
+    const sBallCfg = normalizeBallConfig(this.cfg);
 
     // Unified strictly with computeShotAimPreview() so the trajectory stays aligned with the aim marker!
     const aim = computeShotAimPreview(
@@ -2311,6 +2352,8 @@ export class ApexPitchEngine {
         finesse: extra.finesse,
         lowDriven: extra.lowDriven,
         betaProPosture: beta,
+        ballSpeedScale: sBallCfg.ballSpeed,
+        ballGravityScale: sBallCfg.ballGravity,
       },
     );
 
@@ -2319,15 +2362,12 @@ export class ApexPitchEngine {
     const tH = Math.max(2, aim.targetH + (Math.random() * 2 - 1) * aim.scatterH);
 
     this.clrPL();
-    const ballCfg = normalizeBallConfig(this.cfg);
-    const scaledForce = force * ballCfg.ballSpeed;
     this.bl.ow = -1;
     const classicHdr = air && this.bl.z * WS > 1.35;
     this.bl.headStreak = classicHdr ? 1 : 0;
     if (classicHdr) p.headCd = 0.68;
     this.bl.airHeadTime = 0; this.bl.realistic = false; this.bl.sideSpin = 0; this.bl.topSpin = 0;
-    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, scaledForce, spin, dip, knk, p.vx * ct.momInh * 0.5, p.vy * ct.momInh * 0.5);
-    if (!air && !heel) sol.vz = Math.min(sol.vz, 305);
+    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, force, spin, dip, knk, p.vx * ct.momInh * 0.5, p.vy * ct.momInh * 0.5, undefined, sBallCfg.ballGravity);
     if (classicHdr) sol.vz = Math.min(sol.vz, 65);
     if (bike) sol.vz = Math.min(sol.vz + 30, 470);
     if (kickStyle === 'CHIP') {
@@ -3069,7 +3109,7 @@ export class ApexPitchEngine {
     const subDt = dt / steps;
     const useRealAero = normalizeBetaRealisticShooting(this.cfg);
     for (let st = 0; st < steps; st++) {
-      if (useRealAero) {
+      if (useRealAero && this.bl.realistic) {
         const rs = this._rsAero;
         rs.x = this.bl.x; rs.y = this.bl.y; rs.z = this.bl.z;
         rs.vx = this.bl.vx; rs.vy = this.bl.vy; rs.vz = this.bl.vz;

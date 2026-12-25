@@ -162,6 +162,7 @@ export function simToLine(
   knk: number,
   gx: number,
   out: SimLineResult = { t: 0, y: 0, z: 0, hit: false },
+  gravScale = 1,
 ): SimLineResult {
   const o = _simScratch;
   o.x = x;
@@ -183,7 +184,7 @@ export function simToLine(
     px = o.x;
     py = o.y;
     pz = o.z;
-    ballPhys(o, FDT);
+    ballPhys(o, FDT, gravScale);
     n++;
     if ((o.x - gx) * dir >= 0) {
       const denom = o.x - px;
@@ -222,15 +223,16 @@ export function solveLaunch(
   addX: number,
   addY: number,
   out: LaunchSolution = { vx: 0, vy: 0, vz: 0 },
+  gravScale = 1,
 ): LaunchSolution {
   const d = Math.hypot(gx - x, tY - y) || 1;
-  const g = C.bl.grav * (1 + dip);
+  const g = C.bl.grav * clamp(gravScale, 0.7, 1.8) * (1 + dip);
   let ang = Math.atan2(tY - y, gx - x);
   const T = d / Math.max(200, force * 0.85);
   let vz = clamp((tH - z + 0.5 * g * T * T) / T, 0, 470);
   const sr: SimLineResult = { t: 0, y: 0, z: 0, hit: false };
   for (let it = 0; it < 6; it++) {
-    simToLine(x, y, z, Math.cos(ang) * force + addX, Math.sin(ang) * force + addY, vz, spin, dip, knk, gx, sr);
+    simToLine(x, y, z, Math.cos(ang) * force + addX, Math.sin(ang) * force + addY, vz, spin, dip, knk, gx, sr, gravScale);
     vz = clamp(vz + ((tH - sr.z) / Math.max(0.15, sr.t)) * 0.85, 0, 470);
     let da = Math.atan2(tY - y, gx - x) - Math.atan2(sr.y - y, gx - x);
     while (da > Math.PI) da -= 6.28318;
@@ -1522,6 +1524,8 @@ export interface ShotAimOptions {
   finesse?: boolean;
   lowDriven?: boolean;
   betaProPosture?: boolean;
+  ballSpeedScale?: number;
+  ballGravityScale?: number;
 }
 
 export interface ShotAimResult {
@@ -1629,6 +1633,7 @@ export function computeShotAimPreview(
   targetH = Math.max(2, targetH);
 
   let force = computeShotBaseForce(playerSho, pw, d, air);
+  force *= clamp(opts.ballSpeedScale ?? 1, 0.75, 1.65);
   if (driven) force *= 1.18;
   if (wantChip) force *= 0.72;
   if (sweetCurve) force *= 1.07 + 0.05 * sweetQ;
@@ -1699,22 +1704,21 @@ export function computeShotAimPreview(
   scatterY *= diffErr;
   const scatterH = scatterY * 0.45 + (offBal && !sweetCurve ? 5 : 0);
 
-  const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5);
+  const aimGravScale = clamp(opts.ballGravityScale ?? 1, 0.75, 1.65);
+  const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5, undefined, aimGravScale);
   if (bike) sol.vz = Math.min(sol.vz + 30, 470);
   if (wantChip) {
-    // High lob angle (35° - 50°) with strong backspin
     const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
     const chipDeg = clamp(36 + pw * 12, 35, 50);
     sol.vz = clamp(hSpd * Math.tan((chipDeg * Math.PI) / 180), 210, 640);
   } else if (driven) {
-    // Keep launch elevation strictly low (< 8°)
     const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
     sol.vz = clamp(sol.vz, 0, hSpd * Math.tan((7.5 * Math.PI) / 180));
   }
 
   const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
   const launchAngleDeg = (Math.atan2(sol.vz, hSpd) * 180) / Math.PI;
-  const sim = simToLine(ballX, ballY, ballZ, sol.vx, sol.vy, sol.vz, spin, dip, knk, goalX);
+  const sim = simToLine(ballX, ballY, ballZ, sol.vx, sol.vy, sol.vz, spin, dip, knk, goalX, undefined, aimGravScale);
   const landX = clamp(sim.hit ? goalX : ballX + sol.vx * 0.55, 0, FW);
   const landY = clamp(sim.hit ? sim.y : targetY, 18, FH - 18);
 
@@ -1778,12 +1782,14 @@ export function traceBallArc(
     maxReachPx?: number;
     stopOnBounce?: boolean;
     minBounceStep?: number;
+    gravScale?: number;
   } = {},
 ): ArcTraceResult {
   const maxSteps = opts.maxSteps ?? 150;
   const maxReachPx = opts.maxReachPx ?? Infinity;
   const stopOnBounce = opts.stopOnBounce ?? true;
   const minBounceStep = opts.minBounceStep ?? 6;
+  const trGravScale = opts.gravScale ?? 1;
   const goalX = opts.goalX ?? null;
   const goalDir = goalX === null ? 0 : goalX > startX ? 1 : -1;
 
@@ -1818,7 +1824,7 @@ export function traceBallArc(
     const py = scratch.y;
     const pz = scratch.z;
     const pTrav = traveled;
-    ballPhys(scratch, FDT);
+    ballPhys(scratch, FDT, trGravScale);
     const segLen = Math.hypot(scratch.x - px, scratch.y - py);
     traveled += segLen;
 
@@ -1913,7 +1919,7 @@ export function traceBallArc(
         prevX = scratch.x;
         prevY = scratch.y;
         prevZ = scratch.z;
-        ballPhys(scratch, FDT);
+        ballPhys(scratch, FDT, trGravScale);
         curTime += FDT;
       }
       const rem = targetT - curTime;
@@ -1921,7 +1927,7 @@ export function traceBallArc(
         const px = scratch.x;
         const py = scratch.y;
         const pz = scratch.z;
-        ballPhys(scratch, FDT);
+        ballPhys(scratch, FDT, trGravScale);
         const f = clamp(rem / FDT, 0, 1);
         pt.x = clamp(px + (scratch.x - px) * f, 0, FW);
         pt.y = clamp(py + (scratch.y - py) * f, 0, FH);
