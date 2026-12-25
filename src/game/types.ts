@@ -57,7 +57,7 @@ export interface KeyBindings {
 
 export type ShadowQuality = 'Off' | 'Med' | 'High' | 'Ultra';
 export type TextureDetail = 'Std' | 'Sharp' | 'Ultra';
-export type CommentaryLang = 'en' | 'id';
+export type CommentaryLang = 'en';
 
 export interface GameConfig {
   halfDur: number;
@@ -117,7 +117,7 @@ export interface HudSnapshot {
   goalSub: string;
   goalTeamColor: string;
   isReplay: boolean;
-  replayAngle?: 'AUTO' | 'BROADCAST' | 'SIDELINE' | 'DRONE';
+  replayAngle?: 'AUTO' | 'SHOOTER' | 'BROADCAST' | 'SIDELINE' | 'DRONE';
   isSetPiece: boolean;
   setPieceType: string;
   camPreset: CameraPreset;
@@ -465,13 +465,10 @@ export function normalizeAudioConfig(
   const cv = typeof cfg.commentaryVol === 'number' && Number.isFinite(cfg.commentaryVol)
     ? Math.min(1, Math.max(0, cfg.commentaryVol))
     : DEFAULT_CONFIG.commentaryVol;
-  const lang: CommentaryLang = cfg.commentaryLang === 'id' || cfg.commentaryLang === 'en'
-    ? cfg.commentaryLang
-    : DEFAULT_CONFIG.commentaryLang;
   return {
     commentary: typeof cfg.commentary === 'boolean' ? cfg.commentary : DEFAULT_CONFIG.commentary,
     commentaryVol: cv,
-    commentaryLang: lang,
+    commentaryLang: 'en',
   };
 }
 

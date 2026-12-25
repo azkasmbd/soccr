@@ -4,6 +4,71 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI } from '@google/genai';
+import { slicePcmIntoClips } from './src/game/pcmSlice';
+
+// Dedicated module-scope client for Gemini 3.8 TTS (requires v1beta).
+const audioAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        timeout: 28000,
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+const TTS_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+const ttsModelCooldownUntil = new Map<string, number>();
+
+function getAvailableTtsModels(): string[] {
+  const now = Date.now();
+  return TTS_MODELS.filter((m) => (ttsModelCooldownUntil.get(m) || 0) <= now);
+}
+
+const MAX_TTS_CACHE = 256;
+const ttsCache = new Map<string, Buffer>();
+const ttsPcmCache = new Map<string, Buffer>();
+const ttsRateBuckets = new Map<string, number[]>();
+
+function cacheGet(map: Map<string, Buffer>, key: string): Buffer | undefined {
+  const hit = map.get(key);
+  if (!hit) return undefined;
+  map.delete(key);
+  map.set(key, hit);
+  return hit;
+}
+
+function cacheSet(map: Map<string, Buffer>, key: string, buf: Buffer): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, buf);
+  if (map.size > MAX_TTS_CACHE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function checkTtsRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const windowMs = 15_000;
+  const maxReqs = 65;
+  const arr = (ttsRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (arr.length >= maxReqs) {
+    ttsRateBuckets.set(ip, arr);
+    return false;
+  }
+  arr.push(now);
+  ttsRateBuckets.set(ip, arr);
+  if (ttsRateBuckets.size > 400) {
+    for (const [k, v] of ttsRateBuckets.entries()) {
+      if (v.length === 0 || now - v[v.length - 1] > windowMs * 2) ttsRateBuckets.delete(k);
+    }
+  }
+  return true;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -155,6 +220,353 @@ async function startServer() {
       }
     }
     res.json({ rooms: openRooms });
+  });
+
+  app.post('/api/commentary/tts', async (req, res) => {
+    if (!audioAi) {
+      res.status(503).json({ error: 'Universal TTS service unavailable' });
+      return;
+    }
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkTtsRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many commentary requests' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawText = typeof body.text === 'string' ? body.text.replace(/[\r\n\t]+/g, ' ').trim() : '';
+    const rawStyle = typeof body.style === 'string' ? body.style.replace(/[\r\n\t]+/g, ' ').trim() : '';
+    if (!rawText || rawText.length > 360) {
+      res.status(400).json({ error: 'Invalid commentary text' });
+      return;
+    }
+    const defaultStyle =
+      'Authentic passionate male British football commentator, warm natural chest voice, genuine breathing, organic human rhythm—never flat or robotic';
+    const style = (rawStyle || defaultStyle).slice(0, 180);
+    const cacheKey = `en|${style}|${rawText}`;
+    const cached = cacheGet(ttsCache, cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(cached);
+      return;
+    }
+
+    const models = getAvailableTtsModels();
+    if (models.length === 0) {
+      res.status(429).json({ error: 'TTS quota temporarily exhausted' });
+      return;
+    }
+
+    let lastStatus = 502;
+    let lastError = 'TTS generation failed';
+
+    for (const model of models) {
+      try {
+        const interaction = await audioAi.interactions.create(
+          {
+            model,
+            input: [
+              {
+                type: 'text',
+                text: rawText,
+                annotations: [{ type: 'speech_metadata', style }],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: 'en-GB',
+                  voice: 'Fenrir',
+                },
+              ],
+            },
+            store: false,
+          },
+          { timeout_ms: 9000, retries: { strategy: 'none' } },
+        );
+
+        const audio = interaction.output_audio;
+        if (audio?.data) {
+          const wavBuffer = Buffer.from(audio.data, 'base64');
+          cacheSet(ttsCache, cacheKey, wavBuffer);
+          res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+          res.setHeader('Cache-Control', 'private, max-age=3600');
+          res.send(wavBuffer);
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'TTS generation failed';
+        const isQuota = /429|RESOURCE_EXHAUSTED|rate limit/i.test(msg);
+        if (isQuota) {
+          ttsModelCooldownUntil.set(model, Date.now() + 5 * 60_000);
+          lastStatus = 429;
+          lastError = 'TTS quota reached';
+          continue;
+        }
+        if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+          lastStatus = 403;
+          lastError = 'TTS authentication failed';
+          break;
+        }
+      }
+    }
+
+    res.status(lastStatus).json({ error: lastError });
+  });
+
+  // Low-latency progressive PCM stream (audio/l16, 24kHz, mono, 16-bit LE) for live fallback calls.
+  app.post('/api/commentary/tts-stream', async (req, res) => {
+    if (!audioAi) {
+      res.status(503).json({ error: 'Universal TTS service unavailable' });
+      return;
+    }
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkTtsRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many commentary requests' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawText = typeof body.text === 'string' ? body.text.replace(/[\r\n\t]+/g, ' ').trim() : '';
+    const rawStyle = typeof body.style === 'string' ? body.style.replace(/[\r\n\t]+/g, ' ').trim() : '';
+    if (!rawText || rawText.length > 360) {
+      res.status(400).json({ error: 'Invalid commentary text' });
+      return;
+    }
+    const defaultStyle =
+      'Charismatic live male British football broadcaster, genuine human breathing, warm chest voice, organic conversational cadence—never stiff or robotic';
+    const style = (rawStyle || defaultStyle).slice(0, 180);
+    const cacheKey = `en|${style}|${rawText}`;
+    const cached = cacheGet(ttsPcmCache, cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', 'audio/l16;rate=24000;channels=1');
+      res.setHeader('X-Cache', 'HIT');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(cached);
+      return;
+    }
+    const models = getAvailableTtsModels();
+    if (models.length === 0) {
+      res.status(429).json({ error: 'TTS quota temporarily exhausted' });
+      return;
+    }
+
+    let aborted = false;
+    req.on('close', () => {
+      aborted = true;
+    });
+
+    const pcmChunks: Buffer[] = [];
+    let headersSent = false;
+    let lastStatus = 502;
+    let lastError = 'TTS stream failed';
+
+    for (const model of models) {
+      try {
+        const stream = await audioAi.interactions.create(
+          {
+            model,
+            input: [
+              {
+                type: 'text',
+                text: rawText,
+                annotations: [{ type: 'speech_metadata', style }],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: 'en-GB',
+                  voice: 'Fenrir',
+                },
+              ],
+            },
+            stream: true,
+            store: false,
+          },
+          { timeout_ms: 8000, retries: { strategy: 'none' } },
+        );
+
+        res.setHeader('Content-Type', 'audio/l16;rate=24000;channels=1');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
+        headersSent = true;
+
+        for await (const event of stream) {
+          if (aborted) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'audio' && event.delta.data) {
+            const chunk = Buffer.from(event.delta.data, 'base64');
+            if (chunk.length > 0) {
+              pcmChunks.push(chunk);
+              res.write(chunk);
+            }
+          }
+        }
+
+        if (!aborted && pcmChunks.length > 0) {
+          cacheSet(ttsPcmCache, cacheKey, Buffer.concat(pcmChunks));
+        }
+        if (!res.writableEnded) res.end();
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'TTS stream failed';
+        const isQuota = /429|RESOURCE_EXHAUSTED|rate limit/i.test(msg);
+        if (isQuota && !headersSent) {
+          ttsModelCooldownUntil.set(model, Date.now() + 5 * 60_000);
+          lastStatus = 429;
+          lastError = 'TTS quota reached';
+          continue;
+        }
+        if (!headersSent) {
+          lastStatus = isQuota ? 429 : 502;
+          lastError = isQuota ? 'TTS quota reached' : 'TTS stream failed';
+          break;
+        } else {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+      }
+    }
+
+    if (!headersSent) {
+      res.status(lastStatus).json({ error: lastError });
+    }
+  });
+
+  // Batched pre-processing pack endpoint: synthesizes up to 16 commentary lines/names in ONE request and slices cleanly.
+  app.post('/api/commentary/tts-pack', async (req, res) => {
+    if (!audioAi) {
+      res.status(503).json({ error: 'Universal TTS service unavailable' });
+      return;
+    }
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkTtsRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many commentary requests' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawStyle = typeof body.style === 'string' ? body.style.replace(/[\r\n\t]+/g, ' ').trim() : '';
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    const items = rawItems
+      .map((x) => (typeof x === 'string' ? x.replace(/[\r\n\t]+/g, ' ').trim() : ''))
+      .filter((s) => s.length > 0 && s.length <= 240)
+      .slice(0, 16);
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Invalid commentary pack items' });
+      return;
+    }
+
+    const defaultStyle =
+      'Charismatic male British football commentator, authentic human breathing, warm chest voice, organic unscripted cadence—brief clear pause between separate calls';
+    const style = (rawStyle || defaultStyle).slice(0, 180);
+
+    const out = new Map<string, Buffer>();
+    const missing: string[] = [];
+    for (const item of items) {
+      const key = `en|${style}|${item}`;
+      const hit = cacheGet(ttsPcmCache, key);
+      if (hit) out.set(item, hit);
+      else missing.push(item);
+    }
+
+    if (missing.length > 0) {
+      const models = getAvailableTtsModels();
+      if (models.length === 0) {
+        res.status(429).json({
+          error: 'TTS quota temporarily exhausted',
+          clips: items
+            .filter((t) => out.has(t))
+            .map((t) => ({ text: t, pcmBase64: out.get(t)!.toString('base64') })),
+        });
+        return;
+      }
+
+      const joinedPrompt = missing.join(' ...\n\n');
+      let generated = false;
+      let lastStatus = 502;
+      let lastError = 'TTS pack generation failed';
+
+      for (const model of models) {
+        try {
+          const interaction = await audioAi.interactions.create(
+            {
+              model,
+              input: [
+                {
+                  type: 'text',
+                  text: joinedPrompt,
+                  annotations: [{ type: 'speech_metadata', style }],
+                },
+              ],
+              response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: 24000 },
+              generation_config: {
+                speech_config: [
+                  {
+                    language: 'en-GB',
+                    voice: 'Fenrir',
+                  },
+                ],
+              },
+              store: false,
+            },
+            { timeout_ms: 26000, retries: { strategy: 'none' } },
+          );
+
+          const audio = interaction.output_audio;
+          if (audio?.data) {
+            const rawBuf = Buffer.from(audio.data, 'base64');
+            // Strip 44-byte RIFF header if upstream ever returns audio/wav instead of raw audio/l16
+            const isWav = rawBuf.byteLength > 44 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF';
+            const pcmBuf = isWav ? rawBuf.subarray(44) : rawBuf;
+            const sliced = slicePcmIntoClips(pcmBuf, missing.length, 24000);
+            for (let i = 0; i < missing.length; i++) {
+              const seg = Buffer.from(sliced[i]);
+              if (seg.byteLength > 0) {
+                cacheSet(ttsPcmCache, `en|${style}|${missing[i]}`, seg);
+                out.set(missing[i], seg);
+              }
+            }
+            generated = true;
+            break;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'TTS pack generation failed';
+          const isQuota = /429|RESOURCE_EXHAUSTED|rate limit/i.test(msg);
+          if (isQuota) {
+            const isDaily = /PerDay|daily/i.test(msg);
+            ttsModelCooldownUntil.set(model, Date.now() + (isDaily ? 5 * 60_000 : 60_000));
+            lastStatus = 429;
+            lastError = 'TTS quota reached';
+            continue;
+          }
+          if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+            lastStatus = 403;
+            lastError = 'TTS authentication failed';
+            break;
+          }
+        }
+      }
+
+      if (!generated && out.size === 0) {
+        if (lastStatus === 429) {
+          res.json({ sampleRate: 24000, quotaLimited: true, clips: [] });
+          return;
+        }
+        res.status(lastStatus).json({ error: lastError });
+        return;
+      }
+    }
+
+    res.json({
+      sampleRate: 24000,
+      quotaLimited: false,
+      clips: items
+        .filter((t) => out.has(t))
+        .map((t) => ({ text: t, pcmBase64: out.get(t)!.toString('base64') })),
+    });
   });
 
   const server = http.createServer(app);

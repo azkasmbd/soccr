@@ -21,6 +21,7 @@ import {
   HH,
   isShotSweetSpot,
   ovrOf,
+  planGKDistribution,
   planSmartPass,
   predictGKIntercept,
   resolveBallPostCylinder,
@@ -34,6 +35,7 @@ import {
   type SimpleActor,
   type TacticalPlayerLite,
 } from './physics';
+import { slicePcmIntoClips } from './pcmSlice';
 import {
   CLOUD_MQTT_BROKERS,
   MqttPacketReader,
@@ -45,14 +47,21 @@ import {
   topicLobbyRoom,
   topicRoomMeta,
 } from './mqttWss';
-import { buildCommentarySpec, pickMaleVoice, shouldSpeakCommentary } from './commentary';
+import {
+  buildCommentarySpec,
+  buildMatchPreloadBatches,
+  pickMaleVoice,
+  sanitizeForSpeech,
+  shouldSpeakCommentary,
+  splitIntonationBeats,
+} from './commentary';
 import {
   buildMatchReport,
   computePlayerRating,
   createEmptyPlayerStats,
   predictMatchWinner,
 } from './matchStats';
-import { computeReplayCameraPose, resolveReplayAngle } from './replayCam';
+import { computeReplayCameraPose, computeShooterTpsPose, resolveReplayAngle } from './replayCam';
 import { fieldToRadar } from './radar';
 import { DEFAULT_CONFIG, DEFAULT_TEAMS, normalizeAudioConfig, normalizeGraphicsConfig } from './types';
 
@@ -680,20 +689,25 @@ test('CLOUD_MQTT_BROKERS puts port-443 reliable relay first and EMQX backup last
 
 test('commentary builder names scorers, carded players, and final scores with priority interruption', () => {
   const goal = buildCommentarySpec('goal', { player: 'Rafa', team: 'Metro FC' }, 0);
-  assert.ok(goal.text.includes('Rafa') && goal.text.includes('Metro FC'));
+  assert.ok(goal.text.toUpperCase().includes('RAFA') && goal.text.includes('Metro FC'));
   assert.equal(goal.priority, 100);
+  assert.equal(goal.hype, true);
+  assert.equal(goal.instantLead, 'Goal!');
+  assert.ok(goal.followUpText && goal.followUpText.includes('Rafa'));
+  assert.ok(goal.beats.length >= 2, 'Goal call should keep instant lead + scorer follow-up');
+  assert.ok(goal.beats[0].pitch > goal.beats[goal.beats.length - 1].pitch, 'Opening goal cry should soar higher than follow-up');
 
   const header = buildCommentarySpec('goal_header', { player: 'Kiko', team: 'Lions' }, 0);
-  assert.ok(header.text.toLowerCase().includes('header') && header.text.includes('Kiko'));
+  assert.ok(header.text.toLowerCase().includes('header') && header.text.toUpperCase().includes('KIKO'));
 
   const screamer = buildCommentarySpec('goal_long', { player: 'Vega' }, 0);
-  assert.ok(screamer.text.includes('Vega'));
+  assert.ok(screamer.text.toUpperCase().includes('VEGA'));
 
   const red = buildCommentarySpec('red', { player: 'Dante' }, 0);
-  assert.ok(red.text.includes('Dante') && red.priority >= 85);
+  assert.ok(red.text.toUpperCase().includes('DANTE') && red.priority >= 85);
 
   const ft = buildCommentarySpec('fulltime', { homeTeam: 'Apex', awayTeam: 'Titan', homeScore: 3, awayScore: 1 }, 0);
-  assert.ok(ft.text.includes('Apex win!') && ft.text.includes('3 to 1'));
+  assert.ok(ft.text.toUpperCase().includes('APEX') && ft.text.includes('3 to 1'));
 
   // Cooldown suppresses immediate duplicate event
   assert.equal(shouldSpeakCommentary(45, 5000, 10_000, 8_000, false, 0), false);
@@ -703,12 +717,44 @@ test('commentary builder names scorers, carded players, and final scores with pr
   assert.equal(shouldSpeakCommentary(42, 2000, 10_000, 1_000, true, 65), false);
 });
 
-test('replay director switches Broadcast -> Sideline -> Drone and keeps poses well-framed', () => {
+test('splitIntonationBeats shifts pitch, rate, and pause smoothly across hype shouts, questions, and narration', () => {
+  const beats = splitIntonationBeats(
+    'Whoa, they are turning up the heat! Who is taking this one home? Watch closely now.',
+    1.0,
+    1.0,
+    false,
+    'en',
+  );
+  assert.equal(beats.length, 3);
+  assert.ok(beats[0].pitch > 1.0, 'Exclamation beat should lift pitch naturally');
+  assert.ok(beats[1].pitch > 1.0 && (beats[1].pauseMs ?? 0) >= 85, 'Rhetorical question should rise and pause briefly');
+  assert.equal(beats[2].pauseMs, 0, 'Final beat should not add trailing delay');
+});
+
+test('sanitizeForSpeech eliminates letter-spelling traps and preserves natural contractions', () => {
+  assert.equal(sanitizeForSpeech('GOOOAAAL!! AMAZING!!', 'en'), 'Goal! Amazing!');
+  assert.equal(sanitizeForSpeech("HE'S THROUGH! THAT'S INSANE!!", 'en'), "He's through! That's insane!");
+  // Normal English double-letter endings stay intact
+  assert.equal(sanitizeForSpeech('We are all still watching the ball!', 'en'), 'We are all still watching the ball!');
+});
+
+test('replay director switches Broadcast -> Sideline -> Drone and supports SHOOTER 3rd-person curved shots', () => {
   assert.equal(resolveReplayAngle('AUTO', 0.1), 'BROADCAST');
   assert.equal(resolveReplayAngle('AUTO', 0.5), 'SIDELINE');
   assert.equal(resolveReplayAngle('AUTO', 0.85), 'DRONE');
+  assert.equal(resolveReplayAngle('AUTO', 0.12, true), 'SHOOTER');
+  assert.equal(resolveReplayAngle('AUTO', 0.55, true), 'SIDELINE');
+  assert.equal(resolveReplayAngle('AUTO', 0.88, true), 'DRONE');
+  assert.equal(resolveReplayAngle('SHOOTER', 0.5), 'SHOOTER');
   assert.equal(resolveReplayAngle('SIDELINE', 0.1), 'SIDELINE');
   assert.equal(resolveReplayAngle('DRONE', 0.9), 'DRONE');
+
+  // Shooter facing +X at x=1000 -> TPS camera must sit BEHIND shooter (lower world X) looking forward toward ball/goal
+  const tps = computeShooterTpsPose(1000, HH, 0, 1280, HH - 35, 22, 0.3);
+  assert.equal(tps.angle, 'SHOOTER');
+  assert.ok(tps.cx < (1000 - FW * 0.5) * 0.04, 'TPS camera must sit behind the striker');
+  assert.ok(tps.lx > tps.cx, 'TPS camera must look forward along the curving shot path');
+  assert.ok(tps.cy > 2.0 && tps.cy < 5.0, 'TPS camera should stay near shoulder height');
 
   const sidePose = computeReplayCameraPose('SIDELINE', 0.5, FW * 0.72, FH * 0.25, 10);
   assert.equal(sidePose.angle, 'SIDELINE');
@@ -718,25 +764,33 @@ test('replay director switches Broadcast -> Sideline -> Drone and keeps poses we
   const dronePose = computeReplayCameraPose('DRONE', 0.75, FW * 0.8, HH, 20);
   assert.equal(dronePose.angle, 'DRONE');
   assert.ok(dronePose.cy > 16, 'Drone angle must sweep high above the pitch');
+
+  const curvedAuto = computeReplayCameraPose('AUTO', 0.1, 1050, HH, 18, undefined, {
+    x: 980,
+    y: HH,
+    fac: 0,
+    curved: true,
+  });
+  assert.equal(curvedAuto.angle, 'SHOOTER');
 });
 
-test('normalizeAudioConfig clamps commentary volume and supplies defaults for legacy configs', () => {
+test('normalizeAudioConfig clamps commentary volume and migrates legacy configs cleanly to English', () => {
   const legacy = normalizeAudioConfig({});
   assert.equal(legacy.commentary, DEFAULT_CONFIG.commentary);
   assert.equal(legacy.commentaryVol, DEFAULT_CONFIG.commentaryVol);
   assert.equal(legacy.commentaryLang, 'en');
 
-  const clamped = normalizeAudioConfig({ commentary: false, commentaryVol: 2.5, commentaryLang: 'id' });
-  assert.equal(clamped.commentary, false);
-  assert.equal(clamped.commentaryVol, 1);
-  assert.equal(clamped.commentaryLang, 'id');
+  const legacyId = normalizeAudioConfig({ commentary: false, commentaryVol: 2.5, commentaryLang: 'id' as unknown as 'en' });
+  assert.equal(legacyId.commentary, false);
+  assert.equal(legacyId.commentaryVol, 1);
+  assert.equal(legacyId.commentaryLang, 'en');
 
   const zero = normalizeAudioConfig({ commentary: true, commentaryVol: -0.4 });
   assert.equal(zero.commentary, true);
   assert.equal(zero.commentaryVol, 0);
 });
 
-test('pickMaleVoice always prefers male voices and requests baritone drop for female-only Indonesian fallback', () => {
+test('pickMaleVoice always prefers natural English male voices', () => {
   const enVoices = [
     { name: 'Microsoft Zira Desktop', lang: 'en-US' },
     { name: 'Microsoft David Desktop', lang: 'en-US' },
@@ -746,49 +800,28 @@ test('pickMaleVoice always prefers male voices and requests baritone drop for fe
   assert.equal(enPick.voice?.name, 'Daniel');
   assert.equal(enPick.needsBaritoneDrop, false);
 
-  const idWithMale = [
-    { name: 'Damayanti', lang: 'id-ID' },
-    { name: 'Microsoft Ardi Online (Natural) - Indonesian (Indonesia)', lang: 'id-ID' },
-    { name: 'Daniel', lang: 'en-GB' },
+  const femaleOnly = [
+    { name: 'Samantha', lang: 'en-US' },
   ];
-  const idMalePick = pickMaleVoice(idWithMale, 'id');
-  assert.ok(idMalePick.voice?.name.includes('Ardi'));
-  assert.equal(idMalePick.needsBaritoneDrop, false);
-
-  const idFemaleOnly = [
-    { name: 'Damayanti', lang: 'id-ID' },
-    { name: 'Daniel', lang: 'en-GB' },
-  ];
-  const idFallback = pickMaleVoice(idFemaleOnly, 'id');
-  assert.equal(idFallback.voice?.name, 'Damayanti');
-  assert.equal(idFallback.needsBaritoneDrop, true);
+  const fallback = pickMaleVoice(femaleOnly, 'en');
+  assert.equal(fallback.voice?.name, 'Samantha');
+  assert.equal(fallback.needsBaritoneDrop, true);
 });
 
-test('Indonesian commentary covers goals, dribbles, live predictions, and fulltime MVP', () => {
-  const goal = buildCommentarySpec(
-    'goal',
-    { lang: 'id', player: 'Marselino', team: 'Indonesia', homeScore: 2, awayScore: 1, scoreState: 'lead' },
-    0,
-  );
-  assert.ok(goal.text.includes('Marselino') && goal.text.includes('Indonesia'));
-  assert.ok(goal.text.includes('unggul'));
-
-  const dribble = buildCommentarySpec('dribble_run', { lang: 'id', player: 'Vinicius', team: 'Brazil' }, 0);
-  assert.ok(dribble.text.includes('Vinicius'));
-
-  const pred = buildCommentarySpec(
-    'prediction',
-    { lang: 'id', favoredTeam: 'Indonesia', predictionReason: 'pressure' },
-    0,
-  );
-  assert.ok(pred.text.includes('Indonesia'));
-
-  const ft = buildCommentarySpec(
-    'fulltime',
-    { lang: 'id', homeTeam: 'Indonesia', awayTeam: 'Brazil', homeScore: 2, awayScore: 1, mvp: 'Romeny' },
-    0,
-  );
-  assert.ok(ft.text.includes('Indonesia') && ft.text.includes('Romeny'));
+test('English commentary offers rich varied banter across goals, skills, passes, and shots', () => {
+  const goalPhrases = new Set<string>();
+  const passBodies = new Set<string>();
+  const skillBodies = new Set<string>();
+  for (let seed = 0; seed < 8; seed++) {
+    const g = buildCommentarySpec('goal', { player: 'Rafa', team: 'Indonesia' }, seed);
+    assert.ok(g.text.includes('Rafa') && g.text.includes('Indonesia'));
+    goalPhrases.add(g.clipSeq.map((c) => c.text).join('|'));
+    passBodies.add(buildCommentarySpec('pass', { player: 'Haye', receiver: 'Romeny' }, seed).clipSeq.map((c) => c.text).join('|'));
+    skillBodies.add(buildCommentarySpec('feint', { player: 'Marselino' }, seed).clipSeq.map((c) => c.text).join('|'));
+  }
+  assert.ok(goalPhrases.size >= 3, 'Goals should rotate across multiple expressive lines');
+  assert.ok(passBodies.size >= 3, 'Passes should vary instead of repeating one robotic phrase');
+  assert.ok(skillBodies.size >= 2, 'Skill moves should rotate varied hype lines');
 });
 
 test('matchStats computes fair player ratings, MVP, possession %, and live winner predictions', () => {
@@ -843,4 +876,94 @@ test('matchStats computes fair player ratings, MVP, possession %, and live winne
   assert.equal(latePred.reason, 'late');
 });
 
+test('planGKDistribution varies targets beyond CBs and adapts timing to press and counters', () => {
+  // Away GK at x=1530 attacking left (atkDir = -1)
+  const gk = makeActor({ id: 7, tm: 1, ix: 0, x: 1530, y: HH, pas: 80 });
+  const cb1 = makeActor({ id: 8, tm: 1, ix: 1, x: 1290, y: HH - 170 });
+  const cb2 = makeActor({ id: 9, tm: 1, ix: 2, x: 1290, y: HH + 170 });
+  const mid1 = makeActor({ id: 10, tm: 1, ix: 3, x: 980, y: 170, vx: -90 });
+  const mid2 = makeActor({ id: 11, tm: 1, ix: 4, x: 1060, y: HH, vx: -40 });
+  const fwd = makeActor({ id: 13, tm: 1, ix: 6, x: 820, y: HH + 120, vx: -130 });
 
+  // Opponents tightly mark both CBs and press high -> GK should distribute forward to MID/FWD via Throw/Clear!
+  const pressedOpps = [
+    makeActor({ id: 1, tm: 0, ix: 6, x: 1385, y: HH - 15 }),
+    makeActor({ id: 2, tm: 0, ix: 4, x: 1270, y: HH - 160 }),
+    makeActor({ id: 3, tm: 0, ix: 5, x: 1275, y: HH + 165 }),
+  ];
+  const underPressPlan = planGKDistribution(gk, -1, [gk, cb1, cb2, mid1, mid2, fwd, ...pressedOpps], 0.52, 'Hard', 1);
+  assert.equal(underPressPlan.shouldRelease, true, 'Under high press GK must release early instead of slow fixed wait');
+  assert.equal(underPressPlan.reason, 'under_press');
+  assert.ok(underPressPlan.targetId !== cb1.id && underPressPlan.targetId !== cb2.id, 'GK must NOT pass into tightly marked CBs');
+  assert.ok(underPressPlan.kind === 'T' || underPressPlan.kind === 'C', 'GK should throw or punt over high press');
+
+  // Wide-open counter runner with distant opponents -> fast counter release to MID/FWD!
+  const deepOpps = [
+    makeActor({ id: 1, tm: 0, ix: 1, x: 520, y: HH - 80 }),
+    makeActor({ id: 2, tm: 0, ix: 2, x: 540, y: HH + 80 }),
+  ];
+  const counterPlan = planGKDistribution(gk, -1, [gk, cb1, cb2, mid1, mid2, fwd, ...deepOpps], 0.58, 'Hard', 3);
+  assert.equal(counterPlan.shouldRelease, true, 'GK must spot open counter-attack outlet early');
+  assert.ok(counterPlan.targetId === mid1.id || counterPlan.targetId === fwd.id || counterPlan.targetId === mid2.id);
+
+  // Verify distribution visits multiple distinct teammates across seeds (never locked to a single back defender)
+  const chosenIds = new Set<number>();
+  for (let s = 1; s <= 12; s++) {
+    const p = planGKDistribution(gk, -1, [gk, cb1, cb2, mid1, mid2, fwd, ...deepOpps], 1.6, 'Medium', s);
+    if (p.targetId >= 0) chosenIds.add(p.targetId);
+  }
+  assert.ok(chosenIds.size >= 2, `Expected GK distribution across >= 2 targets, got ${[...chosenIds].join(',')}`);
+});
+
+test('slicePcmIntoClips splits multi-phrase PCM on silence valleys cleanly and guarantees exact clip count', () => {
+  const sr = 24000;
+  // Build synthetic 24kHz mono Int16LE PCM: [600ms speech][650ms silence][500ms speech][700ms silence][550ms speech]
+  const segSamples = [
+    { active: true, ms: 600, freq: 220 },
+    { active: false, ms: 650, freq: 0 },
+    { active: true, ms: 500, freq: 330 },
+    { active: false, ms: 700, freq: 0 },
+    { active: true, ms: 550, freq: 440 },
+  ];
+  const totalSamples = segSamples.reduce((s, x) => s + Math.floor((sr * x.ms) / 1000), 0);
+  const pcm = new Uint8Array(totalSamples * 2);
+  const view = new DataView(pcm.buffer);
+  let cursor = 0;
+  for (const seg of segSamples) {
+    const n = Math.floor((sr * seg.ms) / 1000);
+    for (let i = 0; i < n; i++) {
+      const val = seg.active ? Math.round(Math.sin((i / sr) * seg.freq * Math.PI * 2) * 14000) : 0;
+      view.setInt16((cursor + i) * 2, val, true);
+    }
+    cursor += n;
+  }
+
+  const clips = slicePcmIntoClips(pcm, 3, sr);
+  assert.equal(clips.length, 3);
+  for (let i = 0; i < clips.length; i++) {
+    assert.ok(clips[i].byteLength > sr * 0.35 * 2, `Clip ${i} should preserve active speech without getting cut short`);
+    assert.ok(clips[i].byteLength < sr * 0.8 * 2, `Clip ${i} should trim dead-air gaps`);
+  }
+});
+
+test('buildMatchPreloadBatches covers every modular clipSeq phrase across seeds and custom player names', () => {
+  const playerNames = ['Azka', 'Marselino', 'Romeny', 'Paes'];
+  const teamNames = ['Indonesia', 'Brazil'];
+  const batches = buildMatchPreloadBatches('en', playerNames, teamNames);
+  const batchKeys = new Set(batches.flatMap((b) => b.items.map((item) => `${b.mood}|${item}`)));
+
+  assert.ok(batches.length >= 4, 'Expected action mood batches plus active roster names batch');
+  assert.ok(batchKeys.has('hype|Azka!'), 'Custom player name callout must be preloaded');
+  assert.ok(batchKeys.has('hype|Indonesia!'), 'Team name callout must be preloaded');
+
+  const events = ['goal', 'goal_header', 'goal_long', 'big_shot', 'shot', 'pass', 'through_pass', 'dribble_run', 'feint', 'steal', 'save'] as const;
+  for (const ev of events) {
+    for (let seed = 0; seed < 5; seed++) {
+      const spec = buildCommentarySpec(ev, { player: 'Azka', receiver: 'Romeny', keeper: 'Paes', team: 'Indonesia' }, seed);
+      assert.ok(spec.clipSeq.length >= 1);
+      for (const ref of spec.clipSeq) {
+        assert.ok(batchKeys.has(`${ref.mood}|${ref.text}`), `Preload manifest missing clip "${ref.mood}|${ref.text}" for ${ev}`);
+      }
+    }
+  }
+});

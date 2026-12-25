@@ -438,46 +438,14 @@ export function SettingsModal({
                             COMMENTATOR.enabled = true;
                             COMMENTATOR.volume = audioCfg.commentaryVol;
                             COMMENTATOR.muted = cfg.mute;
-                            COMMENTATOR.setLanguage(audioCfg.commentaryLang);
+                            COMMENTATOR.setLanguage('en');
                             COMMENTATOR.unlock();
-                            COMMENTATOR.testVoice(audioCfg.commentaryLang);
+                            COMMENTATOR.testVoice();
                           }}
                           className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider border border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-400 hover:text-[#04130d] text-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                         >
                           Test Voice
                         </button>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5">
-                        <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-                          Commentary Language
-                        </span>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(
-                            [
-                              { id: 'en' as const, label: 'English' },
-                              { id: 'id' as const, label: 'Bahasa Indonesia' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              data-testid={`commentary-lang-${opt.id}`}
-                              disabled={!audioCfg.commentary}
-                              onClick={() => {
-                                onUpdateConfig({ commentaryLang: opt.id });
-                                COMMENTATOR.setLanguage(opt.id);
-                              }}
-                              className={`py-1.5 text-xs font-bold border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                audioCfg.commentaryLang === opt.id
-                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                  : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
                       </div>
 
                       <label className="flex flex-col gap-1 text-xs">

@@ -5,6 +5,11 @@ export type CommentaryEventKind =
   | 'goal_header'
   | 'goal_long'
   | 'goal_pen'
+  | 'pass'
+  | 'through_pass'
+  | 'cross_pass'
+  | 'shot'
+  | 'big_shot'
   | 'dribble_run'
   | 'attack_build'
   | 'prediction'
@@ -18,7 +23,6 @@ export type CommentaryEventKind =
   | 'tip_over'
   | 'post'
   | 'crossbar'
-  | 'big_shot'
   | 'corner'
   | 'kickoff'
   | 'second_half'
@@ -30,10 +34,14 @@ export type CommentaryEventKind =
   | 'feint'
   | 'steal';
 
+export type CommentaryMood = 'goal' | 'hype' | 'fast' | 'dramatic' | 'warm';
+
 export interface CommentaryContext {
   lang?: CommentaryLang;
   player?: string;
+  receiver?: string;
   team?: string;
+  opponent?: string;
   homeTeam?: string;
   awayTeam?: string;
   homeScore?: number;
@@ -45,12 +53,33 @@ export interface CommentaryContext {
   scoreState?: 'equalizer' | 'lead' | 'extend' | 'comeback';
 }
 
+export interface CommentaryBeat {
+  text: string;
+  rate: number;
+  pitch: number;
+  volume?: number;
+  pauseMs?: number;
+}
+
+export interface CommentaryClipRef {
+  text: string;
+  mood: CommentaryMood;
+  pauseAfterMs?: number;
+  optional?: boolean;
+}
+
 export interface CommentarySpec {
   text: string;
+  instantLead?: string;
+  followUpText?: string;
+  clipSeq: CommentaryClipRef[];
+  beats: CommentaryBeat[];
+  voiceStyle: string;
   priority: number;
   rate: number;
   pitch: number;
   cooldownMs: number;
+  hype?: boolean;
 }
 
 export interface VoiceCandidate {
@@ -58,24 +87,102 @@ export interface VoiceCandidate {
   lang: string;
 }
 
+export interface CommentaryPackProgress {
+  done: number;
+  total: number;
+  percent: number;
+  phase: string;
+  cachedCount: number;
+  quotaLimited?: boolean;
+}
+
+const SAMPLE_RATE = 24000;
+const VAULT_DB_NAME = 'apex_tts_vault_v1';
+const VAULT_STORE_NAME = 'clips';
+const PACK_STYLE_VERSION = 'v4';
+
 const FEMALE_VOICE_RE =
-  /\b(female|woman|girl|zira|samantha|victoria|karen|moira|tessa|susan|hazel|libby|sonia|aria|jenny|ava|emma|allison|kate|serena|damayanti|gadis|putri|melati|laila|siti|anna|fiona|amelia|ellen|nora|heera|kalpana|veena|raveena|tanya|linda|elena|monica|sofia|lucia|paloma|carmen|paulina|alice|milena|laura|sara|claire|chloe|zoey|natasha|michelle|nancy|maya|rachel|elizabeth|kimberly|jessica|hannah|grace|emily|ashley|stephanie|amanda|heather|megan|nicole|kathy|carol|diane|janet|pamela|ruth|shirley|brenda|debra|cynthia|angela|sharon|maria|rosa|patricia|sandra|margaret|dorothy|lisa|helen|betty|barbara)\b/i;
+  /\b(female|woman|girl|zira|samantha|victoria|karen|moira|tessa|susan|hazel|libby|sonia|aria|jenny|ava|emma|allison|kate|serena|anna|fiona|amelia|ellen|nora|heera|kalpana|veena|raveena|tanya|linda|elena|monica|sofia|lucia|paloma|carmen|paulina|alice|milena|laura|sara|claire|chloe|zoey|natasha|michelle|nancy|maya|rachel|elizabeth|kimberly|jessica|hannah|grace|emily|ashley|stephanie|amanda|heather|megan|nicole|kathy|carol|diane|janet|pamela|ruth|shirley|brenda|debra|cynthia|angela|sharon|maria|rosa|patricia|sandra|margaret|dorothy|lisa|helen|betty|barbara)\b/i;
 
 const EN_MALE_BOOST_RE =
   /\b(daniel|george|arthur|oliver|guy|ryan|christopher|eric|andrew|brian|steffan|david|mark|alex|fred|aaron|reed|rishi|gordon|lee|thomas|malcolm|liam|connor|sam|male|uk english male|us english male)\b/i;
 
-const ID_MALE_BOOST_RE = /\b(ardi|andika|bima|dimas|rama|budi|agust|male|pria|laki)\b/i;
-
 const QUALITY_BOOST_RE = /\b(natural|neural|online|enhanced|premium|studio)\b/i;
 
+const KEEP_SHORT_UPPER = new Set(['FC', 'AC', 'SC', 'AS', 'CF', 'PS', 'GK', 'TV', 'UK', 'US', 'Z']);
+
+function titleWord(word: string): string {
+  if (!word) return word;
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
 /**
- * Pure selector that always favors a crisp, natural MALE voice for the chosen language.
- * Returns `needsBaritoneDrop: true` if the OS only ships a female/neutral voice in that language
- * so the engine can lower pitch naturally to keep the commentator sounding unmistakably male.
+ * Normalizes commentary text so neither neural TTS nor browser speech engines
+ * ever spell elongated or ALL-CAPS words letter-by-letter while keeping natural contractions.
  */
+export function sanitizeForSpeech(raw: string, _lang: CommentaryLang = 'en'): string {
+  if (!raw) return '';
+  let s = raw
+    .trim()
+    .replace(/\bg+o{2,}a+l+\b/gi, 'Goal')
+    .replace(/\bg+o{2,}l+\b/gi, 'Goal')
+    .replace(/\bpenalty{2,}\b|\bpenaltys+\b/gi, 'penalty')
+    .replace(/\bmvp\b/gi, 'player of the match');
+
+  s = s.replace(/([a-zA-Z])\1{2,}/g, '$1');
+  s = s.replace(/([a-zA-Z])\1+\b/g, (m, ch: string) => {
+    const lower = m.toLowerCase();
+    if (
+      ch.toLowerCase() === 'l' ||
+      ch.toLowerCase() === 's' ||
+      ch.toLowerCase() === 'f' ||
+      lower === 'see' ||
+      lower === 'too' ||
+      lower === 'bee' ||
+      lower === 'ooo'
+    ) {
+      return m;
+    }
+    if (ch.toLowerCase() === 'a' || ch.toLowerCase() === 'i' || ch.toLowerCase() === 'u' || ch.toLowerCase() === 'o') {
+      return ch;
+    }
+    return m;
+  });
+
+  let atSentenceStart = true;
+  s = s.replace(/([A-Za-z]+(?:'[A-Za-z]+)?|\d+)|([.!?]+\s*|\s+|[,;:\u2014-]+\s*)/g, (tok, word?: string, sep?: string) => {
+    if (sep) {
+      if (/[.!?]/.test(sep)) atSentenceStart = true;
+      return sep;
+    }
+    if (!word) return tok;
+    if (/^\d+$/.test(word)) {
+      atSentenceStart = false;
+      return word;
+    }
+    const isAllCaps = word.length >= 2 && word === word.toUpperCase() && /[A-Z]/.test(word);
+    let out = word;
+    if (isAllCaps && !KEEP_SHORT_UPPER.has(word)) {
+      out = atSentenceStart ? titleWord(word) : word.toLowerCase();
+    } else if (atSentenceStart && /^[a-z]/.test(word)) {
+      out = titleWord(word);
+    }
+    atSentenceStart = false;
+    return out;
+  });
+
+  return s
+    .replace(/!{2,}/g, '!')
+    .replace(/\?{2,}/g, '?')
+    .replace(/\.{4,}/g, '...')
+    .replace(/\s+([,!?.])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function pickMaleVoice<T extends VoiceCandidate>(
   voices: readonly T[],
-  lang: CommentaryLang,
+  _lang: CommentaryLang = 'en',
 ): { voice: T | null; needsBaritoneDrop: boolean } {
   if (!voices.length) return { voice: null, needsBaritoneDrop: true };
 
@@ -88,30 +195,20 @@ export function pickMaleVoice<T extends VoiceCandidate>(
     const name = v.name || '';
     const vLang = v.lang || '';
     const isFemale = FEMALE_VOICE_RE.test(name);
-    const matchesTarget =
-      lang === 'id' ? /^(id|ms)(-|$)/i.test(vLang) : /^en(-|$)/i.test(vLang);
+    const matchesTarget = /^en(-|$)/i.test(vLang);
     const isEnGb = /^en-GB/i.test(vLang);
     const isEnUs = /^en-US/i.test(vLang);
-    const isIdExact = /^id-ID/i.test(vLang);
-    const isMaleNamed =
-      lang === 'id' ? ID_MALE_BOOST_RE.test(name) : EN_MALE_BOOST_RE.test(name);
-    const isAnyMaleNamed = EN_MALE_BOOST_RE.test(name) || ID_MALE_BOOST_RE.test(name);
+    const isMaleNamed = EN_MALE_BOOST_RE.test(name);
     const isNatural = QUALITY_BOOST_RE.test(name);
 
     let score = 0;
     if (matchesTarget) score += 120;
-    if (lang === 'id' && isIdExact) score += 45;
-    if (lang === 'en' && isEnGb) score += 38;
-    else if (lang === 'en' && isEnUs) score += 26;
-
-    // Heavily favor male-named voices and penalize known female voices so male wins whenever available
+    if (isEnGb) score += 38;
+    else if (isEnUs) score += 26;
     if (isMaleNamed) score += 95;
-    else if (isAnyMaleNamed && matchesTarget) score += 60;
     if (isFemale) score -= 75;
     if (isNatural) score += 28;
     if (/google/i.test(name) && !isFemale) score += 10;
-
-    // Strongly avoid choosing a wrong-language voice for Indonesian unless no ID/MS voice exists at all
     if (!matchesTarget) score -= 220;
 
     if (score > bestScore) {
@@ -123,7 +220,7 @@ export function pickMaleVoice<T extends VoiceCandidate>(
 
   return {
     voice: bestVoice,
-    needsBaritoneDrop: bestIsFemale || !(EN_MALE_BOOST_RE.test(bestVoice?.name || '') || ID_MALE_BOOST_RE.test(bestVoice?.name || '')),
+    needsBaritoneDrop: bestIsFemale || !EN_MALE_BOOST_RE.test(bestVoice?.name || ''),
   };
 }
 
@@ -137,664 +234,492 @@ function cleanName(name?: string): string {
   return t.length > 0 ? t : '';
 }
 
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function resolveOpponentName(fav: string, ht: string, at: string, explicitOpp?: string): string {
+  const o = cleanName(explicitOpp);
+  if (o) return o;
+  if (fav && fav === ht) return at;
+  if (fav && fav === at) return ht;
+  return at;
+}
+
+export function splitIntonationBeats(
+  text: string,
+  baseRate: number,
+  basePitch: number,
+  isHype = false,
+  _lang: CommentaryLang = 'en',
+): CommentaryBeat[] {
+  const cleaned = sanitizeForSpeech(text, 'en');
+  const rawParts = cleaned
+    .split(/(?<=[!?.]{1,3})\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  if (rawParts.length === 0) {
+    return [{ text: cleaned, rate: baseRate, pitch: basePitch, volume: 1, pauseMs: 0 }];
+  }
+
+  return rawParts.map((part, idx) => {
+    const isLast = idx === rawParts.length - 1;
+    const isGoalWord = /\bgoal!/i.test(part);
+    const isBang = /!$/.test(part);
+    const isQuestion = /\?$/.test(part);
+    const isEllipsis = /\.{3}$/.test(part);
+
+    let rate = baseRate;
+    let pitch = basePitch;
+    let volume = 1;
+    let pauseMs = 35;
+
+    if (isGoalWord || (isHype && idx === 0 && isBang)) {
+      rate = baseRate - 0.02;
+      pitch = basePitch + 0.09;
+      volume = 1;
+      pauseMs = 55;
+    } else if (isQuestion) {
+      rate = baseRate - 0.02;
+      pitch = basePitch + 0.06;
+      volume = 0.98;
+      pauseMs = 95;
+    } else if (isBang) {
+      rate = baseRate + (isHype ? 0.04 : 0.02);
+      pitch = basePitch + (isHype ? 0.06 : 0.04);
+      volume = 1;
+      pauseMs = 40;
+    } else if (isEllipsis) {
+      rate = baseRate - 0.03;
+      pitch = basePitch - 0.02;
+      volume = 0.96;
+      pauseMs = 85;
+    } else {
+      rate = baseRate;
+      pitch = basePitch - (idx === 0 && rawParts.length > 1 ? 0.01 : 0);
+      volume = 0.97;
+      pauseMs = 30;
+    }
+
+    if (isLast) pauseMs = 0;
+
+    return {
+      text: part,
+      rate: clamp(rate, 0.9, 1.15),
+      pitch: clamp(pitch, 0.88, 1.16),
+      volume,
+      pauseMs,
+    };
+  });
+}
+
+export function getVoiceStyle(_lang: CommentaryLang = 'en', mood: CommentaryMood = 'hype'): string {
+  switch (mood) {
+    case 'goal':
+      return 'Authentic passionate male British football commentator bursting with raw human excitement, warm chest voice, real breathing, spontaneous stadium roar—never stiff or robotic, brief pause between separate calls';
+    case 'hype':
+      return 'Charismatic live male British football broadcaster, relaxed casual swagger, genuine chest resonance, organic rising inflection and real human breathing—never flat or robotic, brief pause between separate calls';
+    case 'fast':
+      return 'Lively real-time male British football commentator, effortless natural rhythm, crisp everyday conversational energy and subtle human breaths—never robotic, brief pause between separate calls';
+    case 'dramatic':
+      return 'Conversational charismatic male British football pundit talking naturally like a real matchday broadcast, warm chest voice, organic unscripted cadence—never robotic, brief pause between separate calls';
+    case 'warm':
+      return 'Warm authentic male British football commentator with real personality, smooth human phrasing and natural pauses—never robotic, brief pause between separate calls';
+  }
+}
+
+function makeClip(
+  text: string,
+  mood: CommentaryMood,
+  pauseAfterMs = 0,
+  optional = false,
+): CommentaryClipRef {
+  return {
+    text: sanitizeForSpeech(text, 'en'),
+    mood,
+    pauseAfterMs,
+    optional,
+  };
+}
+
+function makeSpec(
+  text: string,
+  priority: number,
+  rate: number,
+  pitch: number,
+  cooldownMs: number,
+  mood: CommentaryMood = 'fast',
+  hype = false,
+  clipSeq?: CommentaryClipRef[],
+): CommentarySpec {
+  const cleanText = sanitizeForSpeech(text, 'en');
+  return {
+    text: cleanText,
+    clipSeq: clipSeq && clipSeq.length > 0 ? clipSeq : [makeClip(cleanText, mood)],
+    beats: splitIntonationBeats(cleanText, rate, pitch, hype, 'en'),
+    voiceStyle: getVoiceStyle('en', mood),
+    priority,
+    rate,
+    pitch,
+    cooldownMs,
+    hype,
+  };
+}
+
+function makeGoalSpec(
+  instantLead: string,
+  followUpParts: string[],
+  clipSeq: CommentaryClipRef[],
+  priority = 100,
+  cooldownMs = 1500,
+): CommentarySpec {
+  const leadClean = sanitizeForSpeech(instantLead, 'en');
+  const followClean = sanitizeForSpeech(followUpParts.filter(Boolean).join(' '), 'en');
+  const fullText = [leadClean, followClean].filter(Boolean).join(' ');
+  return {
+    text: fullText,
+    instantLead: leadClean,
+    followUpText: followClean || undefined,
+    clipSeq,
+    beats: splitIntonationBeats(fullText, 1.02, 1.06, true, 'en'),
+    voiceStyle: getVoiceStyle('en', 'goal'),
+    priority,
+    rate: 1.02,
+    pitch: 1.06,
+    cooldownMs,
+    hype: true,
+  };
+}
+
 /**
- * Pure bilingual (English / Bahasa Indonesia) broadcast line generator.
- * Deterministic when `variantSeed` is supplied (easy to unit-test).
+ * Rich, varied, mildly-slang everyday football broadcast phrases.
+ * Every clip is pre-processed in the Loading Screen so in-match calls play seamlessly at 0ms.
+ */
+const PRELOAD_PHRASES = {
+  goal: [
+    'Goal!',
+    'Oh, yes! Top bins, what a finish!',
+    "Get in there! That's pure class right into the net!",
+    'Boom! No keeper on earth is touching that one!',
+    "Wait—it's in! Oh, that is filthy good!",
+    'Bang! Towering header buried with real swagger!',
+    'Oh my word, an absolute rocket from downtown!',
+    'Ice in his veins! Buries the penalty cool as you like!',
+    'The place is going crazy! What a moment right here!',
+    'Unbelievable scenes! You could feel that one coming!',
+  ],
+  hype: [
+    "Oh, he's let fly—what a vicious hit!",
+    "Hold on, that's dangerous! Keeper better be ready!",
+    'Cracking strike! Testing the gloves from out there!',
+    'Oh, what vision! Slicing that defense wide open!',
+    "Thread-the-needle pass—that's cheeky!",
+    'Ooh, dirty footwork! Sent his marker straight to the shops!',
+    "Filthy touch! Dancing past him like he wasn't even there!",
+    'Watch out, real trouble brewing inside the box right now!',
+    'Oh, what a save! Fingertips on it—kept his side alive!',
+    'Are you kidding me? Unreal stop by the keeper!',
+    'Clang! Off the upright—oh, inches away from magic!',
+    'Off the crossbar! Man, the woodwork is still shaking!',
+    'Penalty! Ref points straight to the spot—huge drama!',
+    'Oh, straight red! Walking off early, no complaints there!',
+    'Whipped right in! Nasty bend on that cross into the box!',
+    'Big overlap—driving right down their throats now!',
+  ],
+  dramatic: [
+    'Clean tidy ball, keeping the whole move ticking nicely.',
+    'Crisp one-two rhythm—moving the ball with real swagger.',
+    'Smart switch out wide, opening up the whole pitch.',
+    'Look at him go, weaving forward like he owns the turf!',
+    'Full throttle on the dribble, hunting for a gap!',
+    'Oh, clean as a whistle! Robbed him and flipped the switch!',
+    'Huge tackle! Won that cleanly and killed the attack dead.',
+    'Whistle goes—foul right there, free kick coming up.',
+    'Ooh, late challenge—ref pulls out the yellow card right away.',
+    'Smart ref, plays the advantage—keep this attack rolling!',
+    'Corner kick coming up, big boys jogging into the mixer!',
+    "And we're off! Buckle up, this one's gonna be spicy!",
+    "Second half's rolling—let's see who really wants it now!",
+    'Halftime whistle! Catch your breath, both crews left it all out there!',
+    'Fulltime! What a ride—every single minute was pure entertainment!',
+    "Man, you can feel the tide turning right now—look at that hustle, who's gonna steal this one?",
+    'Neck and neck out here! Honest to goodness, either squad can nick this!',
+    'Crunch time now! One clean look at goal decides the whole thing!',
+    'Oh no—skied it! Blasted that penalty straight into row Z!',
+    "Late pressure piling on—nobody's blinking out here!",
+  ],
+} as const;
+
+export interface PreloadBatch {
+  label: string;
+  mood: CommentaryMood;
+  items: string[];
+}
+
+export function buildMatchPreloadBatches(
+  _lang: CommentaryLang,
+  playerNames: readonly string[],
+  teamNames: readonly string[],
+): PreloadBatch[] {
+  const batches: PreloadBatch[] = [];
+  const pushChunked = (items: readonly string[], mood: CommentaryMood, label: string, chunkSize: number) => {
+    for (let i = 0; i < items.length; i += chunkSize) {
+      batches.push({ label, mood, items: items.slice(i, i + chunkSize) });
+    }
+  };
+
+  pushChunked(PRELOAD_PHRASES.goal, 'goal', 'Goals & Big Moments', 10);
+  pushChunked(PRELOAD_PHRASES.hype, 'hype', 'Shots, Skills & Saves', 8);
+  pushChunked(PRELOAD_PHRASES.dramatic, 'dramatic', 'Match Flow & Banter', 10);
+
+  // Batch active match player names & team names into crisp exclamatory callouts
+  const seen = new Set<string>();
+  const calloutNames: string[] = [];
+  for (const raw of [...teamNames, ...playerNames]) {
+    const cleaned = sanitizeForSpeech(cleanName(raw), 'en');
+    if (!cleaned || seen.has(cleaned.toLowerCase())) continue;
+    seen.add(cleaned.toLowerCase());
+    calloutNames.push(`${cleaned}!`);
+  }
+
+  pushChunked(calloutNames, 'hype', 'Player & Team Names', 14);
+
+  return batches;
+}
+
+/**
+ * Pure English broadcast commentary builder with rich variety across every event.
+ * Combines pre-cached player/team callouts with natural human-cadence football phrasing.
  */
 export function buildCommentarySpec(
   kind: CommentaryEventKind,
   ctx: CommentaryContext = {},
   variantSeed = Math.random() * 1000,
 ): CommentarySpec {
-  const lang: CommentaryLang = ctx.lang === 'id' ? 'id' : 'en';
   const p = cleanName(ctx.player);
+  const rec = cleanName(ctx.receiver);
   const t = cleanName(ctx.team);
   const gk = cleanName(ctx.keeper);
   const mvp = cleanName(ctx.mvp);
   const fav = cleanName(ctx.favoredTeam);
   const hs = ctx.homeScore ?? 0;
   const as = ctx.awayScore ?? 0;
-  const ht = cleanName(ctx.homeTeam) || (lang === 'id' ? 'Tuan Rumah' : 'Home');
-  const at = cleanName(ctx.awayTeam) || (lang === 'id' ? 'Tim Tamu' : 'Away');
+  const ht = cleanName(ctx.homeTeam) || 'Home';
+  const at = cleanName(ctx.awayTeam) || 'Away';
+  const opp = resolveOpponentName(t || fav, ht, at, ctx.opponent);
 
-  if (lang === 'id') {
-    const scoreTag =
-      ctx.scoreState === 'equalizer'
-        ? ` Kedudukan kembali imbang, ${hs} sama!`
+  const P = PRELOAD_PHRASES;
+  const scoreShort =
+    ctx.scoreState === 'equalizer'
+      ? `All square at ${hs} apiece! Game on!`
+      : ctx.scoreState === 'comeback'
+        ? `${t || 'They'} flip it right around, ${hs} to ${as}!`
         : ctx.scoreState === 'lead'
-          ? ` ${t || 'Mereka'} kini unggul, ${hs} lawan ${as}!`
+          ? `${t || 'They'} nose ahead, ${hs} to ${as}!`
           : ctx.scoreState === 'extend'
-            ? ` Keunggulan semakin menjauh menjadi ${hs} lawan ${as}!`
+            ? `${hs} to ${as}!`
             : '';
 
-    switch (kind) {
-      case 'goal': {
-        const lines = p
-          ? [
-              `GOOOOL! Penyelesaian yang sangat tenang dari ${p}${t ? ` untuk ${t}` : ''}!${scoreTag}`,
-              `GOL! Luar biasa! ${p} berhasil menggetarkan jala gawang lawan!${scoreTag}`,
-              `MASUK! Tendangan akurat dari ${p}, kiper tak berdaya!${scoreTag}`,
-            ]
-          : [
-              `GOOOOL! Bola bersarang indah di dalam gawang!${scoreTag}`,
-              `GOL! ${t ? `Suporter ${t} langsung bergemuruh!` : 'Penyelesaian yang luar biasa!'}${scoreTag}`,
-            ];
-        return { text: pick(lines, variantSeed), priority: 100, rate: 1.04, pitch: 1.04, cooldownMs: 1800 };
-      }
-      case 'goal_header': {
-        const lines = p
-          ? [
-              `GOOOOL! Sundulan keras dari ${p}! Tak mampu dibendung!${scoreTag}`,
-              `LUAR BIASA! ${p} menyambut bola di udara dan mencetak gol!${scoreTag}`,
-            ]
-          : [`GOOOOL! Sundulan tajam merobek jala gawang!${scoreTag}`];
-        return { text: pick(lines, variantSeed), priority: 100, rate: 1.05, pitch: 1.05, cooldownMs: 1800 };
-      }
-      case 'goal_long': {
-        const lines = p
-          ? [
-              `OH, TENDANGAN SPEKTAKULER! ${p} melepaskan roket dari luar kotak penalti!${scoreTag}`,
-              `GOOOOL INDAH! Tembakan jarak jauh ${p} menghujam sudut gawang!${scoreTag}`,
-            ]
-          : [`GOOOOL! Sepakan keras dari jarak jauh benar-benar memukau!${scoreTag}`];
-        return { text: pick(lines, variantSeed), priority: 100, rate: 1.06, pitch: 1.06, cooldownMs: 1800 };
-      }
-      case 'goal_pen':
-        return {
-          text: p
-            ? `Sangat tenang! ${p} mengeksekusi penalti dengan sempurna!${scoreTag}`
-            : `Gol dari titik putih! Eksekusi dingin!${scoreTag}`,
-          priority: 95,
-          rate: 1.03,
-          pitch: 1.02,
-          cooldownMs: 1600,
-        };
-      case 'dribble_run': {
-        const lines = p
-          ? [
-              `${p} menggiring bola dengan percaya diri, terus menusuk ke depan.`,
-              `Aksi individu dari ${p}, mencoba melewati kawalan lawan.`,
-              `Bola di kaki ${p}, ia melaju kencang mencari celah di pertahanan.`,
-              `${p} menguasai bola dengan rapat, membuka ruang serangan${t ? ` untuk ${t}` : ''}.`,
-            ]
-          : [
-              `Serangan dibangun lewat aksi individu yang rapi.`,
-              `Bola terus digiring maju mencari ruang tembak.`,
-            ];
-        return { text: pick(lines, variantSeed), priority: 48, rate: 1.01, pitch: 0.96, cooldownMs: 8800 };
-      }
-      case 'attack_build': {
-        const lines = p
-          ? [
-              `Berbahaya! ${p} sudah masuk ke sepertiga akhir lapangan.`,
-              `Peluang mulai terbuka, ${p} menekan tepat di depan kotak penalti!`,
-            ]
-          : [
-              `Situasi berbahaya di depan kotak penalti!`,
-              `${t || 'Tim penyerang'} terus mengurung pertahanan lawan.`,
-            ];
-        return { text: pick(lines, variantSeed), priority: 52, rate: 1.03, pitch: 0.99, cooldownMs: 11000 };
-      }
-      case 'prediction': {
-        if (ctx.predictionReason === 'even' || !fav) {
-          return {
-            text: pick(
-              [
-                `Pertandingan berjalan sangat sengit. Sulit menebak pemenangnya, siapa pun bisa mencuri gol.`,
-                `Tempo kedua tim sangat berimbang sejauh ini. Laga ini masih terbuka lebar bagi ${ht} maupun ${at}.`,
-              ],
-              variantSeed,
-            ),
-            priority: 62,
-            rate: 0.98,
-            pitch: 0.94,
-            cooldownMs: 16000,
-          };
-        }
-        if (ctx.predictionReason === 'late') {
-          return {
-            text: `Waktu makin menipis. Jika skor bertahan seperti ini, ${fav} tampaknya akan keluar sebagai pemenang.`,
-            priority: 68,
-            rate: 0.99,
-            pitch: 0.96,
-            cooldownMs: 16000,
-          };
-        }
-        if (ctx.predictionReason === 'score') {
-          return {
-            text: pick(
-              [
-                `Melihat keunggulan dan kontrol permainan saat ini, ${fav} berpeluang besar memenangkan pertandingan.`,
-                `Keunggulan sementara berpihak pada ${fav}. Mereka terlihat lebih tenang mengatur ritme laga.`,
-              ],
-              variantSeed,
-            ),
-            priority: 62,
-            rate: 0.98,
-            pitch: 0.94,
-            cooldownMs: 16000,
-          };
-        }
-        return {
-          text: pick(
-            [
-              `Walau skor masih imbang, tekanan serangan dan dominasi bola membuat ${fav} sedikit lebih dijagokan menang.`,
-              `Secara statistik peluang, ${fav} tampil lebih mengancam. Bisa saja mereka segera memecah kebuntuan.`,
-            ],
-            variantSeed,
-          ),
-          priority: 60,
-          rate: 0.98,
-          pitch: 0.94,
-          cooldownMs: 16000,
-        };
-      }
-      case 'late_drama':
-        return {
-          text:
-            hs === as
-              ? `Detik-detik terakhir! Skor masih sama kuat. Satu peluang lagi bisa menentukan segalanya!`
-              : `Momen krusial di penghujung laga! Selisih hanya satu gol, ketegangan di stadion memuncak!`,
-          priority: 72,
-          rate: 1.03,
-          pitch: 1.01,
-          cooldownMs: 25000,
-        };
-      case 'red':
-        return {
-          text: p
-            ? `Kartu merah! ${p} harus meninggalkan lapangan setelah pelanggaran berat!`
-            : `Kartu merah dikeluarkan wasit! Situasi sulit bagi timnya!`,
-          priority: 90,
-          rate: 1.02,
-          pitch: 1.01,
-          cooldownMs: 2000,
-        };
-      case 'penalty_awarded':
-        return {
-          text: t
-            ? `Penalti! Wasit menunjuk titik putih untuk ${t}!`
-            : `Penalti! Kesempatan emas mencetak gol!`,
-          priority: 88,
-          rate: 1.04,
-          pitch: 1.02,
-          cooldownMs: 2200,
-        };
-      case 'yellow':
-        return {
-          text: p
-            ? `Pelanggaran! Wasit mengacungkan kartu kuning kepada ${p}.`
-            : `Kartu kuning diberikan wasit sebagai peringatan tegas.`,
-          priority: 80,
-          rate: 1.0,
-          pitch: 0.96,
-          cooldownMs: 2200,
-        };
-      case 'foul':
-        return {
-          text: p
-            ? `Pelanggaran oleh ${p}. Tendangan bebas diberikan.`
-            : `Peluit berbunyi, tendangan bebas untuk ${t || 'tim lawan'}.`,
-          priority: 72,
-          rate: 0.99,
-          pitch: 0.95,
-          cooldownMs: 2800,
-        };
-      case 'advantage':
-        return {
-          text: `Wasit memberi sinyal advantage, permainan tetap berlanjut.`,
-          priority: 52,
-          rate: 1.0,
-          pitch: 0.96,
-          cooldownMs: 5500,
-        };
-      case 'post':
-        return {
-          text: pick(['Membentur tiang gawang! Nyaris sekali!', 'Tiang gawang menyelamatkan! Sangat tipis!'], variantSeed),
-          priority: 78,
-          rate: 1.05,
-          pitch: 1.03,
-          cooldownMs: 2400,
-        };
-      case 'crossbar':
-        return {
-          text: pick(['Menerpa mistar gawang! Tendangan yang keras sekali!', 'Ah, membentur mistar! Kurang beruntung!'], variantSeed),
-          priority: 78,
-          rate: 1.05,
-          pitch: 1.03,
-          cooldownMs: 2400,
-        };
-      case 'save': {
-        const lines = gk
-          ? [
-              `Penyelamatan gemilang dari ${gk}!`,
-              `Masih bisa ditepis ${gk}! Refleks yang luar biasa!`,
-              `${gk} menjaga gawangnya tetap aman!`,
-            ]
-          : [`Penyelamatan brilian dari penjaga gawang!`, `Bola berhasil diamankan kiper!`];
-        return { text: pick(lines, variantSeed), priority: 74, rate: 1.04, pitch: 1.02, cooldownMs: 2400 };
-      }
-      case 'tip_over':
-        return {
-          text: gk
-            ? `Bola ditepis tipis melewati mistar oleh ${gk}!`
-            : `Tepisan ujung jari yang spektakuler melewati mistar!`,
-          priority: 76,
-          rate: 1.04,
-          pitch: 1.03,
-          cooldownMs: 2400,
-        };
-      case 'big_shot':
-        return {
-          text: p
-            ? pick([`${p} melepaskan tembakan keras!`, `Tendangan langsung dari ${p}!`], variantSeed)
-            : `Sepakan keras mengarah ke gawang!`,
-          priority: 58,
-          rate: 1.04,
-          pitch: 1.01,
-          cooldownMs: 3800,
-        };
-      case 'corner':
-        return {
-          text: t ? `Tendangan sudut untuk ${t}. Kesempatan bola mati.` : `Tendangan sudut telah diberikan.`,
-          priority: 58,
-          rate: 0.99,
-          pitch: 0.96,
-          cooldownMs: 4200,
-        };
-      case 'kickoff':
-        return {
-          text: `Selamat datang pemirsa! Kick off pertandingan antara ${ht} melawan ${at}. Mari kita saksikan!`,
-          priority: 70,
-          rate: 1.0,
-          pitch: 0.97,
-          cooldownMs: 4000,
-        };
-      case 'second_half':
-        return {
-          text: `Babak kedua dimulai! Skor sementara ${ht} ${hs}, ${at} ${as}.`,
-          priority: 75,
-          rate: 1.0,
-          pitch: 0.97,
-          cooldownMs: 4000,
-        };
-      case 'halftime': {
-        const pred = fav
-          ? ` Sejauh ini ${fav} terlihat sedikit lebih berpeluang jika mampu menjaga tempo.`
-          : ` Pertarungan masih sangat seimbang untuk kedua tim.`;
-        return {
-          text: `Turun minum! Skor babak pertama ${ht} ${hs}, ${at} ${as}.${pred}`,
-          priority: 86,
-          rate: 0.98,
-          pitch: 0.95,
-          cooldownMs: 4000,
-        };
-      }
-      case 'fulltime': {
-        const winner =
-          hs > as
-            ? `${ht} keluar sebagai pemenang!`
-            : as > hs
-              ? `${at} berhasil membawa pulang kemenangan!`
-              : `Pertandingan berakhir imbang!`;
-        const mvpLine = mvp ? ` Pemain terbaik laga ini adalah ${mvp}.` : '';
-        return {
-          text: `Peluit panjang berbunyi! ${winner} Skor akhir ${hs} lawan ${as}.${mvpLine}`,
-          priority: 96,
-          rate: 0.99,
-          pitch: 0.98,
-          cooldownMs: 4000,
-        };
-      }
-      case 'pen_saved':
-        return {
-          text: gk ? `Ditepis ${gk}! Penyelamatan krusial di adu penalti!` : `Tendangan penalti berhasil digagalkan kiper!`,
-          priority: 88,
-          rate: 1.05,
-          pitch: 1.03,
-          cooldownMs: 1400,
-        };
-      case 'pen_goal':
-        return {
-          text: p ? `${p} menuntaskannya dengan dingin!` : `Tendangan penalti masuk sempurna!`,
-          priority: 88,
-          rate: 1.04,
-          pitch: 1.02,
-          cooldownMs: 1400,
-        };
-      case 'pen_miss':
-        return {
-          text: `Melenceng! Tendangan penalti gagal menemui sasaran!`,
-          priority: 86,
-          rate: 1.03,
-          pitch: 1.01,
-          cooldownMs: 1400,
-        };
-      case 'feint':
-        return {
-          text: p ? `Gocekan memukau dari ${p}!` : `Gerak tipu yang sangat halus!`,
-          priority: 45,
-          rate: 1.02,
-          pitch: 0.98,
-          cooldownMs: 8500,
-        };
-      case 'steal':
-        return {
-          text: p ? `${p} berhasil merebut bola dengan bersih!` : `Intersep yang sangat rapi!`,
-          priority: 46,
-          rate: 1.01,
-          pitch: 0.97,
-          cooldownMs: 8200,
-        };
-    }
-  }
-
-  // English natural broadcast commentary
-  const scoreTag =
-    ctx.scoreState === 'equalizer'
-      ? ` We are level again, ${hs} all!`
-      : ctx.scoreState === 'lead'
-        ? ` ${t || 'They'} take the lead, ${hs} to ${as}!`
-        : ctx.scoreState === 'extend'
-          ? ` That extends the advantage to ${hs} to ${as}!`
-          : '';
+  const nameSeq = (who: string, mood: CommentaryMood, bodyText: string, trailing?: string): CommentaryClipRef[] => {
+    const seq: CommentaryClipRef[] = [];
+    if (who) seq.push(makeClip(`${who}!`, 'hype', 14, true));
+    seq.push(makeClip(bodyText, mood, trailing ? 14 : 0));
+    if (trailing) seq.push(makeClip(`${trailing}!`, 'hype', 0, true));
+    return seq;
+  };
 
   switch (kind) {
     case 'goal': {
-      const lines = p
-        ? [
-            `GOAL! What a composed finish by ${p}${t ? ` for ${t}` : ''}!${scoreTag}`,
-            `GOAL! ${p} buries it into the back of the net!${scoreTag}`,
-            `IT'S IN! Brilliant strike from ${p}${t ? `, and ${t} erupt` : ''}!${scoreTag}`,
-          ]
-        : [
-            `GOAL! ${t ? `${t} find the breakthrough!` : 'What a brilliant finish!'}${scoreTag}`,
-            `IT'S IN THE NET! ${t ? `Huge moment for ${t}!` : 'Clinical finishing!'}${scoreTag}`,
-          ];
-      return { text: pick(lines, variantSeed), priority: 100, rate: 1.06, pitch: 1.04, cooldownMs: 1800 };
+      const who = p || 'the striker';
+      const lead = P.goal[0];
+      const body = pick([P.goal[1], P.goal[2], P.goal[3], P.goal[4]], variantSeed);
+      const hypeTail = pick([P.goal[8], P.goal[9]], variantSeed + 1);
+      const seq: CommentaryClipRef[] = [makeClip(lead, 'goal', 16)];
+      if (p) seq.push(makeClip(`${p}!`, 'hype', 14, true));
+      seq.push(makeClip(body, 'goal', 16));
+      if (t) seq.push(makeClip(`${t}!`, 'hype', 0, true));
+      else seq.push(makeClip(hypeTail, 'goal', 0, true));
+      return makeGoalSpec(lead, [`${who}${t ? ` for ${t}` : ''}! ${body}`, scoreShort], seq);
     }
-    case 'goal_header': {
-      const lines = p
-        ? [
-            `GOAL! Towering header by ${p}! Unstoppable!${scoreTag}`,
-            `OH! What a bullet header from ${p}${t ? ` for ${t}` : ''}!${scoreTag}`,
-          ]
-        : [`GOAL! A thunderous header hits the net!${scoreTag}`];
-      return { text: pick(lines, variantSeed), priority: 100, rate: 1.06, pitch: 1.05, cooldownMs: 1800 };
-    }
-    case 'goal_long': {
-      const lines = p
-        ? [
-            `OH, WHAT A SCREAMER! ${p} rockets it home from distance!${scoreTag}`,
-            `GOAL! Absolute thunderbolt by ${p}${t ? ` for ${t}` : ''}!${scoreTag}`,
-          ]
-        : [`OH, WHAT A SCREAMER from way outside the box!${scoreTag}`];
-      return { text: pick(lines, variantSeed), priority: 100, rate: 1.07, pitch: 1.06, cooldownMs: 1800 };
-    }
+
+    case 'goal_header':
+      return makeGoalSpec(
+        P.goal[0],
+        [p ? `Monster header by ${p}!` : P.goal[5], scoreShort],
+        [
+          makeClip(P.goal[0], 'goal', 16),
+          ...(p ? [makeClip(`${p}!`, 'hype', 14, true)] : []),
+          makeClip(P.goal[5], 'goal'),
+        ],
+      );
+
+    case 'goal_long':
+      return makeGoalSpec(
+        P.goal[0],
+        [p ? `What a laser from ${p}!` : P.goal[6], scoreShort],
+        [
+          makeClip(P.goal[0], 'goal', 16),
+          ...(p ? [makeClip(`${p}!`, 'hype', 14, true)] : []),
+          makeClip(P.goal[6], 'goal'),
+        ],
+      );
+
     case 'goal_pen':
-      return {
-        text: p ? `Cool as you like! ${p} converts the penalty!${scoreTag}` : `Scored from the penalty spot!${scoreTag}`,
-        priority: 95,
-        rate: 1.04,
-        pitch: 1.02,
-        cooldownMs: 1600,
-      };
+      return makeGoalSpec(
+        P.goal[0],
+        [p ? `${p} buries the spot kick!` : P.goal[7], scoreShort],
+        [
+          makeClip(P.goal[0], 'goal', 16),
+          ...(p ? [makeClip(`${p}!`, 'hype', 14, true)] : []),
+          makeClip(P.goal[7], 'goal'),
+        ],
+        96,
+        1400,
+      );
+
+    case 'pass': {
+      const body = pick([P.dramatic[0], P.dramatic[1], P.dramatic[2]], variantSeed);
+      const text = p && rec ? `${p} slips a tidy ball to ${rec}.` : p ? `${p} keeps it moving cleanly.` : body;
+      return makeSpec(text, 42, 1.04, 0.99, 2200, 'dramatic', false, nameSeq(p, 'dramatic', body, rec));
+    }
+
+    case 'through_pass': {
+      const body = pick([P.hype[3], P.hype[4]], variantSeed);
+      const text = p && rec ? `${p} threads one straight through to ${rec}!` : p ? `Cheeky through ball by ${p}!` : body;
+      return makeSpec(text, 56, 1.05, 1.02, 1800, 'hype', true, nameSeq(p, 'hype', body, rec));
+    }
+
+    case 'cross_pass': {
+      const body = pick([P.hype[14], P.hype[15]], variantSeed);
+      const text = p && rec ? `${p} whips a wicked ball toward ${rec}!` : p ? `${p} curls it into the mixer!` : body;
+      return makeSpec(text, 55, 1.05, 1.02, 1800, 'hype', true, nameSeq(p, 'hype', body, rec));
+    }
+
     case 'dribble_run': {
-      const lines = p
-        ? [
-            `${p} glides forward on the ball, looking to unlock the defence.`,
-            `Confident run from ${p}, carrying it smoothly down the pitch.`,
-            `${p} on the dribble now, searching for an opening${t ? ` for ${t}` : ''}.`,
-            `Lovely close control by ${p}, weaving past pressure.`,
-          ]
-        : [
-            `Smooth run forward with the ball at feet.`,
-            `Driving into space now, keeping the defenders guessing.`,
-          ];
-      return { text: pick(lines, variantSeed), priority: 48, rate: 1.01, pitch: 0.96, cooldownMs: 8800 };
+      const body = pick([P.dramatic[3], P.dramatic[4]], variantSeed);
+      return makeSpec(p ? `${p} hits full throttle on the dribble!` : body, 48, 1.04, 1.0, 2700, 'dramatic', false, nameSeq(p, 'dramatic', body));
     }
+
     case 'attack_build': {
-      const lines = p
-        ? [
-            `Danger brewing here. ${p} works into the final third.`,
-            `${p} advances near the penalty box. Space opening up!`,
-          ]
-        : [
-            `Real pressure around the penalty area now.`,
-            `${t || 'The attacking side'} are pushing hard for an opening.`,
-          ];
-      return { text: pick(lines, variantSeed), priority: 52, rate: 1.03, pitch: 0.98, cooldownMs: 11000 };
+      const body = pick([P.hype[7], P.dramatic[19]], variantSeed);
+      return makeSpec(p ? `Watch out! ${p} is charging straight at ${opp}!` : body, 60, 1.05, 1.03, 3200, 'hype', true, nameSeq(p, 'hype', body));
     }
+
+    case 'shot': {
+      const body = pick([P.hype[1], P.hype[2]], variantSeed);
+      return makeSpec(p ? `${p} pulls the trigger!` : body, 72, 1.05, 1.04, 1400, 'hype', true, nameSeq(p, 'hype', body));
+    }
+
+    case 'big_shot': {
+      const body = pick([P.hype[0], P.hype[2]], variantSeed);
+      return makeSpec(p ? `Vicious strike from ${p}!` : body, 75, 1.06, 1.05, 1300, 'hype', true, nameSeq(p, 'hype', body));
+    }
+
+    case 'feint': {
+      const body = pick([P.hype[5], P.hype[6]], variantSeed);
+      return makeSpec(p ? `Filthy skill from ${p}! Sent him packing!` : body, 54, 1.05, 1.03, 1700, 'hype', true, nameSeq(p, 'hype', body));
+    }
+
+    case 'steal': {
+      const body = pick([P.dramatic[5], P.dramatic[6]], variantSeed);
+      return makeSpec(p ? `Clean as a whistle from ${p}! Wins it back!` : body, 52, 1.04, 1.0, 2000, 'dramatic', false, nameSeq(p, 'dramatic', body));
+    }
+
     case 'prediction': {
       if (ctx.predictionReason === 'even' || !fav) {
-        return {
-          text: pick(
-            [
-              `Too close to call at the moment. Both ${ht} and ${at} look capable of grabbing the next goal.`,
-              `It is finely poised out there. Anyone could walk away with the win from here.`,
-            ],
-            variantSeed,
-          ),
-          priority: 62,
-          rate: 0.98,
-          pitch: 0.93,
-          cooldownMs: 16000,
-        };
+        return makeSpec(`Neck and neck between ${ht} and ${at}! Either side can nick this!`, 62, 1.02, 0.99, 16000, 'dramatic', false, [
+          makeClip(P.dramatic[16], 'dramatic'),
+        ]);
       }
-      if (ctx.predictionReason === 'late') {
-        return {
-          text: `Time is running out. Judging by the scoreline, ${fav} look like taking the victory here.`,
-          priority: 68,
-          rate: 0.99,
-          pitch: 0.95,
-          cooldownMs: 16000,
-        };
-      }
-      if (ctx.predictionReason === 'score') {
-        return {
-          text: pick(
-            [
-              `The way they are controlling the tempo, ${fav} look strong favourites to win this match.`,
-              `With the lead in hand, ${fav} are firmly in the driver's seat right now.`,
-            ],
-            variantSeed,
-          ),
-          priority: 62,
-          rate: 0.98,
-          pitch: 0.93,
-          cooldownMs: 16000,
-        };
-      }
-      return {
-        text: pick(
-          [
-            `Scores are level, but on balance of play and shots created, ${fav} look the likelier winners.`,
-            `Watch ${fav} here. Their possession and attacking pressure suggest a breakthrough could be coming.`,
-          ],
-          variantSeed,
-        ),
-        priority: 60,
-        rate: 0.98,
-        pitch: 0.93,
-        cooldownMs: 16000,
-      };
+      return makeSpec(`${fav} are turning up the heat on ${opp}! Who's taking this one home?`, 64, 1.02, 1.0, 16000, 'dramatic', false, [
+        makeClip(`${fav}!`, 'hype', 16, true),
+        makeClip(P.dramatic[15], 'dramatic'),
+      ]);
     }
-    case 'late_drama':
-      return {
-        text:
-          hs === as
-            ? `Final moments now, and it is still level! One more chance could decide it all!`
-            : `Nervy final seconds! Only one goal separates the sides right now!`,
-        priority: 72,
-        rate: 1.03,
-        pitch: 1.0,
-        cooldownMs: 25000,
-      };
+
+    case 'late_drama': {
+      const body = pick([P.dramatic[17], P.dramatic[19]], variantSeed);
+      return makeSpec(body, 74, 1.04, 1.03, 24000, 'dramatic', true, [makeClip(body, 'dramatic')]);
+    }
+
     case 'red':
-      return {
-        text: p ? `Red card! ${p} is sent off!` : 'Red card! Straight off the pitch!',
-        priority: 90,
-        rate: 1.03,
-        pitch: 1.01,
-        cooldownMs: 2000,
-      };
+      return makeSpec(p ? `Straight red for ${p}! Early shower!` : P.hype[13], 92, 1.04, 1.05, 1500, 'hype', true, nameSeq(p, 'hype', P.hype[13]));
+
     case 'penalty_awarded':
-      return {
-        text: t ? `Penalty! The referee points to the spot for ${t}!` : 'Penalty! Huge moment!',
-        priority: 88,
-        rate: 1.04,
-        pitch: 1.02,
-        cooldownMs: 2200,
-      };
+      return makeSpec(t ? `Penalty for ${t}! Huge drama!` : P.hype[12], 90, 1.05, 1.05, 1600, 'hype', true, nameSeq(t, 'hype', P.hype[12]));
+
     case 'yellow':
-      return {
-        text: p ? `Foul! Yellow card shown to ${p}.` : 'Caution! Yellow card from the referee.',
-        priority: 80,
-        rate: 1.0,
-        pitch: 0.96,
-        cooldownMs: 2200,
-      };
+      return makeSpec(p ? `Yellow card for ${p}.` : P.dramatic[8], 80, 1.02, 0.99, 1800, 'dramatic', false, nameSeq(p, 'dramatic', P.dramatic[8]));
+
     case 'foul':
-      return {
-        text: p ? `Foul by ${p}. Free kick awarded.` : `Whistle goes. Free kick${t ? ` to ${t}` : ''}.`,
-        priority: 72,
-        rate: 0.99,
-        pitch: 0.95,
-        cooldownMs: 2600,
-      };
+      return makeSpec(p ? `Whistle goes—foul by ${p}!` : P.dramatic[7], 76, 1.03, 0.99, 2000, 'dramatic', false, nameSeq(p, 'dramatic', P.dramatic[7]));
+
     case 'advantage':
-      return {
-        text: 'Advantage played by the referee.',
-        priority: 52,
-        rate: 1.01,
-        pitch: 0.96,
-        cooldownMs: 5000,
-      };
+      return makeSpec(P.dramatic[9], 54, 1.03, 1.0, 4000, 'dramatic', false, [makeClip(P.dramatic[9], 'dramatic')]);
+
     case 'post':
-      return {
-        text: pick(['Off the post! Inches away!', 'Clatters the upright! So close!'], variantSeed),
-        priority: 78,
-        rate: 1.06,
-        pitch: 1.03,
-        cooldownMs: 2400,
-      };
+      return makeSpec(P.hype[10], 84, 1.05, 1.06, 1800, 'hype', true, [makeClip(P.hype[10], 'hype')]);
+
     case 'crossbar':
-      return {
-        text: pick(['Off the crossbar! What a strike!', 'Rattles the bar! Unlucky!'], variantSeed),
-        priority: 78,
-        rate: 1.06,
-        pitch: 1.03,
-        cooldownMs: 2400,
-      };
+      return makeSpec(P.hype[11], 84, 1.05, 1.06, 1800, 'hype', true, [makeClip(P.hype[11], 'hype')]);
+
     case 'save': {
-      const lines = gk
-        ? [`What a save by ${gk}!`, `Denied by ${gk}! Great reflexes!`, `${gk} keeps it out!`]
-        : ['What a save by the keeper!', 'Brilliant stop in goal!'];
-      return { text: pick(lines, variantSeed), priority: 74, rate: 1.04, pitch: 1.02, cooldownMs: 2400 };
+      const body = pick([P.hype[8], P.hype[9]], variantSeed);
+      return makeSpec(gk ? `Unreal stop by ${gk}!` : body, 82, 1.05, 1.05, 1500, 'hype', true, nameSeq(gk, 'hype', body));
     }
+
     case 'tip_over':
-      return {
-        text: gk ? `Tipped over the bar by ${gk}!` : 'Superb fingertip save over the bar!',
-        priority: 76,
-        rate: 1.05,
-        pitch: 1.02,
-        cooldownMs: 2400,
-      };
-    case 'big_shot':
-      return {
-        text: p ? pick([`${p} lets fly!`, `${p} strikes from range!`], variantSeed) : 'Big strike on goal!',
-        priority: 58,
-        rate: 1.05,
-        pitch: 1.01,
-        cooldownMs: 3800,
-      };
+      return makeSpec(gk ? `Fingertip save over the bar by ${gk}!` : P.hype[8], 83, 1.05, 1.05, 1500, 'hype', true, nameSeq(gk, 'hype', P.hype[8]));
+
     case 'corner':
-      return {
-        text: t ? `Corner kick for ${t}.` : 'Corner kick earned.',
-        priority: 58,
-        rate: 1.0,
-        pitch: 0.96,
-        cooldownMs: 4000,
-      };
+      return makeSpec(t ? `Corner kick coming up for ${t}!` : P.dramatic[10], 64, 1.03, 1.0, 3200, 'dramatic', false, nameSeq(t, 'dramatic', P.dramatic[10]));
+
     case 'kickoff':
-      return {
-        text: `Welcome everyone! We are underway between ${ht} and ${at}.`,
-        priority: 70,
-        rate: 1.01,
-        pitch: 0.97,
-        cooldownMs: 4000,
-      };
+      return makeSpec(`We're off between ${ht} and ${at}! Buckle up!`, 76, 1.03, 1.01, 3500, 'dramatic', true, [
+        ...(ht ? [makeClip(`${ht}!`, 'hype', 12, true)] : []),
+        ...(at ? [makeClip(`${at}!`, 'hype', 16, true)] : []),
+        makeClip(P.dramatic[11], 'dramatic'),
+      ]);
+
     case 'second_half':
-      return {
-        text: `Second half underway. ${ht} ${hs}, ${at} ${as}.`,
-        priority: 75,
-        rate: 1.0,
-        pitch: 0.97,
-        cooldownMs: 4000,
-      };
+      return makeSpec(`Second half rolling! ${ht} ${hs}, ${at} ${as}.`, 78, 1.03, 1.01, 3500, 'dramatic', true, [makeClip(P.dramatic[12], 'dramatic')]);
+
     case 'halftime': {
-      const pred = fav
-        ? ` On the balance of play, ${fav} look slightly favoured going into the break.`
-        : ` It is completely even at the break.`;
-      return {
-        text: `Halftime! The score is ${ht} ${hs}, ${at} ${as}.${pred}`,
-        priority: 86,
-        rate: 0.98,
-        pitch: 0.95,
-        cooldownMs: 4000,
-      };
+      const pred = fav ? ` ${fav} edge it slightly so far.` : ' Dead even at the break.';
+      return makeSpec(`Halftime! ${ht} ${hs}, ${at} ${as}.${pred}`, 88, 1.01, 0.99, 3500, 'dramatic', false, [makeClip(P.dramatic[13], 'dramatic')]);
     }
+
     case 'fulltime': {
-      const winner = hs > as ? `${ht} win!` : as > hs ? `${at} win!` : `It ends in a draw!`;
-      const mvpLine = mvp ? ` Player of the match goes to ${mvp}.` : '';
-      return {
-        text: `Fulltime! ${winner} Final score, ${hs} to ${as}.${mvpLine}`,
-        priority: 96,
-        rate: 0.99,
-        pitch: 0.97,
-        cooldownMs: 4000,
-      };
+      const winner = hs > as ? `${ht} take the win!` : as > hs ? `${at} snatch it!` : 'Honors even at the whistle!';
+      const mvpLine = mvp ? ` Player of the match: ${mvp}.` : '';
+      const seq: CommentaryClipRef[] = [makeClip(P.dramatic[14], 'dramatic', mvp ? 18 : 0)];
+      if (hs > as && ht) seq.push(makeClip(`${ht}!`, 'hype', 14, true));
+      else if (as > hs && at) seq.push(makeClip(`${at}!`, 'hype', 14, true));
+      if (mvp) seq.push(makeClip(`${mvp}!`, 'hype', 0, true));
+      return makeSpec(`Fulltime! ${winner} ${hs} to ${as}.${mvpLine}`, 98, 1.02, 1.01, 3500, 'dramatic', false, seq);
     }
-    case 'pen_saved':
-      return {
-        text: gk ? `Saved by ${gk} in the shootout!` : 'Penalty saved!',
-        priority: 88,
-        rate: 1.05,
-        pitch: 1.02,
-        cooldownMs: 1400,
-      };
+
+    case 'pen_saved': {
+      const body = pick([P.hype[8], P.hype[9]], variantSeed);
+      return makeSpec(gk ? `Denied by ${gk}!` : body, 90, 1.05, 1.05, 1200, 'hype', true, nameSeq(gk, 'hype', body));
+    }
+
     case 'pen_goal':
-      return {
-        text: p ? `${p} buries it from the spot!` : 'Clinical penalty!',
-        priority: 88,
-        rate: 1.04,
-        pitch: 1.01,
-        cooldownMs: 1400,
-      };
+      return makeGoalSpec(
+        P.goal[0],
+        [p ? `${p} buries the spot kick!` : P.goal[7]],
+        [
+          makeClip(P.goal[0], 'goal', 16),
+          ...(p ? [makeClip(`${p}!`, 'hype', 14, true)] : []),
+          makeClip(P.goal[7], 'goal'),
+        ],
+        90,
+        1200,
+      );
+
     case 'pen_miss':
-      return {
-        text: 'Missed! Off target from the spot!',
-        priority: 86,
-        rate: 1.03,
-        pitch: 1.01,
-        cooldownMs: 1400,
-      };
-    case 'feint':
-      return {
-        text: p ? `Slick skill from ${p}!` : 'Lovely skill on the ball!',
-        priority: 45,
-        rate: 1.02,
-        pitch: 0.98,
-        cooldownMs: 8500,
-      };
-    case 'steal':
-      return {
-        text: p ? `${p} wins it back!` : 'Clean interception!',
-        priority: 46,
-        rate: 1.01,
-        pitch: 0.97,
-        cooldownMs: 8200,
-      };
+      return makeSpec(P.dramatic[18], 88, 1.04, 1.03, 1200, 'dramatic', false, [makeClip(P.dramatic[18], 'dramatic')]);
   }
 }
 
@@ -808,7 +733,96 @@ export function shouldSpeakCommentary(
 ): boolean {
   if (lastKindAtMs > 0 && nowMs - lastKindAtMs < nextCooldownMs) return false;
   if (!isSpeaking) return true;
-  return nextPriority >= 80 || nextPriority > activePriority + 15;
+  return nextPriority >= 68 || nextPriority > activePriority + 10;
+}
+
+function int16BytesToFloat32(bytes: Uint8Array): Float32Array {
+  const count = Math.floor(bytes.byteLength / 2);
+  const out = new Float32Array(count);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  for (let i = 0; i < count; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+function concatFloat32(chunks: Float32Array[]): Float32Array {
+  let total = 0;
+  for (let i = 0; i < chunks.length; i++) total += chunks[i].length;
+  const out = new Float32Array(total);
+  let off = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], off);
+    off += chunks[i].length;
+  }
+  return out;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function openVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VAULT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VAULT_STORE_NAME)) {
+          db.createObjectStore(VAULT_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function vaultGetBatch(db: IDBDatabase, keys: string[]): Promise<Map<string, Float32Array>> {
+  const out = new Map<string, Float32Array>();
+  if (keys.length === 0) return out;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_STORE_NAME, 'readonly');
+      const store = tx.objectStore(VAULT_STORE_NAME);
+      for (const k of keys) {
+        const r = store.get(k);
+        r.onsuccess = () => {
+          const val = r.result;
+          if (val instanceof ArrayBuffer && val.byteLength > 0) {
+            out.set(k, new Float32Array(val));
+          }
+        };
+      }
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = () => resolve(out);
+    } catch {
+      resolve(out);
+    }
+  });
+}
+
+async function vaultPutBatch(db: IDBDatabase, entries: Array<{ key: string; samples: Float32Array }>): Promise<void> {
+  if (entries.length === 0) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VAULT_STORE_NAME);
+      for (const e of entries) {
+        store.put(e.samples.buffer.slice(0), e.key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 class CommentatorEngine {
@@ -820,14 +834,53 @@ class CommentatorEngine {
   private lastAtByKind = new Map<CommentaryEventKind, number>();
   private lastAnyAt = 0;
   private activePriority = 0;
+  private phraseCursor = 0;
   private cachedVoice: SpeechSynthesisVoice | null = null;
-  private cachedLang: CommentaryLang | null = null;
-  private cachedNeedsBaritone = false;
   private listenerAttached = false;
+  private playToken = 0;
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private audioCtx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private nextStartTime = 0;
+  private pcmCache = new Map<string, Float32Array>();
+  private abortCtrl: AbortController | null = null;
+  private serverUnavailableUntil = 0;
+  private streamPlaying = false;
+
+  private clipKey(_lang: CommentaryLang, mood: CommentaryMood, text: string): string {
+    return `${PACK_STYLE_VERSION}|en|${getVoiceStyle('en', mood)}|${text}`;
+  }
 
   private getSynth(): SpeechSynthesis | null {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
     return window.speechSynthesis;
+  }
+
+  private getAudioCtx(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.audioCtx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      try {
+        this.audioCtx = new AC();
+        this.masterGain = this.audioCtx.createGain();
+        this.masterGain.gain.value = clamp(this.volume, 0, 1);
+        this.masterGain.connect(this.audioCtx.destination);
+      } catch {
+        return null;
+      }
+    }
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    if (this.masterGain) {
+      this.masterGain.gain.value = clamp(this.volume, 0, 1);
+    }
+    return this.audioCtx;
   }
 
   private ensureVoicesListener(synth: SpeechSynthesis): void {
@@ -836,130 +889,618 @@ class CommentatorEngine {
     try {
       synth.addEventListener?.('voiceschanged', () => {
         this.cachedVoice = null;
-        this.cachedLang = null;
       });
     } catch {
-      // Ignore older browser engines
+      // Ignore older engines
     }
   }
 
-  public setLanguage(next: CommentaryLang): void {
-    if (this.lang !== next) {
-      this.lang = next;
-      this.cachedVoice = null;
-      this.cachedLang = null;
+  public setLanguage(_next: CommentaryLang): void {
+    this.lang = 'en';
+  }
+
+  private putPcmCache(key: string, samples: Float32Array): void {
+    if (this.pcmCache.has(key)) this.pcmCache.delete(key);
+    this.pcmCache.set(key, samples);
+    if (this.pcmCache.size > 260) {
+      const oldest = this.pcmCache.keys().next().value;
+      if (oldest !== undefined) this.pcmCache.delete(oldest);
     }
   }
 
-  private resolveVoice(lang: CommentaryLang): { voice: SpeechSynthesisVoice | null; needsBaritoneDrop: boolean } {
+  private resolveVoice(): { voice: SpeechSynthesisVoice | null; needsBaritoneDrop: boolean } {
     const synth = this.getSynth();
     if (!synth) return { voice: null, needsBaritoneDrop: true };
     this.ensureVoicesListener(synth);
-    if (this.cachedLang === lang && this.cachedVoice) {
-      return { voice: this.cachedVoice, needsBaritoneDrop: this.cachedNeedsBaritone };
+    if (this.cachedVoice) {
+      return { voice: this.cachedVoice, needsBaritoneDrop: false };
     }
     const voices = synth.getVoices();
     if (voices.length === 0) return { voice: null, needsBaritoneDrop: true };
-    const picked = pickMaleVoice(voices, lang);
+    const picked = pickMaleVoice(voices, 'en');
     this.cachedVoice = picked.voice;
-    this.cachedLang = lang;
-    this.cachedNeedsBaritone = picked.needsBaritoneDrop;
     return picked;
   }
 
   public unlock(): void {
+    this.getAudioCtx();
     const synth = this.getSynth();
-    if (!synth) return;
+    if (synth) {
+      try {
+        this.resolveVoice();
+        if (synth.paused) synth.resume();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Pre-processes all varied commentary phrases & active match player/team names
+   * during the Pre-Match Loading Screen, persisting them in IndexedDB for instant 0ms playback.
+   */
+  public async prepareMatchPack(
+    _lang: CommentaryLang,
+    playerNames: readonly string[],
+    teamNames: readonly string[],
+    onProgress?: (p: CommentaryPackProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<{ cachedCount: number; quotaLimited: boolean }> {
+    this.unlock();
+    const batches = buildMatchPreloadBatches('en', playerNames, teamNames);
+    const allEntries: Array<{ batchIdx: number; mood: CommentaryMood; text: string; key: string }> = [];
+    batches.forEach((b, batchIdx) => {
+      for (const item of b.items) {
+        const clean = sanitizeForSpeech(item, 'en');
+        if (clean) {
+          allEntries.push({
+            batchIdx,
+            mood: b.mood,
+            text: clean,
+            key: this.clipKey('en', b.mood, clean),
+          });
+        }
+      }
+    });
+
+    const total = Math.max(1, allEntries.length);
+    let cachedCount = 0;
+
+    // 1. Hydrate from IndexedDB persistent vault first
+    const db = await openVaultDb();
+    if (db) {
+      const vaultHits = await vaultGetBatch(
+        db,
+        allEntries.map((e) => e.key),
+      );
+      for (const e of allEntries) {
+        const hit = vaultHits.get(e.key);
+        if (hit && hit.length > 0) {
+          this.putPcmCache(e.key, hit);
+        }
+      }
+    }
+
+    for (const e of allEntries) {
+      if (this.pcmCache.has(e.key)) cachedCount += 1;
+    }
+
+    onProgress?.({
+      done: cachedCount,
+      total,
+      percent: Math.round((cachedCount / total) * 100),
+      phase: 'Loading saved commentary clips...',
+      cachedCount,
+    });
+
+    if (signal?.aborted || cachedCount >= total || typeof fetch !== 'function') {
+      return { cachedCount, quotaLimited: false };
+    }
+
+    let quotaLimited = Date.now() < this.serverUnavailableUntil;
+    if (quotaLimited) {
+      return { cachedCount, quotaLimited: true };
+    }
+
+    // 2. Synthesize missing batches cleanly (max 2 concurrent) via /api/commentary/tts-pack
+    const pendingJobs = batches
+      .map((batch, bIdx) => ({
+        batch,
+        missingItems: allEntries
+          .filter((e) => e.batchIdx === bIdx && !this.pcmCache.has(e.key))
+          .map((e) => e.text),
+      }))
+      .filter((job) => job.missingItems.length > 0);
+
+    let cursor = 0;
+    let stopAll = false;
+    const workerCount = Math.min(2, pendingJobs.length);
+
+    const runWorker = async (workerIdx: number) => {
+      if (workerIdx > 0) {
+        await new Promise((r) => setTimeout(r, 180 * workerIdx));
+      }
+      while (!stopAll && !signal?.aborted) {
+        const idx = cursor++;
+        if (idx >= pendingJobs.length) return;
+        const { batch, missingItems } = pendingJobs[idx];
+
+        onProgress?.({
+          done: cachedCount,
+          total,
+          percent: Math.min(96, Math.max(8, Math.round((cachedCount / total) * 100))),
+          phase: `${batch.label}...`,
+          cachedCount,
+          quotaLimited,
+        });
+
+        const reqCtrl = new AbortController();
+        const onOuterAbort = () => reqCtrl.abort();
+        signal?.addEventListener('abort', onOuterAbort, { once: true });
+        const timeoutId = setTimeout(() => reqCtrl.abort(), 27000);
+
+        try {
+          const resp = await fetch('/api/commentary/tts-pack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: missingItems,
+              lang: 'en',
+              style: getVoiceStyle('en', batch.mood),
+            }),
+            signal: reqCtrl.signal,
+          });
+
+          if (resp.status === 429) {
+            this.serverUnavailableUntil = Date.now() + 60_000;
+            quotaLimited = true;
+            stopAll = true;
+            return;
+          }
+          if (!resp.ok) {
+            if (resp.status === 503 || resp.status === 404 || resp.status === 403) {
+              this.serverUnavailableUntil = Date.now() + 60_000;
+              stopAll = true;
+              return;
+            }
+            continue;
+          }
+
+          const data = (await resp.json()) as {
+            quotaLimited?: boolean;
+            clips?: Array<{ text: string; pcmBase64: string }>;
+          };
+          if (data.quotaLimited) {
+            this.serverUnavailableUntil = Date.now() + 60_000;
+            quotaLimited = true;
+            stopAll = true;
+            return;
+          }
+          const toPersist: Array<{ key: string; samples: Float32Array }> = [];
+          for (const clip of data.clips || []) {
+            const bytes = base64ToUint8Array(clip.pcmBase64);
+            const samples = int16BytesToFloat32(bytes);
+            if (samples.length > 0) {
+              const key = this.clipKey('en', batch.mood, clip.text);
+              this.putPcmCache(key, samples);
+              toPersist.push({ key, samples });
+              cachedCount += 1;
+            }
+          }
+          if (db && toPersist.length > 0) {
+            await vaultPutBatch(db, toPersist);
+          }
+        } catch (err) {
+          if (signal?.aborted) {
+            stopAll = true;
+            return;
+          }
+          if (!(err instanceof DOMException && err.name === 'AbortError')) {
+            stopAll = true;
+            return;
+          }
+        } finally {
+          clearTimeout(timeoutId);
+          signal?.removeEventListener('abort', onOuterAbort);
+        }
+
+        onProgress?.({
+          done: Math.min(total, cachedCount),
+          total,
+          percent: Math.min(98, Math.round((cachedCount / total) * 100)),
+          phase: `${batch.label}`,
+          cachedCount,
+          quotaLimited,
+        });
+      }
+    };
+
+    if (workerCount > 0) {
+      await Promise.all(Array.from({ length: workerCount }, (_, w) => runWorker(w)));
+    }
+
+    onProgress?.({
+      done: total,
+      total,
+      percent: 100,
+      phase: 'Commentary ready for kickoff!',
+      cachedCount,
+      quotaLimited,
+    });
+
+    return { cachedCount, quotaLimited };
+  }
+
+  private stopActive(): void {
+    this.playToken++;
+    if (this.pauseTimer) {
+      clearTimeout(this.pauseTimer);
+      this.pauseTimer = null;
+    }
+    if (this.abortCtrl) {
+      this.abortCtrl.abort();
+      this.abortCtrl = null;
+    }
+    for (const src of this.activeSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSources.clear();
+    this.nextStartTime = 0;
+    this.streamPlaying = false;
+
+    const synth = this.getSynth();
+    if (synth) {
+      try {
+        synth.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private scheduleSamples(
+    ctx: AudioContext,
+    samples: Float32Array,
+    token: number,
+    volumeFloor = 0,
+    pauseBeforeSec = 0,
+    onDone?: () => void,
+  ): void {
+    if (token !== this.playToken || samples.length === 0 || !this.masterGain) return;
+    this.masterGain.gain.value = clamp(Math.max(volumeFloor, this.volume), 0, 1);
+    const buffer = ctx.createBuffer(1, samples.length, SAMPLE_RATE);
+    buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(this.masterGain);
+    const baseStart = this.nextStartTime > ctx.currentTime ? this.nextStartTime + pauseBeforeSec : ctx.currentTime + 0.004;
+    this.nextStartTime = baseStart + buffer.duration;
+    this.activeSources.add(src);
+    this.streamPlaying = true;
+    src.onended = () => {
+      this.activeSources.delete(src);
+      if (token === this.playToken && onDone) onDone();
+    };
+    src.start(baseStart);
+  }
+
+  private playCachedClipSequence(
+    ctx: AudioContext,
+    seq: CommentaryClipRef[],
+    priority: number,
+    token: number,
+    volumeFloor: number,
+  ): boolean {
+    const resolved: Array<{ samples: Float32Array; pauseAfterSec: number }> = [];
+    let requiredSatisfied = true;
+
+    for (const ref of seq) {
+      const k = this.clipKey('en', ref.mood, ref.text);
+      const samples = this.pcmCache.get(k);
+      if (samples && samples.length > 0) {
+        resolved.push({ samples, pauseAfterSec: (ref.pauseAfterMs ?? 0) / 1000 });
+      } else if (!ref.optional) {
+        requiredSatisfied = false;
+        break;
+      }
+    }
+
+    if (!requiredSatisfied || resolved.length === 0) return false;
+
+    let extraGap = 0;
+    for (let i = 0; i < resolved.length; i++) {
+      const item = resolved[i];
+      const isLast = i === resolved.length - 1;
+      this.scheduleSamples(
+        ctx,
+        item.samples,
+        token,
+        volumeFloor,
+        i === 0 ? 0 : extraGap,
+        isLast
+          ? () => {
+              this.streamPlaying = false;
+              if (this.activePriority === priority) this.activePriority = 0;
+            }
+          : undefined,
+      );
+      extraGap = item.pauseAfterSec;
+    }
+    return true;
+  }
+
+  private async streamTextToCtx(
+    ctx: AudioContext,
+    text: string,
+    style: string,
+    token: number,
+    volumeFloor: number,
+  ): Promise<boolean> {
+    const cacheKey = `${PACK_STYLE_VERSION}|en|${style}|${text}`;
+    const hit = this.pcmCache.get(cacheKey);
+    if (hit) {
+      this.scheduleSamples(ctx, hit, token, volumeFloor);
+      return true;
+    }
+
+    const ctrl = new AbortController();
+    this.abortCtrl = ctrl;
+    let gotFirstByte = false;
+    const ttfbTimer = setTimeout(() => {
+      if (!gotFirstByte) ctrl.abort();
+    }, 2800);
     try {
-      this.resolveVoice(this.lang);
-      if (synth.paused) synth.resume();
-    } catch {
-      // Speech API unavailable
+      const resp = await fetch('/api/commentary/tts-stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, lang: 'en', style }),
+        signal: ctrl.signal,
+      });
+      if (token !== this.playToken) return false;
+      if (!resp.ok || !resp.body) {
+        if (resp.status === 429 || resp.status === 404 || resp.status === 503 || resp.status === 403) {
+          this.serverUnavailableUntil = Date.now() + 60_000;
+        }
+        return false;
+      }
+
+      const reader = resp.body.getReader();
+      let carry: Uint8Array | null = null;
+      const collected: Float32Array[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (token !== this.playToken) {
+          void reader.cancel();
+          return false;
+        }
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        gotFirstByte = true;
+        clearTimeout(ttfbTimer);
+
+        let merged: Uint8Array;
+        if (carry && carry.byteLength > 0) {
+          merged = new Uint8Array(carry.byteLength + value.byteLength);
+          merged.set(carry, 0);
+          merged.set(value, carry.byteLength);
+        } else {
+          merged = value;
+        }
+
+        const evenLen = merged.byteLength & ~1;
+        if (evenLen > 0) {
+          const samples = int16BytesToFloat32(merged.subarray(0, evenLen));
+          collected.push(samples);
+          this.scheduleSamples(ctx, samples, token, volumeFloor);
+        }
+        carry = merged.byteLength > evenLen ? merged.slice(evenLen) : null;
+      }
+
+      if (collected.length > 0) {
+        this.putPcmCache(cacheKey, concatFloat32(collected));
+        return true;
+      }
+      return false;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return false;
+      this.serverUnavailableUntil = Date.now() + 20_000;
+      return false;
+    } finally {
+      clearTimeout(ttfbTimer);
+      if (this.abortCtrl === ctrl) this.abortCtrl = null;
     }
   }
 
   private configureUtterance(
     utter: SpeechSynthesisUtterance,
-    lang: CommentaryLang,
-    baseRate: number,
-    basePitch: number,
+    beat: CommentaryBeat,
+    volumeFloor = 0,
   ): void {
-    const { voice, needsBaritoneDrop } = this.resolveVoice(lang);
+    const { voice, needsBaritoneDrop } = this.resolveVoice();
     if (voice) utter.voice = voice;
-    utter.lang = voice?.lang || (lang === 'id' ? 'id-ID' : 'en-GB');
-    utter.rate = Math.max(0.86, Math.min(1.16, baseRate));
-    // Always keep male pitch register; drop further if OS only ships a female/neutral voice
-    const tunedPitch = needsBaritoneDrop ? basePitch * 0.74 : basePitch * 0.94;
-    utter.pitch = Math.max(0.62, Math.min(1.12, tunedPitch));
-    utter.volume = Math.max(0, Math.min(1, this.volume));
+    utter.lang = voice?.lang || 'en-GB';
+    utter.rate = clamp(beat.rate, 0.9, 1.15);
+    const tunedPitch = needsBaritoneDrop ? beat.pitch * 0.74 : beat.pitch * 0.96;
+    utter.pitch = clamp(tunedPitch, 0.62, needsBaritoneDrop ? 0.94 : 1.15);
+    const volMul = beat.volume ?? 1;
+    utter.volume = clamp(Math.max(volumeFloor, this.volume) * volMul, 0, 1);
+  }
+
+  private speakFallbackBeats(
+    beats: CommentaryBeat[],
+    priority: number,
+    token: number,
+    volumeFloor = 0,
+  ): void {
+    const synth = this.getSynth();
+    if (!synth || beats.length === 0) {
+      if (token === this.playToken && this.activePriority === priority) this.activePriority = 0;
+      return;
+    }
+
+    const run = (idx: number) => {
+      if (token !== this.playToken) return;
+      if (idx >= beats.length) {
+        if (this.activePriority === priority) this.activePriority = 0;
+        return;
+      }
+      const beat = beats[idx];
+      const safeText = sanitizeForSpeech(beat.text, 'en');
+      if (!safeText) {
+        run(idx + 1);
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(safeText);
+      this.configureUtterance(utter, beat, volumeFloor);
+      const next = () => {
+        if (token !== this.playToken) return;
+        const pause = beat.pauseMs ?? 35;
+        if (pause > 0 && idx + 1 < beats.length) {
+          this.pauseTimer = setTimeout(() => {
+            this.pauseTimer = null;
+            run(idx + 1);
+          }, pause);
+        } else {
+          run(idx + 1);
+        }
+      };
+      utter.onend = next;
+      utter.onerror = () => {
+        if (token === this.playToken && this.activePriority === priority) this.activePriority = 0;
+      };
+      try {
+        synth.speak(utter);
+      } catch {
+        if (token === this.playToken && this.activePriority === priority) this.activePriority = 0;
+      }
+    };
+
+    run(0);
+  }
+
+  private async playLive(spec: CommentarySpec, volumeFloor = 0): Promise<void> {
+    this.stopActive();
+    const token = this.playToken;
+    this.activePriority = spec.priority;
+
+    const ctx = this.getAudioCtx();
+
+    // 1. Instant 0ms pre-processed neural voice sequence from memory/IndexedDB pack
+    if (ctx && this.playCachedClipSequence(ctx, spec.clipSeq, spec.priority, token, volumeFloor)) {
+      return;
+    }
+
+    // 2. Otherwise stream natural HD voice from server (gemini-3.8-flash-tts)
+    const canStream =
+      Boolean(ctx) &&
+      typeof fetch === 'function' &&
+      Date.now() >= this.serverUnavailableUntil;
+
+    if (canStream && ctx) {
+      if (spec.instantLead && spec.followUpText) {
+        const leadKey = this.clipKey('en', 'goal', spec.instantLead);
+        const leadSamples = this.pcmCache.get(leadKey);
+        if (leadSamples) {
+          this.scheduleSamples(ctx, leadSamples, token, volumeFloor);
+          const okFollow = await this.streamTextToCtx(
+            ctx,
+            spec.followUpText,
+            spec.voiceStyle,
+            token,
+            volumeFloor,
+          );
+          if (token === this.playToken) {
+            if (!okFollow) {
+              this.speakFallbackBeats(
+                splitIntonationBeats(spec.followUpText, spec.rate, spec.pitch, true, 'en'),
+                spec.priority,
+                token,
+                volumeFloor,
+              );
+            } else {
+              const remainMs = Math.max(0, (this.nextStartTime - ctx.currentTime) * 1000);
+              this.pauseTimer = setTimeout(() => {
+                if (token === this.playToken) {
+                  this.streamPlaying = false;
+                  if (this.activePriority === spec.priority) this.activePriority = 0;
+                }
+              }, remainMs + 40);
+            }
+          }
+          return;
+        }
+      }
+
+      const ok = await this.streamTextToCtx(ctx, spec.text, spec.voiceStyle, token, volumeFloor);
+      if (token !== this.playToken) return;
+      if (ok) {
+        const remainMs = Math.max(0, (this.nextStartTime - ctx.currentTime) * 1000);
+        this.pauseTimer = setTimeout(() => {
+          if (token === this.playToken) {
+            this.streamPlaying = false;
+            if (this.activePriority === spec.priority) this.activePriority = 0;
+          }
+        }, remainMs + 40);
+        return;
+      }
+    }
+
+    // 3. Offline / quota-exhausted safety fallback
+    this.speakFallbackBeats(spec.beats, spec.priority, token, volumeFloor);
   }
 
   public say(kind: CommentaryEventKind, ctx: CommentaryContext = {}): void {
     if (!this.enabled || this.muted || this.volume < 0.02) return;
-    const synth = this.getSynth();
-    if (!synth) return;
 
-    const lang = ctx.lang ?? this.lang;
-    const spec = buildCommentarySpec(kind, { ...ctx, lang });
+    this.phraseCursor = (this.phraseCursor + 1) % 10_000;
+    const spec = buildCommentarySpec(kind, { ...ctx, lang: 'en' }, this.phraseCursor);
     const now = performance.now();
     const lastKind = this.lastAtByKind.get(kind) || 0;
-    const speaking = synth.speaking || synth.pending;
+    const synth = this.getSynth();
+    const speaking =
+      this.streamPlaying ||
+      this.activeSources.size > 0 ||
+      this.abortCtrl !== null ||
+      Boolean(synth && (synth.speaking || synth.pending));
 
     if (!shouldSpeakCommentary(spec.priority, spec.cooldownMs, now, lastKind, speaking, this.activePriority)) {
       return;
     }
-    if (spec.priority < 75 && now - this.lastAnyAt < 1800) return;
+    if (spec.priority < 68 && now - this.lastAnyAt < 750) return;
 
     this.lastAtByKind.set(kind, now);
     this.lastAnyAt = now;
-    this.activePriority = spec.priority;
 
-    try {
-      if (speaking) synth.cancel();
-      const utter = new SpeechSynthesisUtterance(spec.text);
-      this.configureUtterance(utter, lang, spec.rate, spec.pitch);
-      utter.onend = () => {
-        if (this.activePriority === spec.priority) this.activePriority = 0;
-      };
-      utter.onerror = () => {
-        if (this.activePriority === spec.priority) this.activePriority = 0;
-      };
-      synth.speak(utter);
-    } catch {
-      // Safe no-op on restricted browsers/webviews
-    }
+    void this.playLive(spec, 0);
   }
 
-  public testVoice(langOverride?: CommentaryLang): void {
-    const synth = this.getSynth();
-    if (!synth) return;
-    const lang = langOverride ?? this.lang;
-    this.setLanguage(lang);
+  public testVoice(_langOverride?: CommentaryLang): void {
+    this.lang = 'en';
     this.unlock();
-    try {
-      synth.cancel();
-      const text =
-        lang === 'id'
-          ? 'Halo pemirsa! Suara komentator siap menemani jalannya pertandingan langsung dari stadion.'
-          : 'Good evening everyone! Match commentary is live, and we are ready for kick off.';
-      const utter = new SpeechSynthesisUtterance(text);
-      this.configureUtterance(utter, lang, 1.0, 0.96);
-      utter.volume = Math.max(0.15, Math.min(1, this.volume));
-      synth.speak(utter);
-    } catch {
-      // Safe no-op
-    }
+    const P = PRELOAD_PHRASES;
+    const spec = makeSpec(
+      `${P.goal[1]} ${P.dramatic[15]}`,
+      100,
+      1.02,
+      1.04,
+      0,
+      'goal',
+      true,
+      [makeClip(P.goal[1], 'goal', 16), makeClip(P.dramatic[15], 'dramatic')],
+    );
+    void this.playLive(spec, 0.25);
   }
 
   public cancel(): void {
-    const synth = this.getSynth();
-    if (!synth) return;
-    try {
-      synth.cancel();
-      this.activePriority = 0;
-    } catch {
-      // Safe no-op
-    }
+    this.stopActive();
+    this.activePriority = 0;
   }
 
   public resetCooldowns(): void {

@@ -22,8 +22,10 @@ import {
 import { MultiplayerClient } from './netClient';
 import {
   computeReplayCameraPose,
+  computeShooterTpsPose,
   type ReplayCameraMode,
   type ReplayCameraPose,
+  type ShooterAnchor,
 } from './replayCam';
 import {
   adjustSetPieceAim,
@@ -54,6 +56,7 @@ import {
   HH,
   HW,
   ovrOf,
+  planGKDistribution,
   planSmartPass,
   predictGKIntercept,
   pSt,
@@ -336,6 +339,9 @@ export class ApexPitchEngine {
   private pNR = -1;
   private replayMode: ReplayCameraMode = 'AUTO';
   private _repPose: ReplayCameraPose = { angle: 'BROADCAST', cx: 0, cy: 15.8, cz: 18.8, lx: 0, ly: 0.9, lz: 0, fovBoost: 0 };
+  private lastShooter: ShooterAnchor | null = null;
+  private tpsShot = { active: false, t: 0, maxT: 1.25, blend: 0, sx: HW, sy: HH, fac: 0 };
+  private lastAirWhooshMs = 0;
   private lastFootstepMs = 0;
   private lastDribbleMs = 0;
   private lastStrideHalf = -1;
@@ -1086,17 +1092,19 @@ export class ApexPitchEngine {
   }
 
   public cycleReplayCamera(): ReplayCameraMode {
-    const order: ReplayCameraMode[] = ['AUTO', 'BROADCAST', 'SIDELINE', 'DRONE'];
+    const order: ReplayCameraMode[] = ['AUTO', 'SHOOTER', 'BROADCAST', 'SIDELINE', 'DRONE'];
     const idx = (order.indexOf(this.replayMode) + 1) % order.length;
     this.replayMode = order[idx];
     const label =
       this.replayMode === 'AUTO'
         ? 'Auto Director'
-        : this.replayMode === 'SIDELINE'
-          ? 'Sideline'
-          : this.replayMode === 'DRONE'
-            ? 'Drone Aerial'
-            : 'Broadcast';
+        : this.replayMode === 'SHOOTER'
+          ? 'Shooter (3rd Person)'
+          : this.replayMode === 'SIDELINE'
+            ? 'Sideline'
+            : this.replayMode === 'DRONE'
+              ? 'Drone Aerial'
+              : 'Broadcast';
     SFX.ui();
     this.callbacks.onToast(`Replay Angle: ${label}`);
     this.pushHud();
@@ -1964,9 +1972,22 @@ export class ApexPitchEngine {
         else if (Math.abs(spin) > 0.6) this.pop(p.x, p.y, 44, 'CURVE!', '#38bdf8');
       }
     }
-    this.pop(p.x, p.y, 68, `${Math.round(Math.hypot(this.bl.vx, this.bl.vy) * 0.105)} km/h`, '#f8fafc');
-    if (this.M.mode !== 'DEMO' && (pw >= 0.72 || sweetCurve || bike) && Math.abs(this.bl.x - gx) < 760) {
-      COMMENTATOR.say('big_shot', { player: p.name, team: this.teamO(p.tm).name });
+    const shotSpd = Math.hypot(this.bl.vx, this.bl.vy);
+    this.pop(p.x, p.y, 68, `${Math.round(shotSpd * 0.105)} km/h`, '#f8fafc');
+    this.lastShooter = { x: p.x, y: p.y, fac: p.fac, curved: sweetCurve || Math.abs(spin) > 0.65 };
+    SFX.ballFlightWhoosh(Math.min(1.2, shotSpd / 760), Math.abs(spin));
+    this.lastAirWhooshMs = performance.now();
+    if (this.M.mode !== 'DEMO' && sweetCurve && Math.abs(this.bl.x - gx) < 720) {
+      this.tpsShot.active = true;
+      this.tpsShot.t = 0;
+      this.tpsShot.maxT = 1.18;
+      this.tpsShot.sx = p.x;
+      this.tpsShot.sy = p.y;
+      this.tpsShot.fac = p.fac;
+    }
+    if (this.M.mode !== 'DEMO') {
+      const isBig = pw >= 0.62 || sweetCurve || bike || air;
+      COMMENTATOR.say(isBig ? 'big_shot' : 'shot', { player: p.name, team: this.teamO(p.tm).name });
     }
     if (pw > 0.78 || sweetCurve) this.fovKick = Math.max(this.fovKick, sweetCurve ? 6.8 : 5.5);
     this.burst(this.bl.x, this.bl.y, this.bl.z + 4, sweetCurve ? 20 : air ? 16 : 10, 165, 110, 0.4, 3.8, this.bl.trCol, 2);
@@ -2003,6 +2024,11 @@ export class ApexPitchEngine {
       if (kind === 'C' && fixedAng === null) this.pop(p.x, p.y, 34, 'CHIP', '#38bdf8');
       else if (plan.driven) this.pop(p.x, p.y, 34, 'DRIVEN PASS', '#22d3ee');
     }
+    if (kind === 'C' || plan.driven || Math.abs(plan.spin) > 0.35 || plan.vz > 140) {
+      const pSpd = Math.hypot(plan.vx, plan.vy);
+      SFX.ballFlightWhoosh(Math.min(0.95, pSpd / 820), Math.abs(plan.spin));
+      this.lastAirWhooshMs = performance.now();
+    }
 
     let rId = plan.targetId;
     if (rId < 0) {
@@ -2020,6 +2046,15 @@ export class ApexPitchEngine {
     this.lastPasserId = p.id;
     this.lastPasserTm = p.tm;
     this.lastPasserAt = this.M.t;
+    if (this.M.mode !== 'DEMO' && this.M.ph === 'PLAYING' && fixedAng === null) {
+      const receiverName = rId >= 0 ? this.pl[rId]?.name : undefined;
+      const passEvent = kind === 'T' ? 'through_pass' : kind === 'C' ? 'cross_pass' : 'pass';
+      COMMENTATOR.say(passEvent, {
+        player: p.name,
+        receiver: receiverName,
+        team: this.teamO(p.tm).name,
+      });
+    }
     SFX.kick(kind === 'T' || plan.driven ? 0.58 : 0.36, plan.driven);
     this.burst(this.bl.x, this.bl.y, 4, plan.driven ? 8 : 4, 70, 42, 0.24, 2.3, this.bl.trCol, 1);
   }
@@ -2307,20 +2342,37 @@ export class ApexPitchEngine {
         // Generous 6-second real-football safety release so matches never stall if idle
         if (gk.aiP > 6.0) {
           gk.aiP = 0;
-          const mate = this.pl[gk.tm * TS + (Math.random() < 0.5 ? 1 : 2)];
-          if (mate && !mate.off) this.firePass(gk, mate.x - gk.x, mate.y - gk.y, 'G', -1, null);
-          else this.firePass(gk, d, 0, 'C', -1, null);
+          const distPlan = planGKDistribution(gk, d, this.pl, 6.0, this.cfg.diff, Math.floor(this.M.clk * 7 + this.M.sc[0] + this.M.sc[1]));
+          this.firePass(gk, distPlan.aimX, distPlan.aimY, distPlan.kind, -1, null);
         }
         return;
       }
-      const gkHold = this.cfg.diff === 'Hard' ? 1.15 : this.cfg.diff === 'Medium' ? 1.4 : 1.65;
-      if (gk.aiP > gkHold) {
+      const distPlan = planGKDistribution(
+        gk,
+        d,
+        this.pl,
+        gk.aiP,
+        this.cfg.diff,
+        Math.floor(this.M.clk * 3 + this.M.st.sv[gk.tm] * 11 + gk.tm * 5),
+      );
+      if (distPlan.shouldRelease) {
         gk.aiP = 0;
-        const mate = this.pl[gk.tm * TS + (Math.random() < 0.5 ? 1 : 2)];
-        if (mate && !mate.off) this.firePass(gk, mate.x - gk.x, mate.y - gk.y, 'G', -1, null);
-        else this.firePass(gk, d, 0, 'C', -1, null);
+        this.firePass(gk, distPlan.aimX, distPlan.aimY, distPlan.kind, -1, null);
+        if (distPlan.kind === 'C') {
+          this.bl.vx *= 1.12;
+          this.bl.vy *= 1.12;
+          this.bl.vz = Math.max(this.bl.vz, 325);
+          if (this.M.mode !== 'DEMO') this.pop(gk.x, gk.y, 44, 'GK CLEAR!', '#f59e0b');
+        } else if (distPlan.kind === 'T' && this.M.mode !== 'DEMO') {
+          this.pop(gk.x, gk.y, 44, 'GK THROW!', '#34d399');
+        }
+        return;
       }
-      this.stepMove(gk, d * 0.25, 0, false, true, dt);
+      this.stepMove(gk, distPlan.moveX, distPlan.moveY, false, true, dt);
+      const minBoxX = d === 1 ? 18 : FW - C.field.pbw + 18;
+      const maxBoxX = d === 1 ? C.field.pbw - 18 : FW - 18;
+      gk.x = clamp(gk.x, minBoxX, maxBoxX);
+      gk.y = clamp(gk.y, PBT + 18, PBB - 18);
       return;
     }
 
@@ -2611,6 +2663,14 @@ export class ApexPitchEngine {
     }
     this.bl.rp += Math.hypot(this.bl.vx, this.bl.vy) * dt * 0.14;
     if (s2 > 20) this.bl.ra = Math.atan2(this.bl.vy, this.bl.vx);
+    // Subtle rushing-air SFX when a hard-struck ball stays airborne
+    if (ap && this.M.mode !== 'DEMO' && this.bl.z > 16 && s2 > 460) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastAirWhooshMs > 780) {
+        this.lastAirWhooshMs = nowMs;
+        SFX.ballFlightWhoosh(Math.min(1.0, s2 / 860), Math.abs(this.bl.spin));
+      }
+    }
     this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy), this.bl.trCol);
     if (ap) this.ballCol3D();
   }
@@ -2633,6 +2693,7 @@ export class ApexPitchEngine {
     }
     this.bl.ow = p.id; this.bl.pCd = 0.11; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.dt = -1; this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.sh = 0;
+    this.tpsShot.active = false;
     // Realistic first-touch settle & scan pause before AI can fire its next pass (never instant 1-frame pinball!)
     const timings = computeAIPassTimings(this.cfg.diff);
     p.aiHold = 0;
@@ -2979,6 +3040,18 @@ export class ApexPitchEngine {
         this.bl.trCol = launch.sweetCurve ? 0x22d3ee : Math.abs(launch.spin) > 0.55 ? 0x38bdf8 : 0xfb923c;
         tk.kA = 0.34; tk.noT = 0.35; this.M.st.sh[tk.tm]++;
         SFX.kick(Math.max(0.5, pw), true); this.addSh(2 + pw * 4);
+        const fkSpd = Math.hypot(this.bl.vx, this.bl.vy);
+        SFX.ballFlightWhoosh(Math.min(1.2, fkSpd / 740), Math.abs(launch.spin));
+        this.lastAirWhooshMs = performance.now();
+        this.lastShooter = { x: tk.x, y: tk.y, fac: sp.ang, curved: launch.sweetCurve || Math.abs(launch.spin) > 0.55 };
+        if (this.M.mode !== 'DEMO' && launch.sweetCurve) {
+          this.tpsShot.active = true;
+          this.tpsShot.t = 0;
+          this.tpsShot.maxT = 1.25;
+          this.tpsShot.sx = tk.x;
+          this.tpsShot.sy = tk.y;
+          this.tpsShot.fac = sp.ang;
+        }
         if (launch.sweetCurve) this.pop(tk.x, tk.y, 46, 'SWEET CURVE!', '#22d3ee');
         for (let i = 0; i < TP; i++) if (this.pl[i].wall && this.pl[i].z <= 0) this.pl[i].vz = 165;
       } else {
@@ -3051,10 +3124,11 @@ export class ApexPitchEngine {
   private onGoal(st: number, hl: boolean): void {
     if (this.M.ph === 'GOAL_CELEB') return;
     this.clrPL();
+    this.tpsShot.active = false;
     this.M.sc[st]++; this.M.gT = st;
     if (hl) this.nRL = 1; else this.nRR = 1;
     this.chT = 3.2; this.fovKick = 9.2; this.addSh(12);
-    SFX.whistle('l'); SFX.netSwish(); SFX.roar(2.6);
+    SFX.whistle('l'); SFX.netSwish(); SFX.roar(2.8); SFX.goalCheer(false);
     const gTeam = this.teamO(st);
     const cPrimary = parseInt(gTeam.primary.replace('#', ''), 16) || 0x34d399;
     const cSecondary = parseInt(gTeam.secondary.replace('#', ''), 16) || 0xfacc15;
@@ -3086,6 +3160,7 @@ export class ApexPitchEngine {
       COMMENTATOR.say(isHeader ? 'goal_header' : isLong ? 'goal_long' : 'goal', {
         player: scorerName,
         team: gTeam.name,
+        opponent: this.teamO(1 - st).name,
         homeTeam: this.teamO(0).name,
         awayTeam: this.teamO(1).name,
         homeScore: this.M.sc[0],
@@ -3201,14 +3276,27 @@ export class ApexPitchEngine {
           const atkGoalX = FW - this.gXOf(ow.tm);
           const inDanger = Math.abs(ow.x - atkGoalX) < 390;
 
-          if (this.dribbleSec > 1.55 && dist > 105 && this.dribbleSaidForId !== ow.id) {
+          if (this.dribbleSec > 0.65 && dist > 45 && this.dribbleSaidForId !== ow.id) {
             this.dribbleSaidForId = ow.id;
             if (this.pStats[ow.id]) this.pStats[ow.id].dribbles++;
             if (inDanger) {
-              COMMENTATOR.say('attack_build', { player: ow.name, team: this.teamO(ow.tm).name });
+              COMMENTATOR.say('attack_build', {
+                player: ow.name,
+                team: this.teamO(ow.tm).name,
+                opponent: this.teamO(1 - ow.tm).name,
+              });
             } else {
-              COMMENTATOR.say('dribble_run', { player: ow.name, team: this.teamO(ow.tm).name });
+              COMMENTATOR.say('dribble_run', {
+                player: ow.name,
+                team: this.teamO(ow.tm).name,
+                opponent: this.teamO(1 - ow.tm).name,
+              });
             }
+          } else if (this.dribbleSaidForId === ow.id && this.dribbleSec > 3.4) {
+            // Re-announce sustained solo dribbling runs smoothly
+            this.dribbleSec = 0.7;
+            this.dribbleStartX = ow.x;
+            this.dribbleSaidForId = -1;
           }
         }
       }
@@ -3238,6 +3326,7 @@ export class ApexPitchEngine {
         homeScore: this.M.sc[0],
         awayScore: this.M.sc[1],
         favoredTeam: pred.favoredTeam >= 0 ? this.teamO(pred.favoredTeam).name : undefined,
+        opponent: pred.favoredTeam >= 0 ? this.teamO(1 - pred.favoredTeam).name : undefined,
         predictionReason: pred.reason,
       });
     }
@@ -3291,7 +3380,7 @@ export class ApexPitchEngine {
       }
       if (this.bl.x > FW + 10) {
         if (this.bl.y > GT + 6 && this.bl.y < GB - 6 && this.bl.z < GH) {
-          this.nRR = 1; SFX.netSwish(); SFX.roar(1.8); this.addSh(7);
+          this.nRR = 1; SFX.netSwish(); SFX.roar(1.8); SFX.goalCheer(true); this.addSh(7);
           COMMENTATOR.say('pen_goal', { player: tk.name });
           this.finPen(1, 'GOAL!');
         } else {
@@ -3572,6 +3661,35 @@ export class ApexPitchEngine {
       this.cam.x = tX; this.cam.y = tY; this.cam.z = this.cfg.zoom;
     }
 
+    if (this.tpsShot.active) {
+      this.tpsShot.t += dt;
+      if (this.tpsShot.t >= this.tpsShot.maxT || this.M.ph !== 'PLAYING' || this.bl.ow >= 0) {
+        this.tpsShot.active = false;
+      }
+    }
+    const tpsTarget = this.tpsShot.active ? 1 : 0;
+    this.tpsShot.blend += (tpsTarget - this.tpsShot.blend) * (1 - Math.exp(-(tpsTarget ? 9.5 : 6.0) * dt));
+    if (this.tpsShot.blend > 0.01 && this.M.mode !== 'DEMO') {
+      const p01 = clamp(this.tpsShot.t / Math.max(0.1, this.tpsShot.maxT), 0, 1);
+      const tps = computeShooterTpsPose(
+        this.tpsShot.sx,
+        this.tpsShot.sy,
+        this.tpsShot.fac,
+        this.bl.x,
+        this.bl.y,
+        this.bl.z,
+        p01,
+        this._repPose,
+      );
+      const b = this.tpsShot.blend;
+      cx += (tps.cx - cx) * b;
+      cy += (tps.cy - cy) * b;
+      cz += (tps.cz - cz) * b;
+      lx += (tps.lx - lx) * b;
+      ly += (tps.ly - ly) * b;
+      lz += (tps.lz - lz) * b;
+    }
+
     this.cam.wx += (cx - this.cam.wx) * damp;
     this.cam.wy += (cy - this.cam.wy) * damp;
     this.cam.wz += (cz - this.cam.wz) * damp;
@@ -3764,7 +3882,7 @@ export class ApexPitchEngine {
       rL = this.rBuf[rB + 6] + (this.rBuf[rB2 + 6] - this.rBuf[rB + 6]) * rFr;
       rR = this.rBuf[rB + 7] + (this.rBuf[rB2 + 7] - this.rBuf[rB + 7]) * rFr;
       const prog = this.rC > 1 ? this.rCur / (this.rC - 1) : 0;
-      const pose = computeReplayCameraPose(this.replayMode, prog, bx, by, bz, this._repPose);
+      const pose = computeReplayCameraPose(this.replayMode, prog, bx, by, bz, this._repPose, this.lastShooter);
       replayFovBoost = pose.fovBoost;
       occLookX = pose.lx;
       occLookZ = pose.lz;

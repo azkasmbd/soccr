@@ -717,6 +717,158 @@ export function predictGKIntercept(
   };
 }
 
+export interface GKDistributionPlan {
+  shouldRelease: boolean;
+  targetId: number;
+  aimX: number;
+  aimY: number;
+  kind: PassKind;
+  moveX: number;
+  moveY: number;
+  reason: 'counter' | 'under_press' | 'open_play' | 'clear';
+}
+
+/**
+ * Adaptive goalkeeper distribution & release-timing analyzer:
+ * Scans all outfield teammates (DEF, MID, FWD) against opponent pressing/marking
+ * so the GK varies between short passes, medium overarm throws ('T'), and long
+ * lofted punts ('C') with dynamic counter-attack and high-press release timing.
+ */
+export function planGKDistribution(
+  gk: SimpleActor,
+  atkDir: number,
+  actors: SimpleActor[],
+  holdSec: number,
+  diff: Difficulty,
+  variantSeed = 1,
+): GKDistributionPlan {
+  const gkPressDist = nearestDefenderDist(gk.x, gk.y, actors, gk.tm);
+
+  let nearestOpp: SimpleActor | null = null;
+  let nearestOppD = 1e9;
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (o.off || o.tm === gk.tm) continue;
+    const d = Math.hypot(o.x - gk.x, o.y - gk.y);
+    if (d < nearestOppD) {
+      nearestOppD = d;
+      nearestOpp = o;
+    }
+  }
+  const dodgeY =
+    nearestOpp && nearestOppD < 260
+      ? clamp((gk.y - nearestOpp.y) / Math.max(40, nearestOppD), -0.45, 0.45)
+      : 0;
+  const stepBoxX = Math.abs(gk.x - (atkDir === 1 ? 0 : FW)) < PBW * 0.58 ? atkDir * 0.34 : 0;
+
+  let bestScore = -1e9;
+  let bestTargetId = -1;
+  let bestAimX = atkDir;
+  let bestAimY = 0;
+  let bestKind: PassKind = 'T';
+  let bestIsCounter = false;
+  let bestRecOpen = 0;
+
+  const isHard = diff === 'Hard';
+  const isMed = diff === 'Medium';
+
+  for (let i = 0; i < actors.length; i++) {
+    const m = actors[i];
+    if (m.off || m.tm !== gk.tm || m.ix === 0) continue;
+
+    const dx = m.x - gk.x;
+    const dy = m.y - gk.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 75) continue;
+
+    const prog = dx * atkDir;
+    if (prog < -30) continue;
+
+    const wideAmt = Math.abs(m.y - HH);
+    const runnerSpeed = m.vx * atkDir;
+
+    const candidates: PassKind[] = ['G', 'T', 'C'];
+    for (const kind of candidates) {
+      if (kind === 'G' && dist > 540) continue;
+      if (kind === 'T' && (dist < 170 || dist > 780)) continue;
+      if (kind === 'C' && dist < 390) continue;
+
+      const pred = predictReceiverPoint(gk.x, gk.y, m, kind, atkDir, kind === 'T' ? 560 : 500);
+      const recOpen = nearestDefenderDist(pred.x, pred.y, actors, gk.tm);
+      const laneClear = laneClearanceFor(gk.x, gk.y, pred.x, pred.y, actors, gk.tm);
+
+      let score = Math.min(recOpen, 220) * 1.18;
+
+      if (kind === 'G') {
+        if (laneClear < 52 || recOpen < 82) score -= 240;
+        else score += Math.min(laneClear, 140) * 0.55;
+        if (gkPressDist < 195) score -= 120;
+        if (m.ix <= 2 && prog < 220) score -= 28;
+      } else if (kind === 'T') {
+        score += Math.min(laneClear, 110) * 0.28 + 38;
+        if (wideAmt > 140) score += 26;
+        if (prog >= 220 && prog <= 640) score += 34;
+        if (runnerSpeed > 25 && recOpen > 95) score += 42;
+      } else {
+        score += 22;
+        if (gkPressDist < 220) score += 55;
+        if (prog >= 460) score += 46;
+        if (m.ix >= 5) score += 26;
+        if (recOpen > 125) score += 30;
+      }
+
+      score += clamp(prog / 18, 0, 42);
+      if (m.ix >= 3 && m.ix <= 5) score += 20;
+      if (m.ix === 6 && recOpen > 110) score += 24;
+
+      const jitterHash = Math.sin(variantSeed * 12.9898 + m.id * 78.233 + (kind === 'T' ? 4.1 : kind === 'C' ? 9.7 : 1.3));
+      score += jitterHash * (isHard ? 24 : 32);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTargetId = m.id;
+        const pdx = pred.x - gk.x;
+        const pdy = pred.y - gk.y;
+        const pd = Math.hypot(pdx, pdy) || 1;
+        bestAimX = pdx / pd;
+        bestAimY = pdy / pd;
+        bestKind = kind;
+        bestRecOpen = recOpen;
+        bestIsCounter = prog > 360 && recOpen > 125 && (runnerSpeed > 18 || m.ix >= 4);
+      }
+    }
+  }
+
+  const underPress = gkPressDist < 185;
+  const maxHold = isHard ? 1.55 : isMed ? 1.75 : 2.0;
+  let targetHold = isHard ? 1.05 : isMed ? 1.25 : 1.45;
+  let reason: GKDistributionPlan['reason'] = 'open_play';
+
+  if (underPress) {
+    targetHold = isHard ? 0.42 : isMed ? 0.48 : 0.58;
+    reason = 'under_press';
+  } else if (bestIsCounter && bestScore > 210) {
+    targetHold = isHard ? 0.5 : isMed ? 0.62 : 0.78;
+    reason = 'counter';
+  } else if (bestRecOpen > 155 && bestScore > 205) {
+    targetHold = isHard ? 0.78 : isMed ? 0.94 : 1.12;
+  } else if (bestScore < 130) {
+    targetHold = maxHold;
+    if (bestTargetId < 0) reason = 'clear';
+  }
+
+  return {
+    shouldRelease: holdSec >= targetHold,
+    targetId: bestTargetId,
+    aimX: bestAimX,
+    aimY: bestAimY,
+    kind: bestTargetId >= 0 ? bestKind : 'C',
+    moveX: stepBoxX,
+    moveY: dodgeY,
+    reason,
+  };
+}
+
 /* ============================================================
    TACTICAL TEAMMATE AI ASSIST
    Gives every uncontrolled player role-aware defensive/offensive

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CupModal } from './components/CupModal';
 import { KitEditorModal } from './components/KitEditorModal';
+import { LoadingScreen } from './components/LoadingScreen';
 import { MatchHud } from './components/MatchHud';
 import { OnlineLobbyModal } from './components/OnlineLobbyModal';
 import { PauseModal } from './components/PauseModal';
@@ -9,16 +10,19 @@ import { SettingsModal } from './components/SettingsModal';
 import { SquadEditorModal } from './components/SquadEditorModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { COMMENTATOR, type CommentaryPackProgress } from './game/commentary';
 import { ApexPitchEngine } from './game/engine3d';
 import {
   C,
   cloneTeam,
   DEFAULT_CONFIG,
   DEFAULT_TEAMS,
+  normalizeAudioConfig,
   type CupMatch,
   type CupState,
   type Difficulty,
   type GameConfig,
+  type GameMode,
   type HudSnapshot,
   type KeyBindings,
   type NetState,
@@ -162,6 +166,16 @@ export default function App() {
     );
   });
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [loadingJob, setLoadingJob] = useState<{ mode: GameMode; hId: number; aId: number } | null>(null);
+  const [loadingProgress, setLoadingProgress] = useState<CommentaryPackProgress>({
+    done: 0,
+    total: 1,
+    percent: 10,
+    phase: 'Preparing match...',
+    cachedCount: 0,
+  });
+  const loadingAbortRef = useRef<AbortController | null>(null);
+  const loadingActiveRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -387,34 +401,102 @@ export default function App() {
     [],
   );
 
-  const handleStartSolo = useCallback(() => {
-    setModal('none');
-    setShowHalfTime(false);
-    setShowFullTime(false);
-    engineRef.current?.startMatch('SOLO', cfg.hId, cfg.aId);
+  const finalizeLaunch = useCallback((mode: GameMode, hId: number, aId: number) => {
+    if (!loadingActiveRef.current) return;
+    loadingActiveRef.current = false;
+    loadingAbortRef.current = null;
+    setLoadingJob(null);
+    engineRef.current?.startMatch(mode, hId, aId);
     document.body.dataset.state = 'playing';
-  }, [cfg.hId, cfg.aId]);
+  }, []);
+
+  const launchMatchWithLoading = useCallback(
+    async (mode: GameMode, hId: number, aId: number) => {
+      loadingAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      loadingAbortRef.current = ctrl;
+      loadingActiveRef.current = true;
+
+      setModal('none');
+      setShowHalfTime(false);
+      setShowFullTime(false);
+
+      const audioCfg = normalizeAudioConfig(cfg);
+      const homeTeam = teams.find((t) => t.id === hId) || teams[0];
+      const awayTeam = teams.find((t) => t.id === aId) || teams[1];
+
+      COMMENTATOR.enabled = audioCfg.commentary;
+      COMMENTATOR.volume = audioCfg.commentaryVol;
+      COMMENTATOR.setLanguage('en');
+      COMMENTATOR.muted = cfg.mute;
+      COMMENTATOR.unlock();
+
+      setLoadingProgress({
+        done: 0,
+        total: 1,
+        percent: 8,
+        phase: 'Preparing stadium & commentary voice...',
+        cachedCount: 0,
+      });
+      setLoadingJob({ mode, hId, aId });
+      document.body.dataset.state = 'loading';
+
+      const minTimer = new Promise<void>((r) => window.setTimeout(r, 240));
+      if (audioCfg.commentary && !cfg.mute) {
+        const playerNames = [
+          ...homeTeam.roster.map((p) => p.name),
+          ...awayTeam.roster.map((p) => p.name),
+        ];
+        await Promise.all([
+          minTimer,
+          COMMENTATOR.prepareMatchPack(
+            'en',
+            playerNames,
+            [homeTeam.name, awayTeam.name],
+            (prog) => {
+              if (!ctrl.signal.aborted) setLoadingProgress(prog);
+            },
+            ctrl.signal,
+          ),
+        ]);
+      } else {
+        setLoadingProgress({
+          done: 1,
+          total: 1,
+          percent: 100,
+          phase: 'Pitch ready!',
+          cachedCount: 0,
+        });
+        await minTimer;
+      }
+
+      finalizeLaunch(mode, hId, aId);
+    },
+    [cfg, teams, finalizeLaunch],
+  );
+
+  const handleSkipLoading = useCallback(() => {
+    if (!loadingJob) return;
+    loadingAbortRef.current?.abort();
+    finalizeLaunch(loadingJob.mode, loadingJob.hId, loadingJob.aId);
+  }, [loadingJob, finalizeLaunch]);
+
+  const handleStartSolo = useCallback(() => {
+    void launchMatchWithLoading('SOLO', cfg.hId, cfg.aId);
+  }, [launchMatchWithLoading, cfg.hId, cfg.aId]);
 
   const handleStartLocal2P = useCallback(() => {
-    setModal('none');
-    setShowHalfTime(false);
-    setShowFullTime(false);
-    engineRef.current?.startMatch('LOCAL2P', cfg.hId, cfg.aId);
-    document.body.dataset.state = 'playing';
-  }, [cfg.hId, cfg.aId]);
+    void launchMatchWithLoading('LOCAL2P', cfg.hId, cfg.aId);
+  }, [launchMatchWithLoading, cfg.hId, cfg.aId]);
 
   const handleStartPenalty = useCallback(() => {
-    setModal('none');
-    setShowHalfTime(false);
-    setShowFullTime(false);
-    engineRef.current?.startMatch('PENALTY', cfg.hId, cfg.aId);
-    document.body.dataset.state = 'playing';
-  }, [cfg.hId, cfg.aId]);
+    void launchMatchWithLoading('PENALTY', cfg.hId, cfg.aId);
+  }, [launchMatchWithLoading, cfg.hId, cfg.aId]);
 
   // Title screen Enter / Space start handshake
   const isTitle = !hud || hud.mode === 'DEMO';
   useEffect(() => {
-    if (!isTitle || modal !== 'none') return;
+    if (!isTitle || modal !== 'none' || loadingJob !== null) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
@@ -425,7 +507,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isTitle, modal, handleStartSolo]);
+  }, [isTitle, modal, loadingJob, handleStartSolo]);
 
   const handleNewCup = useCallback(() => {
     setCup(buildNewCup(cfg.hId, teams));
@@ -437,12 +519,8 @@ export default function App() {
     const myMatch = roundArr.find((m) => m.t0 === cup.playerTeamId || m.t1 === cup.playerTeamId);
     if (!myMatch || myMatch.t0 === null || myMatch.t1 === null) return;
     const oppId = myMatch.t0 === cup.playerTeamId ? myMatch.t1 : myMatch.t0;
-    setModal('none');
-    setShowHalfTime(false);
-    setShowFullTime(false);
-    engineRef.current?.startMatch('CUP', cup.playerTeamId, oppId);
-    document.body.dataset.state = 'playing';
-  }, [cup]);
+    void launchMatchWithLoading('CUP', cup.playerTeamId, oppId);
+  }, [cup, launchMatchWithLoading]);
 
   const handleCupResultAndReturn = useCallback(
     (homeScore: number, awayScore: number) => {
@@ -571,8 +649,8 @@ export default function App() {
       {/* Direct-DOM projected overlay container for nameplates, shot bars, & callouts */}
       <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" />
 
-      {/* Title Screen vs Live Match HUD */}
-      {isTitle && modal === 'none' && (
+      {/* Title Screen vs Pre-Match Loading vs Live Match HUD */}
+      {isTitle && modal === 'none' && !loadingJob && (
         <TitleScreen
           cfg={cfg}
           teams={teams}
@@ -598,7 +676,18 @@ export default function App() {
         />
       )}
 
-      {!isTitle && hud && (
+      {loadingJob && (
+        <LoadingScreen
+          mode={loadingJob.mode}
+          homeTeam={teams.find((t) => t.id === loadingJob.hId) || teams[0]}
+          awayTeam={teams.find((t) => t.id === loadingJob.aId) || teams[1]}
+          commentaryEnabled={normalizeAudioConfig(cfg).commentary && !cfg.mute}
+          progress={loadingProgress}
+          onSkip={handleSkipLoading}
+        />
+      )}
+
+      {!isTitle && !loadingJob && hud && (
         <MatchHud
           hud={hud}
           muted={cfg.mute}

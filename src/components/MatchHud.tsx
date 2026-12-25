@@ -295,13 +295,15 @@ export function MatchHud({
                   className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/92 hover:bg-sky-500 text-white hover:text-[#04130d] border border-sky-400/40 px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  {hud.replayAngle === 'SIDELINE'
-                    ? 'Sideline'
-                    : hud.replayAngle === 'DRONE'
-                      ? 'Drone'
-                      : hud.replayAngle === 'BROADCAST'
-                        ? 'TV'
-                        : 'Auto'}{' '}
+                  {hud.replayAngle === 'SHOOTER'
+                    ? 'Shooter'
+                    : hud.replayAngle === 'SIDELINE'
+                      ? 'Sideline'
+                      : hud.replayAngle === 'DRONE'
+                        ? 'Drone'
+                        : hud.replayAngle === 'BROADCAST'
+                          ? 'TV'
+                          : 'Auto'}{' '}
                   · V
                 </button>
               )}
