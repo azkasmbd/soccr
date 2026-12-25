@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   adjustSetPieceAim,
   AI_ASSIST_PRESETS,
+  ballPhys,
   canAttemptStandSteal,
   clampSetPieceAngle,
   computeAIPassTimings,
@@ -32,9 +33,21 @@ import {
   stepWeightedVelocity,
   teamOvrSummary,
   traceBallArc,
+  type BallPhysicsState,
   type SimpleActor,
   type TacticalPlayerLite,
 } from './physics';
+import { HUMAN_RIG_PROPORTIONS } from './characterRig';
+import {
+  classifyGKSaveType,
+  computeProPosture,
+  createProPosturePose,
+  MAX_HEAD_YAW_RAD,
+  MAX_TORSO_PITCH_RAD,
+  resolveShieldingDuel,
+  SPRINT_ELBOW_BEND_RAD,
+  type ProPostureInput,
+} from './postureDynamics';
 import { slicePcmIntoClips } from './pcmSlice';
 import {
   CLOUD_MQTT_BROKERS,
@@ -63,7 +76,13 @@ import {
 } from './matchStats';
 import { computeReplayCameraPose, computeShooterTpsPose, resolveReplayAngle } from './replayCam';
 import { fieldToRadar } from './radar';
-import { DEFAULT_CONFIG, DEFAULT_TEAMS, normalizeAudioConfig, normalizeGraphicsConfig } from './types';
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_TEAMS,
+  normalizeAudioConfig,
+  normalizeBetaPosture,
+  normalizeGraphicsConfig,
+} from './types';
 
 function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
   return {
@@ -967,3 +986,216 @@ test('buildMatchPreloadBatches covers every modular clipSeq phrase across seeds 
     }
   }
 });
+
+function makePostureInput(overrides: Partial<ProPostureInput> = {}): ProPostureInput {
+  return {
+    vx: 0,
+    vy: 0,
+    facAng: 0,
+    str: 0,
+    hp: 0,
+    hr: 0,
+    hdP: 0,
+    hdR: 0,
+    animT: 0.4,
+    idx: 1,
+    state: 0,
+    isGk: false,
+    hasBall: false,
+    isCh: false,
+    chargeT: 0,
+    kA: 0,
+    heelT: 0,
+    bicT: 0,
+    parT: 0,
+    celT: 0,
+    feintT: 0,
+    trapT: 0,
+    standTackleT: 0,
+    shielding: false,
+    kickStyle: 'NONE',
+    skillType: 'NONE',
+    skillT: 0,
+    gkSaveType: 'NONE',
+    gkD: 0,
+    kdT: 0,
+    ballX: 460,
+    ballY: HH,
+    ballZ: 0,
+    posX: 400,
+    posY: HH,
+    targetLookX: null,
+    targetLookY: null,
+    betaEnabled: true,
+    ...overrides,
+  };
+}
+
+test('HUMAN_RIG_PROPORTIONS and normalizeBetaPosture match natural athletic human anatomy and default beta flag', () => {
+  assert.ok(
+    HUMAN_RIG_PROPORTIONS.headToBodyRatio >= 7.4 && HUMAN_RIG_PROPORTIONS.headToBodyRatio <= 8.2,
+    `Expected realistic ~7.74 head-to-body ratio, got ${HUMAN_RIG_PROPORTIONS.headToBodyRatio}`,
+  );
+  assert.equal(
+    HUMAN_RIG_PROPORTIONS.hipHeightM,
+    Number((HUMAN_RIG_PROPORTIONS.thighLengthM + HUMAN_RIG_PROPORTIONS.shinLengthM + 0.07).toFixed(2)),
+  );
+  assert.equal(normalizeBetaPosture({}), true);
+  assert.equal(normalizeBetaPosture({ betaProPosture: false }), false);
+  assert.equal(normalizeBetaPosture({ betaProPosture: true }), true);
+});
+
+test('computeProPosture models locomotion pitch, banking, spine counter-rotation, ~85° sprint elbows, arm flare, and ±65° head limits', () => {
+  const pose = createProPosturePose();
+
+  // 1. High-speed accelerating forward sprint
+  computeProPosture(
+    makePostureInput({ vx: 345, vy: 0, facAng: 0, hp: 0.42, str: 1.1 }),
+    pose,
+  );
+  assert.ok(pose.torsoPitch > 0.16 && pose.torsoPitch <= MAX_TORSO_PITCH_RAD + 1e-4, `Sprint forward lean must stay <= 25° (${pose.torsoPitch})`);
+  assert.ok(
+    Math.abs(pose.elbowBendL - SPRINT_ELBOW_BEND_RAD) < 0.35 || Math.abs(pose.elbowBendR - SPRINT_ELBOW_BEND_RAD) < 0.35,
+    'Sprint elbow bend should approach ~85°',
+  );
+  assert.ok(Math.abs(pose.pelvisYaw) > 0.02 && Math.sign(pose.spineYaw) === -Math.sign(pose.pelvisYaw), 'Spine must counter-rotate opposite pelvis');
+
+  // 2. Sharp cornering banking & arm flare vs calm straight run
+  const straightArm = createProPosturePose();
+  computeProPosture(makePostureInput({ vx: 290, vy: 0, hr: 0 }), straightArm);
+  const turnArm = createProPosturePose();
+  computeProPosture(makePostureInput({ vx: 290, vy: 0, hr: 0.25 }), turnArm);
+  assert.ok(Math.abs(turnArm.torsoRoll) > 0.08, 'Sharp turn must bank torso inward');
+  assert.ok(turnArm.armSpreadL > straightArm.armSpreadL + 0.15, 'Sharp turn must flare balancing arms wider');
+
+  // 3. Shielding spreads arms wide and drops hips
+  const shieldPose = createProPosturePose();
+  computeProPosture(makePostureInput({ vx: 120, shielding: true }), shieldPose);
+  assert.ok(shieldPose.armSpreadL >= 0.6 && shieldPose.armSpreadR >= 0.6);
+
+  // 4. Neck & head scan clamped strictly within ±65° even when ball is directly behind
+  computeProPosture(makePostureInput({ facAng: 0, posX: 500, ballX: 300, ballY: HH + 10 }), pose);
+  assert.ok(Math.abs(pose.headLookAt) <= MAX_HEAD_YAW_RAD + 1e-5, `Head yaw exceeded ±65°: ${pose.headLookAt}`);
+
+  // 5. Kick styles plant support leg (L) and alter torso pitch/roll distinctly
+  const finessePose = createProPosturePose();
+  computeProPosture(makePostureInput({ kA: 0.17, kickStyle: 'FINESSE' }), finessePose);
+  assert.equal(finessePose.plantFootSide, 'L');
+  assert.ok(finessePose.spineYaw > 0.45 && finessePose.hipRX < -0.25 && finessePose.hipRZ > 1.0);
+
+  const lowDrivenPose = createProPosturePose();
+  computeProPosture(makePostureInput({ kA: 0.17, kickStyle: 'LOW_DRIVEN' }), lowDrivenPose);
+  const chipPose = createProPosturePose();
+  computeProPosture(makePostureInput({ kA: 0.17, kickStyle: 'CHIP' }), chipPose);
+  assert.ok(lowDrivenPose.torsoPitch > chipPose.torsoPitch + 0.18, 'Low-driven stays over the ball while chip is more upright');
+});
+
+test('ballPhys supports Magnus curve, downward topspin dip, backspin hang & turf check bounce, knuckleball turbulence, and driven skim', () => {
+  const mkBall = (overrides: Partial<BallPhysicsState> = {}): BallPhysicsState => ({
+    x: 400,
+    y: HH,
+    z: 10,
+    vx: 520,
+    vy: 0,
+    vz: 210,
+    spin: 0,
+    dip: 0,
+    knk: 0,
+    kt: 0,
+    backspin: 0,
+    drivenGround: false,
+    ...overrides,
+  });
+
+  // Backspin stays aloft higher at mid-flight and checks on bounce
+  const plain = mkBall({ backspin: 0 });
+  const backspinBall = mkBall({ backspin: 1.0 });
+  for (let i = 0; i < 35; i++) {
+    ballPhys(plain, 1 / 60);
+    ballPhys(backspinBall, 1 / 60);
+  }
+  assert.ok(backspinBall.z > plain.z, 'Backspin must add aerial hang lift before descent');
+
+  // Topspin dip pulls ball down faster than neutral
+  const highPlain = mkBall({ z: 120, vz: 60, dip: 0 });
+  const highDip = mkBall({ z: 120, vz: 60, dip: 0.45 });
+  for (let i = 0; i < 24; i++) {
+    ballPhys(highPlain, 1 / 60);
+    ballPhys(highDip, 1 / 60);
+  }
+  assert.ok(highDip.z < highPlain.z - 5, 'Topspin dip must curve trajectory steeply downward');
+
+  // Knuckleball wobbles laterally when struck hard with zero sidespin
+  const knuckle = mkBall({ z: 45, vz: 120, knk: 420, spin: 0 });
+  let maxAbsYDev = 0;
+  for (let i = 0; i < 36; i++) {
+    ballPhys(knuckle, 1 / 60);
+    maxAbsYDev = Math.max(maxAbsYDev, Math.abs(knuckle.y - HH));
+  }
+  assert.ok(maxAbsYDev > 1.5, 'Knuckleball factor must induce lateral air turbulence');
+
+  // Driven ground ball settles cleanly on turf instead of micro-bouncing
+  const drivenBall = mkBall({ z: 0.1, vz: -45, drivenGround: true });
+  ballPhys(drivenBall, 1 / 60);
+  assert.equal(drivenBall.z, 0);
+  assert.equal(drivenBall.vz, 0);
+});
+
+test('computeShotAimPreview differentiates CHIP (35-50° + backspin), LOW_DRIVEN (<8° + dip), FINESSE (sidespin), and POWER knuckleball', () => {
+  const chip = computeShotAimPreview(1320, HH, 0, 1312, HH, 120, 0, 86, 86, 0.52, 0.3, FW - 48, 365, {
+    chip: true,
+    betaProPosture: true,
+  });
+  assert.equal(chip.kickStyle, 'CHIP');
+  assert.ok(chip.launchAngleDeg >= 34.9 && chip.launchAngleDeg <= 50.1, `Chip launch angle ${chip.launchAngleDeg}° should be 35-50°`);
+  assert.ok(chip.backspin > 0.6);
+
+  const lowDriven = computeShotAimPreview(1320, HH, 0, 1312, HH, 310, 0, 86, 86, 0.62, 0, FW - 48, 365, {
+    lowDriven: true,
+    betaProPosture: true,
+  });
+  assert.equal(lowDriven.kickStyle, 'LOW_DRIVEN');
+  assert.ok(lowDriven.launchAngleDeg < 8.1, `Low driven launch ${lowDriven.launchAngleDeg}° must stay < 8°`);
+
+  const finesse = computeShotAimPreview(1280, HH - 150, 0, 1272, HH - 150, 90, 0, 88, 86, 0.72, 0.6, FW - 48, 365, {
+    finesse: true,
+    betaProPosture: true,
+  });
+  assert.equal(finesse.kickStyle, 'FINESSE');
+  assert.ok(Math.abs(finesse.spin) > 1.2);
+
+  const knuckle = computeShotAimPreview(980, HH, 0, 972, HH, 90, 0, 88, 86, 0.85, 0, FW - 48, 365, {
+    betaProPosture: true,
+  });
+  assert.equal(knuckle.kickStyle, 'POWER');
+  assert.ok(knuckle.knk > 200 && knuckle.spin === 0);
+});
+
+test('resolveShieldingDuel, classifyGKSaveType, and off-the-ball forward diagonal runs work cohesively', () => {
+  const winShield = resolveShieldingDuel(88, 85, 74, 76, true);
+  assert.equal(winShield.carrierWinsDuel, true);
+  assert.ok(winShield.attackerPushback > 110);
+
+  assert.equal(classifyGKSaveType(10, 18, 150), 'FOOT_SAVE');
+  assert.equal(classifyGKSaveType(38, 90, 260), 'TOP_STRETCH');
+  assert.equal(classifyGKSaveType(22, 85, 240), 'LOW_DIVE');
+
+  const carrier: TacticalPlayerLite = { id: 4, ix: 4, tm: 0, rI: 2, x: 960, y: HH, vx: 180, vy: 0, off: false };
+  const fwd: TacticalPlayerLite = { id: 6, ix: 6, tm: 0, rI: 3, x: 1010, y: HH - 120, vx: 120, vy: 0, off: false };
+  const oppDef: TacticalPlayerLite = { id: 8, ix: 1, tm: 1, rI: 1, x: 1240, y: HH + 20, vx: 0, vy: 0, off: false };
+  const dec = computeTeammateTacticalDecision(
+    fwd,
+    [carrier, fwd, oppDef],
+    { x: 960, y: HH, vx: 180, vy: 0, ow: 4 },
+    1,
+    48,
+    3.2,
+    AI_ASSIST_PRESETS.Pro,
+    true,
+    0.72,
+    0.28,
+  );
+  assert.equal(dec.roleMode, 'SUPPORT');
+  assert.ok(dec.targetX >= 1150, `Forward should make diagonal run toward opponent pocket behind 1240, got ${dec.targetX}`);
+});
+

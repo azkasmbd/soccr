@@ -91,6 +91,7 @@ export interface GameConfig {
   weight: number;
   mood: StadiumMood;
   touchControls: 'auto' | 'on' | 'off';
+  betaProPosture: boolean;
 }
 
 export interface HudSnapshot {
@@ -457,7 +458,12 @@ export const DEFAULT_CONFIG: GameConfig = {
   weight: 1.15,
   mood: 'Night',
   touchControls: 'auto',
+  betaProPosture: true,
 };
+
+export function normalizeBetaPosture(cfg: Partial<GameConfig>): boolean {
+  return typeof cfg.betaProPosture === 'boolean' ? cfg.betaProPosture : DEFAULT_CONFIG.betaProPosture;
+}
 
 export function normalizeAudioConfig(
   cfg: Partial<GameConfig>,

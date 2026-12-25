@@ -7,6 +7,7 @@ import {
   formatKey,
   MOOD_NAMES,
   normalizeAudioConfig,
+  normalizeBetaPosture,
   normalizeGraphicsConfig,
   PRESET_NAMES,
   type AIAssistLevel,
@@ -52,6 +53,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
   const gfx = normalizeGraphicsConfig(cfg);
+  const betaProPosture = normalizeBetaPosture(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
@@ -175,6 +177,40 @@ export function SettingsModal({
                 </div>
                 <p className="text-[11px] text-slate-400 leading-snug">
                   {AI_ASSIST_PRESETS[cfg.aiAssist].desc}
+                </p>
+              </div>
+
+              {/* Beta: Pro Posture, Kicks & Aerodynamics */}
+              <div
+                data-testid="beta-posture-card"
+                className="flex flex-col gap-2.5 bg-[#0d1828] border border-amber-400/35 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-amber-400 text-[#090d14]">
+                      BETA
+                    </span>
+                    <span className="text-xs font-bold uppercase tracking-widest text-amber-200 truncate">
+                      Pro Posture &amp; Ball Physics
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Beta Pro Posture">
+                    <button
+                      type="button"
+                      data-testid="beta-posture-toggle"
+                      onClick={() => onUpdateConfig({ betaProPosture: !betaProPosture })}
+                      className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
+                        betaProPosture
+                          ? 'bg-amber-400 text-[#090d14] border-amber-300'
+                          : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
+                      }`}
+                    >
+                      {betaProPosture ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-300/85 leading-snug">
+                  Enables dynamic stride banking, counter-rotating spine &amp; 85° arm swing, head scanning (±65°), Power/Finesse/Chip/Low-Driven/Volley kicks, Magnus &amp; Knuckleball aerodynamics, skill moves, shielding &amp; adaptive GK saves.
                 </p>
               </div>
 
@@ -756,6 +792,12 @@ export function SettingsModal({
                     })}
                   </div>
                 ))}
+              </div>
+              <div className="bg-[#0d1828] border border-amber-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
+                <span className="font-bold uppercase tracking-wider text-amber-300">Pro Controls (P1 &amp; Touch):</span>{' '}
+                <span className="font-mono text-white">E / Space</span> Skill Move (Lane Change, Roulette, Knock-On) ·{' '}
+                <span className="font-mono text-white">F / LShift</span> Shield Ball / Standing Tackle ·{' '}
+                <span className="font-mono text-white">Shoot + Pass</span> Fake Shot Cancel
               </div>
             </div>
           )}

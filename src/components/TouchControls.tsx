@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-export type TouchActionName = 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw';
+export type TouchActionName = 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield';
 
 interface TouchControlsProps {
   isReplay: boolean;
@@ -241,7 +241,7 @@ export function TouchControls({
           if (stickPidRef.current !== e.pointerId) return;
           resetStick();
         }}
-        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[48vw] max-w-[380px] h-[64vh] max-h-[420px]"
+        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[40vw] max-w-[360px] h-[64vh] max-h-[420px]"
       >
         <div
           ref={ringRef}
@@ -267,14 +267,14 @@ export function TouchControls({
       {/* Right Ergonomic Action Buttons */}
       <div
         data-testid="touch-actions"
-        className="pointer-events-auto touch-none fixed right-4 bottom-[max(18px,env(safe-area-inset-bottom))] w-[184px] h-[156px]"
+        className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(14px,env(safe-area-inset-bottom))] w-[200px] h-[166px]"
       >
         {/* Switch (Top-Left of pad) */}
         <ActionPadButton
           action="sw"
           label="SW"
           onAction={onAction}
-          className="absolute left-0 top-1 w-[46px] h-[46px] bg-[#070d16]/72 border-white/30 text-slate-100 text-xs"
+          className="absolute left-[6px] top-1 w-[42px] h-[42px] bg-[#070d16]/74 border-white/30 text-slate-100 text-[11px]"
         />
 
         {/* Sprint (Top-Right of pad) */}
@@ -282,39 +282,55 @@ export function TouchControls({
           action="sprint"
           label="RUN"
           onAction={onAction}
-          className="absolute right-0 top-0 w-[50px] h-[50px] bg-amber-500/25 border-amber-300/65 text-amber-200 text-xs"
+          className="absolute right-0 top-0 w-[46px] h-[46px] bg-amber-500/25 border-amber-300/65 text-amber-200 text-[11px]"
         />
 
-        {/* Through (Middle-Left) */}
+        {/* Shield / Stand Tackle (Mid-Left) */}
         <ActionPadButton
-          action="through"
-          label="THR"
+          action="shield"
+          label="SHD"
           onAction={onAction}
-          className="absolute left-1 bottom-[56px] w-[48px] h-[48px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-xs"
+          className="absolute left-0 bottom-[60px] w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]"
         />
 
-        {/* Chip (Above Shoot) */}
+        {/* Skill Move (Center-Arc) */}
+        <ActionPadButton
+          action="skill"
+          label="SKL"
+          onAction={onAction}
+          className="absolute right-[110px] bottom-[64px] w-[42px] h-[42px] bg-fuchsia-500/25 border-fuchsia-300/65 text-fuchsia-100 text-[10px]"
+        />
+
+        {/* Chip / Lob (Upper-Mid) */}
         <ActionPadButton
           action="chip"
           label="LOB"
           onAction={onAction}
-          className="absolute right-[58px] top-[14px] w-[48px] h-[48px] bg-[#070d16]/72 border-white/30 text-slate-100 text-xs"
+          className="absolute right-[58px] bottom-[70px] w-[44px] h-[44px] bg-[#070d16]/74 border-white/30 text-slate-100 text-[11px]"
         />
 
-        {/* Pass / Skip Replay (Bottom-Left) */}
+        {/* Through (Bottom-Left) */}
+        <ActionPadButton
+          action="through"
+          label="THR"
+          onAction={onAction}
+          className="absolute right-[126px] bottom-2 w-[44px] h-[44px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-[11px]"
+        />
+
+        {/* Pass / Skip Replay (Bottom-Mid) */}
         <ActionPadButton
           action="pass"
           label={isReplay ? 'SKIP' : 'PASS'}
           onAction={onAction}
-          className="absolute left-3 bottom-1.5 w-[54px] h-[54px] bg-emerald-500/30 border-emerald-300/80 text-white text-xs"
+          className="absolute right-[68px] bottom-0.5 w-[50px] h-[50px] bg-emerald-500/30 border-emerald-300/80 text-white text-xs"
         />
 
-        {/* Primary Shoot / Tackle (Bottom-Right) */}
+        {/* Primary Shoot / Slide Tackle (Bottom-Right) */}
         <ActionPadButton
           action="shoot"
           label="SHOT"
           onAction={onAction}
-          className="absolute right-0 bottom-2 w-[66px] h-[66px] bg-emerald-400/90 border-white text-[#04130d] text-base shadow-[0_10px_28px_rgba(16,185,129,0.45)]"
+          className="absolute right-0 bottom-1 w-[60px] h-[60px] bg-emerald-400/90 border-white text-[#04130d] text-sm shadow-[0_10px_28px_rgba(16,185,129,0.45)]"
         />
       </div>
     </div>

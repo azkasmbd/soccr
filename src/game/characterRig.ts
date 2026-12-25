@@ -1,9 +1,23 @@
 import * as THREE from 'three';
 import type { KitPattern, TeamDef } from './types';
 
+export const HUMAN_RIG_PROPORTIONS = {
+  totalHeightM: 1.82,
+  headHeightM: 0.235,
+  headToBodyRatio: 1.82 / 0.235, // ~7.74 heads tall (real athletic human anatomy)
+  hipHeightM: 0.92,
+  thighLengthM: 0.43,
+  shinLengthM: 0.42,
+  shoulderHalfWidthM: 0.225,
+  upperArmLengthM: 0.29,
+  foreArmLengthM: 0.25,
+  handLengthM: 0.14,
+} as const;
+
 export interface PlayerVisualRig {
   root: THREE.Group;
   hipPivot: THREE.Group;
+  pelvisGroup: THREE.Group;
   torsoPivot: THREE.Group;
   neckPivot: THREE.Group;
   shoulderL: THREE.Group;
@@ -33,18 +47,23 @@ export interface SharedCharacterAssets {
   collarGeo: THREE.BufferGeometry;
   pelvisGeo: THREE.BufferGeometry;
   thighGeo: THREE.BufferGeometry;
+  kneeCapGeo: THREE.BufferGeometry;
   shinGeo: THREE.BufferGeometry;
   bootBaseGeo: THREE.BufferGeometry;
   bootSoleGeo: THREE.BufferGeometry;
+  shoulderCapGeo: THREE.BufferGeometry;
   upperArmGeo: THREE.BufferGeometry;
   foreArmGeo: THREE.BufferGeometry;
-  handGeo: THREE.BufferGeometry;
+  handPalmGeo: THREE.BufferGeometry;
+  handThumbGeo: THREE.BufferGeometry;
   gloveGeo: THREE.BufferGeometry;
   neckGeo: THREE.BufferGeometry;
   headGeo: THREE.BufferGeometry;
+  jawGeo: THREE.BufferGeometry;
   earGeo: THREE.BufferGeometry;
   noseGeo: THREE.BufferGeometry;
   eyeGeo: THREE.BufferGeometry;
+  browGeo: THREE.BufferGeometry;
   hairShortGeo: THREE.BufferGeometry;
   hairQuiffGeo: THREE.BufferGeometry;
   hairCurlyGeo: THREE.BufferGeometry;
@@ -112,13 +131,11 @@ function createJerseyTexture(
     } else if (pattern === 'split') {
       g.fillRect(128, 0, 128, 256);
     } else {
-      // subtle side athletic panels
       g.fillRect(0, 0, 22, 256);
       g.fillRect(234, 0, 22, 256);
       g.fillRect(0, 0, 256, 16);
     }
   } else {
-    // subtle diagonal keeper weave
     g.fillStyle = 'rgba(255,255,255,0.14)';
     for (let i = -256; i < 512; i += 34) {
       g.beginPath();
@@ -131,18 +148,15 @@ function createJerseyTexture(
     }
   }
 
-  // Subtle fabric texture
   g.fillStyle = 'rgba(255,255,255,0.03)';
   for (let y = 0; y < 256; y += 6) {
     g.fillRect(0, y, 256, 2);
   }
 
-  // Contrast-aware number color
   const lum = hexLuminance(primary);
   const numColor = isGk ? '#f8fafc' : lum > 0.6 ? '#0f172a' : '#f8fafc';
   const strokeColor = lum > 0.6 ? 'rgba(255,255,255,0.65)' : 'rgba(7,13,22,0.75)';
 
-  // Back number (visible on wrap around torso)
   g.font = '800 92px "Barlow Condensed", Impact, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
@@ -152,7 +166,6 @@ function createJerseyTexture(
   g.fillStyle = numColor;
   g.fillText(String(number), 128, 128);
 
-  // Subtle crest badge on front/chest side
   g.fillStyle = secondary;
   g.beginPath();
   g.arc(36, 74, 12, 0, Math.PI * 2);
@@ -177,91 +190,152 @@ function hexLuminance(hex: string): number {
 }
 
 export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAssets {
-  // Sculpted athletic V-taper torso
+  // Proportional athletic torso (waist 0.14m -> ribcage/pecs 0.195m -> broad shoulders -> trapezius)
   const torsoPts = [
     new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.21, 0.02),
-    new THREE.Vector2(0.23, 0.22),
-    new THREE.Vector2(0.29, 0.48),
-    new THREE.Vector2(0.25, 0.59),
-    new THREE.Vector2(0.11, 0.62),
-    new THREE.Vector2(0.0, 0.62),
+    new THREE.Vector2(0.142, 0.02),
+    new THREE.Vector2(0.152, 0.16),
+    new THREE.Vector2(0.196, 0.36),
+    new THREE.Vector2(0.202, 0.43),
+    new THREE.Vector2(0.172, 0.475),
+    new THREE.Vector2(0.074, 0.505),
+    new THREE.Vector2(0.0, 0.505),
   ];
   const torsoGeo = new THREE.LatheGeometry(torsoPts, 14);
-  torsoGeo.scale(0.84, 1, 1.18); // narrower front-to-back, broader shoulder-to-shoulder (Z axis)
+  torsoGeo.scale(0.76, 1.0, 1.18); // realistic chest depth (~0.30m) & shoulder breadth (~0.47m)
 
-  const collarGeo = new THREE.TorusGeometry(0.115, 0.026, 6, 14);
+  const collarGeo = new THREE.TorusGeometry(0.078, 0.018, 6, 14);
   collarGeo.rotateX(Math.PI / 2);
 
-  const pelvisGeo = new THREE.CylinderGeometry(0.225, 0.245, 0.28, 12);
-  pelvisGeo.scale(0.82, 1, 1.14);
+  // Athletic shorts/pelvis block
+  const pelvisGeo = new THREE.CylinderGeometry(0.155, 0.165, 0.17, 12);
+  pelvisGeo.scale(0.80, 1.0, 1.14);
 
-  const thighGeo = new THREE.CylinderGeometry(0.11, 0.088, 0.36, 9);
-  thighGeo.translate(0, -0.18, 0);
+  // Sculpted thigh with natural quadriceps fullness (0.43m)
+  const thighPts = [
+    new THREE.Vector2(0.0, -0.43),
+    new THREE.Vector2(0.056, -0.42),
+    new THREE.Vector2(0.068, -0.26),
+    new THREE.Vector2(0.084, -0.10),
+    new THREE.Vector2(0.088, 0.0),
+    new THREE.Vector2(0.0, 0.0),
+  ];
+  const thighGeo = new THREE.LatheGeometry(thighPts, 10);
+  thighGeo.scale(1.06, 1.0, 0.96);
 
-  const shinGeo = new THREE.CylinderGeometry(0.082, 0.06, 0.38, 9);
-  shinGeo.translate(0, -0.19, 0);
+  const kneeCapGeo = new THREE.SphereGeometry(0.054, 8, 6);
+  kneeCapGeo.scale(0.95, 0.92, 0.88);
 
-  // Sculpted cleat/boot pointing along +X (forward facing direction)
-  const bootBaseGeo = new THREE.BoxGeometry(0.28, 0.11, 0.13);
-  bootBaseGeo.translate(0.065, -0.02, 0);
-  const bootSoleGeo = new THREE.BoxGeometry(0.29, 0.03, 0.135);
-  bootSoleGeo.translate(0.065, -0.08, 0);
+  // Sculpted lower leg with upper-third gastrocnemius calf muscle curve (0.42m)
+  const shinPts = [
+    new THREE.Vector2(0.0, -0.42),
+    new THREE.Vector2(0.038, -0.41),
+    new THREE.Vector2(0.044, -0.29),
+    new THREE.Vector2(0.064, -0.15),
+    new THREE.Vector2(0.058, -0.05),
+    new THREE.Vector2(0.055, 0.0),
+    new THREE.Vector2(0.0, 0.0),
+  ];
+  const shinGeo = new THREE.LatheGeometry(shinPts, 10);
 
-  const upperArmGeo = new THREE.CylinderGeometry(0.072, 0.06, 0.28, 8);
-  upperArmGeo.translate(0, -0.13, 0);
+  // Sleek tapered athletic football cleat (heel at x=-0.04, toe at x=+0.19)
+  const bootBaseGeo = new THREE.BoxGeometry(0.24, 0.066, 0.092);
+  bootBaseGeo.translate(0.058, -0.025, 0);
+  const bootSoleGeo = new THREE.BoxGeometry(0.248, 0.02, 0.096);
+  bootSoleGeo.translate(0.058, -0.064, 0);
 
-  const foreArmGeo = new THREE.CylinderGeometry(0.056, 0.046, 0.26, 8);
-  foreArmGeo.translate(0, -0.13, 0);
+  // Proportional shoulder deltoid cap + upper arm (0.29m) + muscular forearm (0.25m)
+  const shoulderCapGeo = new THREE.SphereGeometry(0.058, 9, 7);
+  shoulderCapGeo.scale(0.98, 0.92, 0.94);
 
-  const handGeo = new THREE.SphereGeometry(0.054, 8, 6);
-  handGeo.scale(1.1, 1.15, 0.85);
-  handGeo.translate(0, -0.27, 0);
+  const upperArmPts = [
+    new THREE.Vector2(0.0, -0.28),
+    new THREE.Vector2(0.041, -0.27),
+    new THREE.Vector2(0.052, -0.13),
+    new THREE.Vector2(0.054, 0.0),
+    new THREE.Vector2(0.0, 0.0),
+  ];
+  const upperArmGeo = new THREE.LatheGeometry(upperArmPts, 9);
 
-  const gloveGeo = new THREE.BoxGeometry(0.11, 0.15, 0.13);
-  gloveGeo.translate(0.02, -0.28, 0);
+  const foreArmPts = [
+    new THREE.Vector2(0.0, -0.25),
+    new THREE.Vector2(0.030, -0.24),
+    new THREE.Vector2(0.042, -0.08),
+    new THREE.Vector2(0.044, 0.0),
+    new THREE.Vector2(0.0, 0.0),
+  ];
+  const foreArmGeo = new THREE.LatheGeometry(foreArmPts, 9);
 
-  const neckGeo = new THREE.CylinderGeometry(0.072, 0.088, 0.14, 8);
-  neckGeo.translate(0, 0.06, 0);
+  // Anatomical sculpted human hand (flat palm + fingers taper + opposable thumb)
+  const handPalmGeo = new THREE.BoxGeometry(0.072, 0.125, 0.030);
+  handPalmGeo.translate(0.004, -0.305, 0);
+  const handThumbGeo = new THREE.BoxGeometry(0.030, 0.055, 0.022);
+  handThumbGeo.translate(0.036, -0.278, 0);
 
-  const headGeo = new THREE.SphereGeometry(0.19, 14, 12);
-  headGeo.scale(1.04, 1.12, 0.96);
-  headGeo.translate(0.01, 0.27, 0);
+  const gloveGeo = new THREE.BoxGeometry(0.095, 0.14, 0.065);
+  gloveGeo.translate(0.012, -0.31, 0);
 
-  const earGeo = new THREE.SphereGeometry(0.042, 6, 6);
-  earGeo.scale(0.65, 1.0, 0.55);
+  // Muscular human neck angled subtly forward (0.105m)
+  const neckGeo = new THREE.CylinderGeometry(0.048, 0.060, 0.105, 9);
+  neckGeo.translate(0.006, 0.045, 0);
 
-  const noseGeo = new THREE.ConeGeometry(0.028, 0.085, 5);
+  // Natural human head (~0.235m height, cranial curve + cheekbones + tapered jaw)
+  const headPts = [
+    new THREE.Vector2(0.0, 0.075),
+    new THREE.Vector2(0.048, 0.082), // chin/jawline base
+    new THREE.Vector2(0.069, 0.118), // lower jaw
+    new THREE.Vector2(0.079, 0.165), // cheekbones
+    new THREE.Vector2(0.085, 0.215), // temples / cranium
+    new THREE.Vector2(0.078, 0.268), // upper cranium
+    new THREE.Vector2(0.052, 0.298), // crown slope
+    new THREE.Vector2(0.0, 0.308),   // top of crown (0.308 - 0.075 = 0.233m head!)
+  ];
+  const headGeo = new THREE.LatheGeometry(headPts, 14);
+  headGeo.scale(1.12, 1.0, 0.92); // longer front-to-back (~0.19m) than ear-to-ear (~0.156m)
+  headGeo.translate(0.008, 0.0, 0);
+
+  // Subtle jaw / chin forward projection for realistic side profile
+  const jawGeo = new THREE.BoxGeometry(0.072, 0.062, 0.078);
+  jawGeo.translate(0.055, 0.114, 0);
+
+  // Subtle brow ridge & nose bridge
+  const browGeo = new THREE.BoxGeometry(0.030, 0.020, 0.095);
+  browGeo.translate(0.086, 0.212, 0);
+
+  const earGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  earGeo.scale(0.55, 1.15, 0.45);
+
+  const noseGeo = new THREE.ConeGeometry(0.015, 0.042, 5);
   noseGeo.rotateZ(-Math.PI / 2);
-  noseGeo.translate(0.21, 0.25, 0);
+  noseGeo.translate(0.106, 0.174, 0);
 
-  const eyeGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  const eyeGeo = new THREE.SphereGeometry(0.012, 6, 6);
 
-  // Distinct hairstyles for visual personality
-  const hairShortGeo = new THREE.SphereGeometry(0.198, 12, 8, 0, Math.PI * 2, 0, 1.65);
-  hairShortGeo.scale(1.03, 1.1, 0.97);
-  hairShortGeo.translate(-0.015, 0.285, 0);
+  // Scaled hairstyles matching the natural cranium dimensions
+  const hairShortGeo = new THREE.SphereGeometry(0.091, 12, 8, 0, Math.PI * 2, 0, 1.62);
+  hairShortGeo.scale(1.10, 1.08, 0.93);
+  hairShortGeo.translate(-0.002, 0.210, 0);
 
-  const hairQuiffGeo = new THREE.BoxGeometry(0.24, 0.12, 0.25);
-  hairQuiffGeo.translate(0.03, 0.43, 0);
+  const hairQuiffGeo = new THREE.BoxGeometry(0.125, 0.058, 0.115);
+  hairQuiffGeo.translate(0.018, 0.296, 0);
 
-  const hairCurlyGeo = new THREE.DodecahedronGeometry(0.205, 0);
-  hairCurlyGeo.scale(1.02, 0.95, 1.04);
-  hairCurlyGeo.translate(-0.02, 0.34, 0);
+  const hairCurlyGeo = new THREE.DodecahedronGeometry(0.098, 0);
+  hairCurlyGeo.scale(1.08, 0.92, 0.98);
+  hairCurlyGeo.translate(-0.004, 0.244, 0);
 
-  const hairBandGeo = new THREE.TorusGeometry(0.185, 0.024, 6, 14);
+  const hairBandGeo = new THREE.TorusGeometry(0.088, 0.012, 6, 14);
   hairBandGeo.rotateX(Math.PI / 2);
-  hairBandGeo.translate(0.01, 0.34, 0);
+  hairBandGeo.translate(0.006, 0.242, 0);
 
-  const cardGeo = new THREE.BoxGeometry(0.04, 0.22, 0.15);
+  const cardGeo = new THREE.BoxGeometry(0.04, 0.20, 0.14);
 
-  const shadowGeo = new THREE.PlaneGeometry(1.5, 1.5);
+  const shadowGeo = new THREE.PlaneGeometry(1.35, 1.35);
   shadowGeo.rotateX(-Math.PI / 2);
 
-  const ringGeo = new THREE.RingGeometry(0.66, 0.86, 28);
+  const ringGeo = new THREE.RingGeometry(0.64, 0.84, 28);
   ringGeo.rotateX(-Math.PI / 2);
 
-  const chevGeo = new THREE.ConeGeometry(0.22, 0.42, 4);
+  const chevGeo = new THREE.ConeGeometry(0.20, 0.38, 4);
   chevGeo.rotateX(Math.PI);
 
   const blobTex = createBlobShadowTexture();
@@ -279,18 +353,23 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
     collarGeo,
     pelvisGeo,
     thighGeo,
+    kneeCapGeo,
     shinGeo,
     bootBaseGeo,
     bootSoleGeo,
+    shoulderCapGeo,
     upperArmGeo,
     foreArmGeo,
-    handGeo,
+    handPalmGeo,
+    handThumbGeo,
     gloveGeo,
     neckGeo,
     headGeo,
+    jawGeo,
     earGeo,
     noseGeo,
     eyeGeo,
+    browGeo,
     hairShortGeo,
     hairQuiffGeo,
     hairCurlyGeo,
@@ -311,18 +390,23 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
         collarGeo,
         pelvisGeo,
         thighGeo,
+        kneeCapGeo,
         shinGeo,
         bootBaseGeo,
         bootSoleGeo,
+        shoulderCapGeo,
         upperArmGeo,
         foreArmGeo,
-        handGeo,
+        handPalmGeo,
+        handThumbGeo,
         gloveGeo,
         neckGeo,
         headGeo,
+        jawGeo,
         earGeo,
         noseGeo,
         eyeGeo,
+        browGeo,
         hairShortGeo,
         hairQuiffGeo,
         hairCurlyGeo,
@@ -349,7 +433,13 @@ export function buildPlayerRig(
   scene: THREE.Scene,
   maxAniso: number,
 ): PlayerVisualRig {
-  const jTex = createJerseyTexture(isGk ? team.gk : team.primary, isGk ? '#ffffff' : team.secondary, team.pattern, number, isGk);
+  const jTex = createJerseyTexture(
+    isGk ? team.gk : team.primary,
+    isGk ? '#ffffff' : team.secondary,
+    team.pattern,
+    number,
+    isGk,
+  );
   jTex.anisotropy = Math.min(4, maxAniso);
 
   const primaryHex = isGk ? team.gk : team.primary;
@@ -358,14 +448,14 @@ export function buildPlayerRig(
     roughness: 0.58,
     metalness: 0.06,
     emissive: new THREE.Color(primaryHex),
-    emissiveIntensity: 0.09,
+    emissiveIntensity: 0.08,
   });
   const sleeveMat = new THREE.MeshStandardMaterial({
     color: primaryHex,
     roughness: 0.6,
     metalness: 0.05,
     emissive: new THREE.Color(primaryHex),
-    emissiveIntensity: 0.08,
+    emissiveIntensity: 0.07,
   });
   const shortsMat = new THREE.MeshStandardMaterial({
     color: isGk ? '#0f172a' : team.shorts,
@@ -390,94 +480,117 @@ export function buildPlayerRig(
 
   const root = new THREE.Group();
 
-  // Hip pivot grounded at athletic leg length ~0.88m
+  // Hip center grounded accurately to proportional leg length (~0.92m)
   const hipPivot = new THREE.Group();
-  hipPivot.position.y = 0.88;
+  hipPivot.position.y = HUMAN_RIG_PROPORTIONS.hipHeightM;
   root.add(hipPivot);
 
-  // Pelvis / Shorts
+  const pelvisGroup = new THREE.Group();
+  hipPivot.add(pelvisGroup);
+
   const pelvis = new THREE.Mesh(assets.pelvisGeo, shortsMat);
   pelvis.position.y = 0.04;
-  hipPivot.add(pelvis);
+  pelvisGroup.add(pelvis);
 
-  // Helper for two-segment articulated legs (thigh -> knee -> shin -> boot)
+  // Articulated two-segment human legs: thigh (0.43m) -> knee (0.42m shin) -> cleat
   const buildLeg = (sideZ: number) => {
     const hip = new THREE.Group();
-    hip.position.set(0, -0.04, sideZ);
+    hip.position.set(0, -0.01, sideZ);
     const thigh = new THREE.Mesh(assets.thighGeo, shortsMat);
     hip.add(thigh);
+
     const knee = new THREE.Group();
-    knee.position.set(0, -0.34, 0);
+    knee.position.set(0, -HUMAN_RIG_PROPORTIONS.thighLengthM, 0);
     hip.add(knee);
+
+    const kneeCap = new THREE.Mesh(assets.kneeCapGeo, skinMat);
+    kneeCap.position.set(0.01, 0, 0);
+    knee.add(kneeCap);
+
     const shin = new THREE.Mesh(assets.shinGeo, sockMat);
     knee.add(shin);
+
     const boot = new THREE.Group();
-    boot.position.set(0, -0.39, 0);
+    boot.position.set(0, -HUMAN_RIG_PROPORTIONS.shinLengthM, 0);
     const bootUpper = new THREE.Mesh(assets.bootBaseGeo, assets.bootMat);
     const bootSole = new THREE.Mesh(assets.bootSoleGeo, assets.soleMat);
     boot.add(bootUpper, bootSole);
     knee.add(boot);
-    hipPivot.add(hip);
+
+    pelvisGroup.add(hip);
     return { hip, knee, boot };
   };
 
-  const legL = buildLeg(-0.125);
-  const legR = buildLeg(0.125);
+  const legL = buildLeg(-0.105);
+  const legR = buildLeg(0.105);
 
-  // Upper Torso Pivot
+  // Lumbar / Spine Pivot for natural upper-body counter-rotation & pitch/roll
   const torsoPivot = new THREE.Group();
-  torsoPivot.position.y = 0.14;
+  torsoPivot.position.y = 0.10;
   hipPivot.add(torsoPivot);
 
   const torso = new THREE.Mesh(assets.torsoGeo, jerseyMat);
   torsoPivot.add(torso);
 
   const collar = new THREE.Mesh(assets.collarGeo, sockMat);
-  collar.position.set(0, 0.61, 0);
+  collar.position.set(0, 0.50, 0);
   torsoPivot.add(collar);
 
-  // Two-segment articulated arms
+  // Proportional two-segment arms + sculpted anatomical hands/gloves
   const buildArm = (sideZ: number) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(0, 0.51, sideZ);
+    shoulder.position.set(0, 0.435, sideZ);
+    const deltoid = new THREE.Mesh(assets.shoulderCapGeo, sleeveMat);
+    shoulder.add(deltoid);
     const upper = new THREE.Mesh(assets.upperArmGeo, sleeveMat);
     shoulder.add(upper);
+
     const elbow = new THREE.Group();
-    elbow.position.set(0, -0.25, 0);
+    elbow.position.set(0, -HUMAN_RIG_PROPORTIONS.upperArmLengthM, 0);
     shoulder.add(elbow);
+
     const fore = new THREE.Mesh(assets.foreArmGeo, isGk ? sleeveMat : skinMat);
     elbow.add(fore);
-    const hand = new THREE.Mesh(isGk ? assets.gloveGeo : assets.handGeo, isGk ? assets.gloveMat : skinMat);
-    elbow.add(hand);
+
+    if (isGk) {
+      const glove = new THREE.Mesh(assets.gloveGeo, assets.gloveMat);
+      elbow.add(glove);
+    } else {
+      const palm = new THREE.Mesh(assets.handPalmGeo, skinMat);
+      const thumb = new THREE.Mesh(assets.handThumbGeo, skinMat);
+      elbow.add(palm, thumb);
+    }
+
     torsoPivot.add(shoulder);
     return { shoulder, elbow };
   };
 
-  const armL = buildArm(-0.305);
-  const armR = buildArm(0.305);
+  const armL = buildArm(-HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM);
+  const armR = buildArm(HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM);
 
-  // Articulated Neck & Sculpted Head
+  // Independent Neck & Natural Human Head (~0.235m tall)
   const neckPivot = new THREE.Group();
-  neckPivot.position.set(0, 0.60, 0);
+  neckPivot.position.set(0, 0.495, 0);
   torsoPivot.add(neckPivot);
 
   neckPivot.add(new THREE.Mesh(assets.neckGeo, skinMat));
   neckPivot.add(new THREE.Mesh(assets.headGeo, skinMat));
+  neckPivot.add(new THREE.Mesh(assets.jawGeo, skinMat));
+  neckPivot.add(new THREE.Mesh(assets.browGeo, skinMat));
   neckPivot.add(new THREE.Mesh(assets.noseGeo, skinMat));
 
   const earL = new THREE.Mesh(assets.earGeo, skinMat);
-  earL.position.set(0, 0.25, -0.18);
+  earL.position.set(-0.004, 0.184, -0.076);
   const earR = new THREE.Mesh(assets.earGeo, skinMat);
-  earR.position.set(0, 0.25, 0.18);
+  earR.position.set(-0.004, 0.184, 0.076);
   neckPivot.add(earL, earR);
 
   const eyeL = new THREE.Mesh(assets.eyeGeo, assets.eyeMat);
-  eyeL.position.set(0.18, 0.28, -0.068);
+  eyeL.position.set(0.090, 0.196, -0.032);
   const eyeR = new THREE.Mesh(assets.eyeGeo, assets.eyeMat);
-  eyeR.position.set(0.18, 0.28, 0.068);
+  eyeR.position.set(0.090, 0.196, 0.032);
   neckPivot.add(eyeL, eyeR);
 
-  // Individual hair styles for distinct squad silhouettes
   const baseHair = new THREE.Mesh(
     hairStyle % 4 === 2 ? assets.hairCurlyGeo : assets.hairShortGeo,
     hairMat,
@@ -485,16 +598,15 @@ export function buildPlayerRig(
   neckPivot.add(baseHair);
   if (hairStyle % 4 === 1) {
     const quiff = new THREE.Mesh(assets.hairQuiffGeo, hairMat);
-    quiff.rotation.z = 0.22;
+    quiff.rotation.z = 0.18;
     neckPivot.add(quiff);
   } else if (hairStyle % 4 === 3) {
     const band = new THREE.Mesh(assets.hairBandGeo, sockMat);
     neckPivot.add(band);
   }
 
-  // Yellow card indicator above shoulder
   const cardMesh = new THREE.Mesh(assets.cardGeo, assets.cardMat);
-  cardMesh.position.set(0.0, 1.15, 0.38);
+  cardMesh.position.set(0.0, 0.96, 0.28);
   cardMesh.visible = false;
   torsoPivot.add(cardMesh);
 
@@ -505,12 +617,10 @@ export function buildPlayerRig(
   });
   scene.add(root);
 
-  // Grounded radial contact shadow
   const shadowMesh = new THREE.Mesh(assets.shadowGeo, assets.blobMat);
   shadowMesh.position.y = 0.025;
   scene.add(shadowMesh);
 
-  // Active player ring & overhead chevron
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0x34d399,
     side: THREE.DoubleSide,
@@ -531,6 +641,7 @@ export function buildPlayerRig(
   return {
     root,
     hipPivot,
+    pelvisGroup,
     torsoPivot,
     neckPivot,
     shoulderL: armL.shoulder,
@@ -564,7 +675,13 @@ export function updateRigTeamColors(
   maxAniso: number,
 ): void {
   const prevMap = rig.jerseyMat.map;
-  const nextMap = createJerseyTexture(isGk ? team.gk : team.primary, isGk ? '#ffffff' : team.secondary, team.pattern, number, isGk);
+  const nextMap = createJerseyTexture(
+    isGk ? team.gk : team.primary,
+    isGk ? '#ffffff' : team.secondary,
+    team.pattern,
+    number,
+    isGk,
+  );
   nextMap.anisotropy = Math.min(4, maxAniso);
   rig.jerseyMat.map = nextMap;
   rig.jerseyMat.needsUpdate = true;

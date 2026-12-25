@@ -1,4 +1,5 @@
 import { C, type AIAssistLevel, type Difficulty, type PlayerRole, type PlayerRosterEntry, type TeamDef } from './types';
+import type { KickStyle } from './postureDynamics';
 
 export const FDT = 1 / 60;
 export const FW = C.field.w;
@@ -68,6 +69,8 @@ export interface BallPhysicsState {
   dip: number;
   knk: number;
   kt: number;
+  backspin?: number;
+  drivenGround?: boolean;
 }
 
 export function ballPhys(o: BallPhysicsState, dt: number): void {
@@ -81,10 +84,17 @@ export function ballPhys(o: BallPhysicsState, dt: number): void {
   }
   if (o.knk > 0 && o.z > 6 && s2 > 200) {
     o.kt += dt;
-    const k = Math.sin(o.kt * 15) * o.knk;
+    const wave = Math.sin(o.kt * 15) + 0.55 * Math.cos(o.kt * 23);
+    const k = wave * o.knk * 0.78;
     const vx = o.vx;
     o.vx += (-o.vy / s2) * k * dt;
     o.vy += (vx / s2) * k * dt;
+    o.vz += Math.sin(o.kt * 19) * o.knk * 0.22 * dt;
+  }
+  const bs = o.backspin ?? 0;
+  if (bs > 0.01 && o.z > 2 && s2 > 80) {
+    // Backspin Magnus lift extends aerial hang-time on chips & long passes
+    o.vz += bs * 195 * dt;
   }
   const dm = o.z > 2 ? Math.pow(C.bl.aDrag, dt * 60) : Math.pow(C.bl.gFric, dt * 60);
   o.vx *= dm;
@@ -97,8 +107,26 @@ export function ballPhys(o: BallPhysicsState, dt: number): void {
     o.z = 0;
     o.dip = 0;
     o.knk = 0;
-    if (o.vz < -55) o.vz = -o.vz * C.bl.rGnd;
-    else o.vz = 0;
+    if (o.drivenGround && o.vz > -115) {
+      // Driven ground pass hugs turf without micro-bounce chatter
+      o.vz = 0;
+      o.drivenGround = false;
+    } else if (o.vz < -55) {
+      if (bs > 0.05) {
+        const checkDamp = clamp(1 - bs * 0.26, 0.58, 0.96);
+        o.vx *= checkDamp;
+        o.vy *= checkDamp;
+        o.vz = -o.vz * C.bl.rGnd * clamp(1 - bs * 0.42, 0.45, 1);
+        o.backspin = 0;
+      } else {
+        // Lose ~38% rebound velocity (30-40% vertical bounce energy loss)
+        o.vz = -o.vz * C.bl.rGnd;
+      }
+    } else {
+      o.vz = 0;
+      o.backspin = 0;
+      o.drivenGround = false;
+    }
   }
 }
 
@@ -1000,7 +1028,16 @@ export function computeTeammateTacticalDecision(
     FH - 62,
   );
 
-  // OFFENSIVE INTELLIGENCE: Create smart passing pockets when our team has the ball
+  // Compute opponent's deepest defender X (offside pocket threshold)
+  let oppDeepX = atkDir === 1 ? 0 : FW;
+  for (let i = 0; i < allPlayers.length; i++) {
+    const o = allPlayers[i];
+    if (o.off || o.tm === player.tm || o.rI === 0) continue;
+    if (atkDir === 1 ? o.x > oppDeepX : o.x < oppDeepX) oppDeepX = o.x;
+  }
+  oppDeepX = oppDeepX || (atkDir === 1 ? FW * 0.72 : FW * 0.28);
+
+  // OFFENSIVE INTELLIGENCE: Diagonal off-the-ball runs into pockets & passing lanes
   if (teamHasBall) {
     if (player.rI === 1) {
       // One back holds deep security against counter-attacks; the other pushes slightly as outlet
@@ -1019,6 +1056,19 @@ export function computeTeammateTacticalDecision(
     const wave = (player.ix % 2 ? -1 : 1) * Math.sin(timeSec * 0.95 + player.id) * (48 + assist.supportRunBoost * 32);
     ty = clamp(ty + wave, 68, FH - 68);
     tx = clamp(tx + atkDir * (38 + assist.supportRunBoost * 54), 56, FW - 56);
+
+    // Diagonal pocket / half-space run behind opponent line when carrier advances
+    if (player.rI === 3 || (player.rI === 2 && assist.supportRunBoost >= 0.45)) {
+      const pocketX = clamp(oppDeepX - atkDir * 24, 80, FW - 80);
+      const isAdvancing = (atkDir === 1 ? ball.x > HW * 0.82 : ball.x < FW - HW * 0.82);
+      if (isAdvancing) {
+        const flankSign = formRy < 0.5 ? -1 : 1;
+        const diagY = clamp(HH + flankSign * (76 + Math.sin(timeSec * 1.1 + player.id) * 42) - (ball.y - HH) * 0.22, 62, FH - 62);
+        tx = atkDir === 1 ? Math.max(tx, pocketX) : Math.min(tx, pocketX);
+        ty = ty * 0.45 + diagY * 0.55;
+      }
+    }
+
     // Avoid standing directly on top of the ball carrier
     if (ballOwner && Math.hypot(tx - ballOwner.x, ty - ballOwner.y) < 120) {
       ty = clamp(ty + (ty >= ballOwner.y ? 110 : -110), 68, FH - 68);
@@ -1083,9 +1133,12 @@ export function computeTeammateTacticalDecision(
         };
       }
 
-      // Second center-back drops centrally into COVER shadow between carrier, partner & goal!
-      const coverDepth = clamp(Math.min(carrierDistToGoal * 0.62, 230), 75, 290);
-      const coverX = ownGoalX + atkDir * coverDepth;
+      // Second center-back holds synchronized defensive line height & blocks central lanes!
+      const partnerX = myBackPartner ? myBackPartner.x : ownGoalX + atkDir * 210;
+      const lineDepth = clamp(Math.min(carrierDistToGoal * 0.62, 235), 78, 295);
+      const rawCoverX = ownGoalX + atkDir * lineDepth;
+      // Blend toward partner's X depth for cohesive offside defensive line
+      const coverX = clamp(rawCoverX * 0.6 + partnerX * 0.4, 52, FW - 52);
       const sideBias = myBackPartner && myBackPartner.y > carrierThreat.y ? -52 : 52;
       const coverY = clamp(HH + (carrierThreat.y - HH) * 0.45 + sideBias * (1 - assist.lineCompactness * 0.5), GT - 65, GB + 65);
       // Also verify no opponent runner sneaks free inside the box!
@@ -1444,6 +1497,10 @@ export interface ShotAimOptions {
   ballVz?: number;
   isFreeBall?: boolean;
   diffErr?: number;
+  chip?: boolean;
+  finesse?: boolean;
+  lowDriven?: boolean;
+  betaProPosture?: boolean;
 }
 
 export interface ShotAimResult {
@@ -1454,6 +1511,7 @@ export interface ShotAimResult {
   spin: number;
   dip: number;
   knk: number;
+  backspin: number;
   vx: number;
   vy: number;
   vz: number;
@@ -1463,6 +1521,8 @@ export interface ShotAimResult {
   heel: boolean;
   bike: boolean;
   sweetCurve: boolean;
+  kickStyle: KickStyle;
+  launchAngleDeg: number;
   scatterY: number;
   scatterH: number;
 }
@@ -1489,6 +1549,7 @@ export function computeShotAimPreview(
   const pasN = clamp((playerPas - 50) / 49, 0, 1);
   const pw = Math.max(0.26, powerCharge);
   const air = Boolean(opts.air);
+  const beta = opts.betaProPosture !== false;
 
   const tgx = goalX - playerX;
   const tgy = HH - playerY;
@@ -1500,18 +1561,27 @@ export function computeShotAimPreview(
   const faceDot = fCos * tx + fSin * ty;
   const heel = !air && faceDot < -0.4;
   const bike = air && faceDot < -0.4;
+  const wantChip = beta && !air && !heel && Boolean(opts.chip);
 
   const sweetQ = sweetSpotQuality(pw, ballX, ballY, goalX);
-  const sweetCurve = !heel && isShotSweetSpot(pw, ballX, ballY, goalX);
+  const sweetCurve = !heel && !wantChip && (isShotSweetSpot(pw, ballX, ballY, goalX) || (beta && Boolean(opts.finesse)));
 
   const sp = Math.hypot(playerVx, playerVy);
   const speedRatio = clamp(sp / Math.max(120, maxSprintSpeed), 0, 1);
   const align = sp > 20 ? (playerVx * tx + playerVy * ty) / sp : 0;
-  const driven = !air && !sweetCurve && speedRatio > 0.5 && align > 0.35;
+  const driven = !air && !wantChip && !sweetCurve && ((speedRatio > 0.5 && align > 0.35) || (beta && Boolean(opts.lowDriven)));
   const offBal = !driven && (speedRatio > 0.8 || (speedRatio > 0.5 && align <= 0.35));
   const composed = speedRatio < 0.25;
   const bounce = !air && (ballZ > 8 || Math.abs(opts.ballVz ?? 0) > 60);
   const inSpd = opts.isFreeBall ? Math.hypot(opts.ballVx ?? 0, opts.ballVy ?? 0) : 0;
+
+  let kickStyle: KickStyle = 'POWER';
+  if (heel) kickStyle = 'BACKHEEL';
+  else if (bike) kickStyle = 'BICYCLE';
+  else if (air) kickStyle = 'VOLLEY_SIDE';
+  else if (wantChip) kickStyle = 'CHIP';
+  else if (driven) kickStyle = 'LOW_DRIVEN';
+  else if (sweetCurve) kickStyle = 'FINESSE';
 
   // Exact same target formula used by both shot marker and fireShot!
   const targetY =
@@ -1527,9 +1597,10 @@ export function computeShotAimPreview(
   } else {
     targetH = 9 + pw * 34;
   }
-  if (driven) targetH *= 0.5;
+  if (driven) targetH = clamp(targetH * 0.38, 2, 13);
   if (bounce) targetH += 8;
   if (heel) targetH = 8 + pw * 22;
+  if (wantChip) targetH = clamp(28 + pw * 22, 26, 52);
   if (sweetCurve) {
     // Timed sweet-spot strike drops cleanly into the upper/mid corner under the bar
     targetH = clamp(targetH * 0.78, 16, 40);
@@ -1538,6 +1609,7 @@ export function computeShotAimPreview(
 
   let force = computeShotBaseForce(playerSho, pw, d, air);
   if (driven) force *= 1.18;
+  if (wantChip) force *= 0.72;
   if (sweetCurve) force *= 1.07 + 0.05 * sweetQ;
   if (inSpd > 180) force *= 1 + Math.min(0.26, inSpd / 2000);
   if (heel) force *= 0.82;
@@ -1552,19 +1624,28 @@ export function computeShotAimPreview(
   let dip = 0;
   let knk = 0;
   let mag = 0;
+  let backspin = 0;
   if (!heel) {
-    if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
+    if (wantChip) {
+      backspin = 0.78 + pasN * 0.42;
+      cur = inward;
+      mag = 0.14;
+      dip = 0;
+    } else if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
     else if (aLat > 0.2) { cur = inward; mag = 0.46 + skill * 0.44; }
-    else if (d > 450 && pw > 0.72 && !held && !sweetCurve) { knk = 250 + skill * 210; dip = 0.32; }
+    else if (d > 380 && pw >= 0.72 && !held && !sweetCurve) { knk = 265 + skill * 210; dip = 0.32; mag = 0; }
     else { cur = held || (Math.abs(playerVy) > 25 ? Math.sign(playerVy) : playerY < HH ? 1 : -1); mag = 0.18 + skill * 0.24; }
-    if (d <= 300) mag *= 0.55;
-    if (d > 550) {
+    if (!wantChip && d <= 300) mag *= 0.55;
+    if (!wantChip && d > 550) {
       mag *= 1 + pw * 0.32;
       if (held) { cur = held; mag *= 1 + skill * 0.42; }
       dip = Math.max(dip, 0.14 + pw * 0.28);
     }
     if (composed) mag *= 1.25;
-    if (driven) mag *= 0.42;
+    if (driven) {
+      mag *= 0.35;
+      dip = Math.max(dip, 0.28 + pw * 0.18);
+    }
     if (offBal) mag *= 0.7;
 
     if (sweetCurve) {
@@ -1577,7 +1658,7 @@ export function computeShotAimPreview(
   }
   if (inSpd > 180) { dip += Math.min(0.32, inSpd / 2200); mag *= 1.15; }
   if (air && !bike) dip += 0.18;
-  const spin = clamp(mag * cur * (goalX >= ballX ? 1 : -1), -2, 2);
+  const spin = knk > 0 ? 0 : clamp(mag * cur * (goalX >= ballX ? 1 : -1), -2, 2);
 
   // Tight micro-scatter inside shooting range; markedly higher scatter when far from goal
   const diffErr = opts.diffErr ?? 1.0;
@@ -1599,6 +1680,19 @@ export function computeShotAimPreview(
 
   const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5);
   if (bike) sol.vz = Math.min(sol.vz + 30, 470);
+  if (wantChip) {
+    // High lob angle (35° - 50°) with strong backspin
+    const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
+    const chipDeg = clamp(36 + pw * 12, 35, 50);
+    sol.vz = clamp(hSpd * Math.tan((chipDeg * Math.PI) / 180), 210, 640);
+  } else if (driven) {
+    // Keep launch elevation strictly low (< 8°)
+    const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
+    sol.vz = clamp(sol.vz, 0, hSpd * Math.tan((7.5 * Math.PI) / 180));
+  }
+
+  const hSpd = Math.hypot(sol.vx, sol.vy) || 1;
+  const launchAngleDeg = (Math.atan2(sol.vz, hSpd) * 180) / Math.PI;
   const sim = simToLine(ballX, ballY, ballZ, sol.vx, sol.vy, sol.vz, spin, dip, knk, goalX);
   const landX = clamp(sim.hit ? goalX : ballX + sol.vx * 0.55, 0, FW);
   const landY = clamp(sim.hit ? sim.y : targetY, 18, FH - 18);
@@ -1611,6 +1705,7 @@ export function computeShotAimPreview(
     spin,
     dip,
     knk,
+    backspin,
     vx: sol.vx,
     vy: sol.vy,
     vz: sol.vz,
@@ -1620,6 +1715,8 @@ export function computeShotAimPreview(
     heel,
     bike,
     sweetCurve,
+    kickStyle,
+    launchAngleDeg,
     scatterY,
     scatterH,
   };

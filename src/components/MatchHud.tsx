@@ -319,7 +319,8 @@ export function MatchHud({
           ) : !showTouch ? (
             <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
               {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
-              {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
+              {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+              E/Space Skill · F Shield
             </div>
           ) : null}
         </div>

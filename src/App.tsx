@@ -632,7 +632,7 @@ export default function App() {
   }, []);
 
   const handleTouchAction = useCallback(
-    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw', down: boolean) => {
+    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield', down: boolean) => {
       engineRef.current?.touchAction(action, down);
     },
     [],
