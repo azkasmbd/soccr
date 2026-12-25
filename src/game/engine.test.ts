@@ -10,6 +10,7 @@ import {
   computeSetPieceLaunch,
   computeShotAimPreview,
   computeShotBaseForce,
+  computeSweetSpotZone,
   computeTeammateTacticalDecision,
   FW,
   FH,
@@ -19,6 +20,7 @@ import {
   planSmartPass,
   predictGKIntercept,
   SHOT_SWEET_MAX,
+  SHOT_SWEET_MAX_DIST,
   SHOT_SWEET_MIN,
   simToLine,
   stepWeightedVelocity,
@@ -411,20 +413,47 @@ test('shot aim preview and continuous trace follow real driven/volley shots righ
   assert.ok(Math.abs(tr.endY - drivenAim.landY) < 1, 'Arc endpoint must match shot crossing on goal line');
 });
 
-test('power-bar sweet spot activates high-probability precision curve with minimal scatter', () => {
-  const midSweet = (SHOT_SWEET_MIN + SHOT_SWEET_MAX) * 0.5;
-  assert.equal(isShotSweetSpot(midSweet), true);
+test('power-bar sweet spot adapts to field area and vanishes when too far from goal', () => {
+  // Default unpositioned fallback preserves baseline sweet window
+  const midDefault = (SHOT_SWEET_MIN + SHOT_SWEET_MAX) * 0.5;
+  assert.equal(isShotSweetSpot(midDefault), true);
   assert.equal(isShotSweetSpot(0.5), false);
 
-  const normalAim = computeShotAimPreview(1100, 470, 0, 1090, 470, 40, 0, 86, 84, 0.58, -0.85, FW);
-  const sweetAim = computeShotAimPreview(1100, 470, 0, 1090, 470, 40, 0, 86, 84, midSweet, -0.85, FW);
+  // Close box vs edge of box vs attacking midfield shift sweet spot rightward and narrow window
+  const closeZone = computeSweetSpotZone(FW - 160, HH, FW);
+  const edgeZone = computeSweetSpotZone(FW - 360, HH + 20, FW);
+  const longZone = computeSweetSpotZone(FW - 540, HH + 80, FW);
+  assert.equal(closeZone.available, true);
+  assert.equal(closeZone.zone, 'close');
+  assert.equal(edgeZone.available, true);
+  assert.equal(edgeZone.zone, 'edge');
+  assert.equal(longZone.available, true);
+  assert.equal(longZone.zone, 'long');
+  assert.ok(closeZone.min < edgeZone.min && edgeZone.min < longZone.min, 'Sweet spot must shift higher further from goal');
+
+  // Very far (halfway line / own half > SHOT_SWEET_MAX_DIST): sweet spot disappears completely & inaccuracy is high
+  const farX = FW - SHOT_SWEET_MAX_DIST - 80;
+  const farZone = computeSweetSpotZone(farX, HH, FW);
+  assert.equal(farZone.available, false);
+  assert.equal(farZone.zone, 'none');
+  for (const pw of [0.4, 0.55, 0.72, 0.8, 0.92]) {
+    assert.equal(isShotSweetSpot(pw, farX, HH, FW), false);
+  }
+  const farAim = computeShotAimPreview(farX, HH, 0, farX - 10, HH, 40, 0, 86, 84, 0.8, 0.2, FW);
+  assert.equal(farAim.sweetCurve, false, 'Very far shot must never trigger sweet curve');
+
+  // Inside shooting range (FW - 360): hitting dynamic edgeZone sweet spot activates precision curve
+  const midEdge = (edgeZone.min + edgeZone.max) * 0.5;
+  const normalAim = computeShotAimPreview(FW - 360, HH + 20, 0, FW - 370, HH + 20, 40, 0, 86, 84, 0.42, -0.85, FW);
+  const sweetAim = computeShotAimPreview(FW - 360, HH + 20, 0, FW - 370, HH + 20, 40, 0, 86, 84, midEdge, -0.85, FW);
 
   assert.equal(sweetAim.sweetCurve, true);
   assert.ok(Math.abs(sweetAim.spin) >= 1.35, `Expected strong curve spin in sweet spot, got ${sweetAim.spin}`);
   assert.ok(Math.abs(sweetAim.spin) > Math.abs(normalAim.spin), 'Sweet-spot shot must curve substantially more than normal shot');
   assert.ok(sweetAim.scatterY < normalAim.scatterY * 0.3, 'Sweet-spot strike must land tightly on target');
+  assert.ok(farAim.scatterY > normalAim.scatterY * 2.5, 'Very far shot must have significantly higher inaccuracy');
 
-  const sim = simToLine(1100, 470, 0, sweetAim.vx, sweetAim.vy, sweetAim.vz, sweetAim.spin, sweetAim.dip, sweetAim.knk, FW);
+  const sim = simToLine(FW - 360, HH + 20, 0, sweetAim.vx, sweetAim.vy, sweetAim.vz, sweetAim.spin, sweetAim.dip, sweetAim.knk, FW);
   assert.equal(sim.hit, true);
   assert.ok(Math.abs(sim.y - sweetAim.landY) < 1);
   assert.ok(sim.z > 10 && sim.z < 50, 'Sweet curve must drop smoothly inside goal height');
@@ -451,11 +480,16 @@ test('computeSetPieceLaunch matches preview & execution velocities for THROW_IN,
   assert.equal(cornerLaunch.passKind, 'C');
   assert.ok(cornerLaunch.spin !== 0 && cornerLaunch.vx < 0 && cornerLaunch.vy > 0);
 
-  // Free kick sweet-spot shot
-  const fkLaunch = computeSetPieceLaunch('FREE_KICK', actors[0], 1120, 480, 0.05, 0.5, 0.78, 1, actors, 'S');
+  // Free kick sweet-spot shot inside attacking range vs deep own half
+  const fkZone = computeSweetSpotZone(1120, 480, FW);
+  const fkMid = (fkZone.min + fkZone.max) * 0.5;
+  const fkLaunch = computeSetPieceLaunch('FREE_KICK', actors[0], 1120, 480, 0.05, 0.5, fkMid, 1, actors, 'S');
   assert.equal(fkLaunch.isPass, false);
   assert.equal(fkLaunch.sweetCurve, true);
   assert.ok(Math.abs(fkLaunch.spin) >= 1.4, 'Free kick in sweet spot must apply high precision bend');
+
+  const deepFk = computeSetPieceLaunch('FREE_KICK', actors[0], 400, HH, 0.05, 0.5, 0.78, 1, actors, 'S');
+  assert.equal(deepFk.sweetCurve, false, 'Free kick from deep own half has no sweet spot');
 });
 
 test('multi-directional leg motion covers forward sprint, backpedal, and left/right lateral abduction', () => {

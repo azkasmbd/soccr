@@ -1204,15 +1204,82 @@ export function stepWeightedVelocity(
 
 export const SHOT_SWEET_MIN = 0.72;
 export const SHOT_SWEET_MAX = 0.86;
+export const SHOT_SWEET_MAX_DIST = 680;
 
-export function isShotSweetSpot(powerCharge: number): boolean {
-  return powerCharge >= SHOT_SWEET_MIN && powerCharge <= SHOT_SWEET_MAX;
+export interface SweetSpotZone {
+  available: boolean;
+  min: number;
+  max: number;
+  zone: 'close' | 'edge' | 'long' | 'none';
 }
 
-export function sweetSpotQuality(powerCharge: number): number {
-  if (!isShotSweetSpot(powerCharge)) return 0;
-  const mid = (SHOT_SWEET_MIN + SHOT_SWEET_MAX) * 0.5;
-  const half = (SHOT_SWEET_MAX - SHOT_SWEET_MIN) * 0.5;
+/**
+ * Computes the perfect-kick (sweet-spot) window on the shot power bar
+ * based on distance and lateral field area relative to the target goal.
+ * Beyond SHOT_SWEET_MAX_DIST (~near halfway line or own half), accuracy is too low so no sweet spot is offered.
+ */
+export function computeSweetSpotZone(
+  ballX?: number,
+  ballY?: number,
+  goalX?: number,
+): SweetSpotZone {
+  if (ballX === undefined || ballY === undefined || goalX === undefined) {
+    return { available: true, min: SHOT_SWEET_MIN, max: SHOT_SWEET_MAX, zone: 'long' };
+  }
+  const dx = Math.abs(goalX - ballX);
+  const dy = Math.abs(HH - ballY);
+  const d = Math.hypot(dx, dy);
+  if (d > SHOT_SWEET_MAX_DIST) {
+    return { available: false, min: 0, max: 0, zone: 'none' };
+  }
+
+  const lat = clamp(dy / HH, 0, 1);
+  const latShift = lat * 0.04;
+  let center: number;
+  let width: number;
+  let zone: SweetSpotZone['zone'];
+
+  if (d <= 250) {
+    center = 0.54 + lat * 0.03;
+    width = 0.15;
+    zone = 'close';
+  } else if (d <= 450) {
+    const t = (d - 250) / 200;
+    center = 0.54 + t * 0.18 + latShift;
+    width = 0.15 - t * 0.015;
+    zone = 'edge';
+  } else {
+    const t = (d - 450) / (SHOT_SWEET_MAX_DIST - 450);
+    center = 0.72 + t * 0.11 + latShift * 0.65;
+    width = 0.135 - t * 0.025;
+    zone = 'long';
+  }
+
+  const min = clamp(center - width * 0.5, 0.42, 0.84);
+  const max = clamp(min + width, min + 0.08, 0.92);
+  return { available: true, min, max, zone };
+}
+
+export function isShotSweetSpot(
+  powerCharge: number,
+  ballX?: number,
+  ballY?: number,
+  goalX?: number,
+): boolean {
+  const zone = computeSweetSpotZone(ballX, ballY, goalX);
+  return zone.available && powerCharge >= zone.min && powerCharge <= zone.max;
+}
+
+export function sweetSpotQuality(
+  powerCharge: number,
+  ballX?: number,
+  ballY?: number,
+  goalX?: number,
+): number {
+  const zone = computeSweetSpotZone(ballX, ballY, goalX);
+  if (!zone.available || powerCharge < zone.min || powerCharge > zone.max) return 0;
+  const mid = (zone.min + zone.max) * 0.5;
+  const half = (zone.max - zone.min) * 0.5;
   return clamp(1 - Math.abs(powerCharge - mid) / Math.max(0.01, half), 0, 1);
 }
 
@@ -1282,8 +1349,8 @@ export function computeShotAimPreview(
   const heel = !air && faceDot < -0.4;
   const bike = air && faceDot < -0.4;
 
-  const sweetQ = sweetSpotQuality(pw);
-  const sweetCurve = !heel && isShotSweetSpot(pw);
+  const sweetQ = sweetSpotQuality(pw, ballX, ballY, goalX);
+  const sweetCurve = !heel && isShotSweetSpot(pw, ballX, ballY, goalX);
 
   const sp = Math.hypot(playerVx, playerVy);
   const speedRatio = clamp(sp / Math.max(120, maxSprintSpeed), 0, 1);
@@ -1360,9 +1427,15 @@ export function computeShotAimPreview(
   if (air && !bike) dip += 0.18;
   const spin = clamp(mag * cur * (goalX >= ballX ? 1 : -1), -2, 2);
 
-  // Tight micro-scatter strictly within the visual aim reticle corridor
+  // Tight micro-scatter inside shooting range; markedly higher scatter when far from goal
   const diffErr = opts.diffErr ?? 1.0;
-  let scatterY = d <= 300 ? 2.5 : d <= 550 ? 5.5 : 8.5 + Math.min(1, (d - 550) / 900) * 5.0;
+  const farRatio = d > SHOT_SWEET_MAX_DIST ? clamp((d - SHOT_SWEET_MAX_DIST) / 520, 0, 1) : 0;
+  let scatterY =
+    d <= 300
+      ? 2.5
+      : d <= SHOT_SWEET_MAX_DIST
+        ? 5.5 + ((d - 300) / (SHOT_SWEET_MAX_DIST - 300)) * 3.5
+        : 14.0 + farRatio * 28.0;
   scatterY *= 1.12 - shoN * 0.55;
   if (composed) scatterY *= 0.65;
   if (offBal) scatterY *= 1.25;
@@ -1627,8 +1700,9 @@ export function computeSetPieceLaunch(
 ): SetPieceLaunchPlan {
   const pw = Math.max(0.26, ch || 0.55);
   if (mode === 'S' && tp !== 'THROW_IN') {
-    const sweet = isShotSweetSpot(pw);
-    const sweetQ = sweetSpotQuality(pw);
+    const goalX = atkDir >= 0 ? FW : 0;
+    const sweet = isShotSweetSpot(pw, spX, spY, goalX);
+    const sweetQ = sweetSpotQuality(pw, spX, spY, goalX);
     const baseCur = sweet
       ? (Math.abs(cur) > 0.15 ? Math.sign(cur) : atkDir >= 0 ? -1 : 1) * Math.max(Math.abs(cur), 1.42 + 0.35 * sweetQ)
       : cur;

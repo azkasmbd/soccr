@@ -21,6 +21,7 @@ import {
   computeSetPieceLaunch,
   computeShotAimPreview,
   computeShotBaseForce,
+  computeSweetSpotZone,
   computeTeammateTacticalDecision,
   createLegMotionPose,
   FDT,
@@ -33,7 +34,6 @@ import {
   GW,
   HH,
   HW,
-  isShotSweetSpot,
   ovrOf,
   planSmartPass,
   predictGKIntercept,
@@ -286,6 +286,8 @@ export class ApexPitchEngine {
   private nps: { el: HTMLDivElement; n: HTMLSpanElement; o: HTMLSpanElement; lt: string; lo: number; vis: boolean; act: boolean; tx: number; ty: number }[] = [];
   private shBar!: HTMLDivElement;
   private shFill!: HTMLDivElement;
+  private shSweet!: HTMLDivElement;
+  private lastSweetKey = '';
   private radar: PitchRadar | null = null;
   private radarDots: RadarDot[] = Array.from({ length: TP }, () => ({ x: HW, y: HH, tm: 0, isGk: false, off: false, controlledSlot: -1 }));
   private vpW = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -386,6 +388,12 @@ export class ApexPitchEngine {
   private sInp: [InputBuf, InputBuf, InputBuf, InputBuf] = [mkI(), mkI(), mkI(), mkI()];
   private pGp: [Uint8Array, Uint8Array] = [new Uint8Array(16), new Uint8Array(16)];
   private remapTarget: { p: 'p1' | 'p2'; a: keyof KeyBindings } | null = null;
+  private vIn = { mx: 0, my: 0, autoSprint: false, sh: false, sp: false };
+  private readonly isTouchDevice =
+    typeof window !== 'undefined' &&
+    (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints ?? 0) > 0);
 
   // Netcode guest interpolation & prediction buffers
   private readonly IN = 18;
@@ -452,6 +460,8 @@ export class ApexPitchEngine {
     this.initOverlays();
     this.bindInput();
     this.startMatch('DEMO', cfg.hId, cfg.aId);
+    this.updCam(1);
+    this.render3D(1);
     this.lastTime = performance.now();
     this.scheduleNext();
   }
@@ -568,6 +578,8 @@ export class ApexPitchEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.scene = new THREE.Scene();
     this.cam3D = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 340);
@@ -702,12 +714,13 @@ export class ApexPitchEngine {
     });
     this.shBar = document.createElement('div');
     this.shBar.className = 'proj-shotbar';
-    const shSweet = document.createElement('div');
-    shSweet.className = 'sweet-zone';
+    this.shSweet = document.createElement('div');
+    this.shSweet.className = 'sweet-zone';
     this.shFill = document.createElement('div');
     this.shFill.className = 'fill';
-    this.shBar.append(this.shFill, shSweet);
+    this.shBar.append(this.shFill, this.shSweet);
     this.overlayEl.appendChild(this.shBar);
+    this.lastSweetKey = '';
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -728,11 +741,20 @@ export class ApexPitchEngine {
       this.cycleCamera();
       return;
     }
-    if (e.code === 'Escape' && !e.repeat && this.M.mode !== 'DEMO') {
-      if (this.M.ph === 'REPLAY') {
-        if (!(this.M.mode === 'ONLINE' && this.net.state.role === 'guest')) this.kickAfter();
+    if (this.M.ph === 'REPLAY' && !e.repeat && this.M.mode !== 'DEMO') {
+      if (
+        e.code === 'Escape' ||
+        e.code === 'KeyM' ||
+        e.code === this.keys.p1.pass ||
+        e.code === this.keys.p2.pass ||
+        e.code === 'Space'
+      ) {
+        e.preventDefault();
+        this.skipReplay();
         return;
       }
+    }
+    if (e.code === 'Escape' && !e.repeat && this.M.mode !== 'DEMO') {
       this.togglePause();
       return;
     }
@@ -763,19 +785,69 @@ export class ApexPitchEngine {
 
   private onBlur = () => {
     for (const k in this.kDown) this.kDown[k] = false;
+    this.clearTouchInput();
   };
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private onContextRestored = () => {
+    this.handleResize();
+    this.refreshMaterials();
+  };
+
+  public setTouchJoystick(mx: number, my: number, autoSprint = false): void {
+    this.vIn.mx = clamp(mx, -1, 1);
+    this.vIn.my = clamp(my, -1, 1);
+    this.vIn.autoSprint = autoSprint;
+  }
+
+  public touchAction(action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw', down: boolean): void {
+    SFX.unlock();
+    const i = this.lInp[0];
+    if (action === 'pass' && down && this.M.ph === 'REPLAY') {
+      this.skipReplay();
+      return;
+    }
+    if (action === 'shoot') {
+      if (down && !this.vIn.sh) i.sPC++;
+      if (!down && this.vIn.sh) i.sRC++;
+      this.vIn.sh = down;
+    } else if (action === 'sprint') {
+      this.vIn.sp = down;
+    } else if (down) {
+      if (action === 'pass') i.pC++;
+      else if (action === 'through') i.tC++;
+      else if (action === 'chip') i.cC++;
+      else if (action === 'sw') i.wC++;
+    }
+  }
+
+  public clearTouchInput(): void {
+    if (this.vIn.sh) this.lInp[0].sRC++;
+    this.vIn.mx = 0;
+    this.vIn.my = 0;
+    this.vIn.autoSprint = false;
+    this.vIn.sh = false;
+    this.vIn.sp = false;
+  }
 
   private handleResize = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.vpW = w;
     this.vpH = h;
-    const dpr = this.isSoftwareGl ? 1 : this.cfg.qual === 'Low' ? 0.75 : this.cfg.qual === 'Medium' ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const maxDpr = this.isTouchDevice ? 1.35 : 1.5;
+    const dpr = this.isSoftwareGl ? 1 : this.cfg.qual === 'Low' ? 0.75 : this.cfg.qual === 'Medium' ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.cam3D.aspect = w / Math.max(1, h);
     this.cam3D.updateProjectionMatrix();
     this.radar?.syncSize();
+    if (this.shBar && this.pops.length > 0 && !this.disposed) {
+      this.render3D(1);
+    }
   };
 
   public setRadarCanvas(canvas: HTMLCanvasElement | null): void {
@@ -809,6 +881,7 @@ export class ApexPitchEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
     window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
   }
 
@@ -887,6 +960,7 @@ export class ApexPitchEngine {
 
   public togglePause(): void {
     if (this.M.mode === 'DEMO' || this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME') return;
+    this.clearTouchInput();
     if (this.M.ph === 'PAUSED') {
       this.M.ph = this.M.pPh || 'PLAYING';
       document.body.dataset.state = 'playing';
@@ -1018,6 +1092,7 @@ export class ApexPitchEngine {
       this.M.sHm[0] = true; this.M.sTm[0] = 0;
       this.initPen(hId, aId);
       document.body.dataset.state = 'playing';
+      this.updCam(1);
       return;
     }
     this.M.ph = mode === 'DEMO' ? 'PLAYING' : 'KICKOFF';
@@ -1031,6 +1106,7 @@ export class ApexPitchEngine {
     } else {
       document.body.dataset.state = 'title';
     }
+    this.updCam(1);
     this.pushHud();
   }
 
@@ -1135,6 +1211,14 @@ export class ApexPitchEngine {
       let my = (this.kDown[k.down] ? 1 : 0) - (this.kDown[k.up] ? 1 : 0);
       let sh = !!this.kDown[k.shoot];
       let sp = !!this.kDown[k.sprint];
+      if (p === 0) {
+        if (Math.abs(this.vIn.mx) > 0.01 || Math.abs(this.vIn.my) > 0.01) {
+          mx = this.vIn.mx;
+          my = this.vIn.my;
+        }
+        if (this.vIn.sh) sh = true;
+        if (this.vIn.sp || this.vIn.autoSprint) sp = true;
+      }
       const gp = gps[p];
       if (gp) {
         const gx = gp.axes[0] || 0;
@@ -1683,8 +1767,9 @@ export class ApexPitchEngine {
       }
     }
     this.pop(p.x, p.y, 68, `${Math.round(Math.hypot(this.bl.vx, this.bl.vy) * 0.105)} km/h`, '#f8fafc');
-    if (pw > 0.8) this.fovKick = Math.max(this.fovKick, 5.5);
-    this.burst(this.bl.x, this.bl.y, this.bl.z + 4, air ? 16 : 9, 160, 105, 0.36, 3.6, this.bl.trCol, 2);
+    if (pw > 0.78 || sweetCurve) this.fovKick = Math.max(this.fovKick, sweetCurve ? 6.8 : 5.5);
+    this.burst(this.bl.x, this.bl.y, this.bl.z + 4, sweetCurve ? 20 : air ? 16 : 10, 165, 110, 0.4, 3.8, this.bl.trCol, 2);
+    this.burst(this.bl.x, this.bl.y, 2, 8, 85, 42, 0.34, 2.8, 0x22c55e, 0);
   }
 
   private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null, fixedPlan: PassPlan | null = null): void {
@@ -2678,12 +2763,18 @@ export class ApexPitchEngine {
     this.clrPL();
     this.M.sc[st]++; this.M.gT = st;
     if (hl) this.nRL = 1; else this.nRR = 1;
-    this.chT = 3.2; this.fovKick = 8.5; this.addSh(11);
+    this.chT = 3.2; this.fovKick = 9.2; this.addSh(12);
     SFX.whistle('l'); SFX.roar(2.6);
-    this.burst(this.bl.x, this.bl.y, 24, 34, 240, 260, 1.3, 5.2, 0x34d399, 4);
-    this.triggerShock(this.bl.x, this.bl.y, 10, 0x34d399, 3.2);
+    const gTeam = this.teamO(st);
+    const cPrimary = parseInt(gTeam.primary.replace('#', ''), 16) || 0x34d399;
+    const cSecondary = parseInt(gTeam.secondary.replace('#', ''), 16) || 0xfacc15;
+    this.stadium.flashGoal(cPrimary);
+    this.burst(this.bl.x, this.bl.y, 24, 24, 255, 275, 1.4, 5.4, cPrimary, 4);
+    this.burst(this.bl.x, this.bl.y, 28, 18, 230, 290, 1.45, 5.0, cSecondary, 4);
+    this.burst(this.bl.x, this.bl.y, 30, 14, 210, 310, 1.35, 4.6, 0xfacc15, 4);
+    this.triggerShock(this.bl.x, this.bl.y, 10, cPrimary, 3.6);
     for (let i = 0; i < TP; i++) if (this.pl[i].tm === st) this.pl[i].celT = 1.8;
-    this.M.gb = `GOAL! ${this.teamO(st).code}`;
+    this.M.gb = `GOAL! ${gTeam.code}`;
     this.M.gs = this.bl.hdr ? 'BULLET HEADER!' : Math.abs(this.bl.sX - this.bl.x) > 540 ? 'SCREAMER!' : C.banners[Math.floor(Math.random() * C.banners.length)];
     this.M.ph = 'GOAL_CELEB';
     this.M.phT = this.M.mode === 'DEMO' ? 1.4 : 1.75;
@@ -2986,7 +3077,8 @@ export class ApexPitchEngine {
       const tY = this.bl.y + this.bl.vy * 0.12;
       const e2e = Boolean(C.camPresets[this.cfg.camP]?.e2e);
       const px = 1 - Math.min(1, Math.min(this.bl.x, FW - this.bl.x) / (FW * 0.48));
-      const dB = 46 * this.cfg.zoom * (1 - px * (this.cfg.camP === 'Dynamic Tele' ? 0.18 : 0.1));
+      const portraitZoom = this.cam3D.aspect < 1.0 ? 1.22 : 1.0;
+      const dB = 46 * this.cfg.zoom * portraitZoom * (1 - px * (this.cfg.camP === 'Dynamic Tele' ? 0.18 : 0.1));
       const pr = this.cfg.pitch * 0.017453;
       if (e2e) {
         const d = this.aDir(this.myCT());
@@ -3191,7 +3283,8 @@ export class ApexPitchEngine {
       this.cam3D.lookAt(this.cam.lx, this.cam.ly, this.cam.lz);
     }
 
-    const fov = 42 - this.fovKick * 0.65;
+    const portraitFov = this.cam3D.aspect < 1.1 ? clamp((1.1 - this.cam3D.aspect) * 26, 0, 17) : 0;
+    const fov = 42 + portraitFov - this.fovKick * 0.65;
     if (Math.abs(this.cam3D.fov - fov) > 0.02) {
       this.cam3D.fov = fov;
       this.cam3D.updateProjectionMatrix();
@@ -3344,12 +3437,36 @@ export class ApexPitchEngine {
         this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
         const sx = Math.round((this._v.x * 0.5 + 0.5) * vw);
         const sy = Math.round((-this._v.y * 0.5 + 0.5) * vh + 18);
-        const sweet = isShotSweetSpot(p.chT);
+        const isThrow = this.M.ph === 'SET_PIECE' && this.M.sp.tp === 'THROW_IN';
+        const gX = this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT' ? FW : FW - this.gXOf(p.tm);
+        const sZone = isThrow
+          ? { available: false, min: 0, max: 0, zone: 'none' as const }
+          : computeSweetSpotZone(this.bl.x, this.bl.y, gX);
+        const sweet = sZone.available && p.chT >= sZone.min && p.chT <= sZone.max;
+        const sKey = sZone.available ? `${Math.round(sZone.min * 1000)}:${Math.round(sZone.max * 1000)}` : 'none';
+        if (sKey !== this.lastSweetKey) {
+          this.lastSweetKey = sKey;
+          if (sZone.available) {
+            this.shSweet.style.display = 'block';
+            this.shSweet.style.left = `${(sZone.min * 100).toFixed(1)}%`;
+            this.shSweet.style.width = `${((sZone.max - sZone.min) * 100).toFixed(1)}%`;
+          } else {
+            this.shSweet.style.display = 'none';
+          }
+        }
         this.shBar.style.display = 'block';
         this.shBar.classList.toggle('is-sweet', sweet);
         this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, 0)`;
         this.shFill.style.width = `${Math.round(p.chT * 100)}%`;
-        this.shFill.style.background = sweet ? '#22d3ee' : p.chT > 0.78 ? '#ef4444' : p.chT > 0.45 ? '#f59e0b' : '#34d399';
+        this.shFill.style.background = sweet
+          ? '#22d3ee'
+          : sZone.available && p.chT > sZone.max
+            ? '#ef4444'
+            : !sZone.available && p.chT > 0.78
+              ? '#ef4444'
+              : p.chT > 0.45
+                ? '#f59e0b'
+                : '#34d399';
       }
     }
     if (!bSh) {
@@ -3699,7 +3816,10 @@ export class ApexPitchEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
     window.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.radar?.dispose();
     this.radar = null;
     this.net.disconnect(false);

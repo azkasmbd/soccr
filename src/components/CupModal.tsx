@@ -42,8 +42,8 @@ export function CupModal({ cup, teams, playerTeamId, onNewCup, onPlayMatch, onCl
   const roundLabel = cup ? (cup.round === 0 ? 'Quarter-Final' : cup.round === 1 ? 'Semi-Final' : 'Final') : '';
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
-      <div className="animate-modal-in clip-broadcast w-full max-w-3xl max-h-[90vh] flex flex-col bg-[#08101c]/95 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.72)] overflow-hidden">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-3 sm:p-4">
+      <div className="animate-modal-in clip-broadcast w-full max-w-3xl max-h-[92dvh] flex flex-col bg-[#08101c]/96 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.72)] overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#0d1828]">
           <div className="flex items-center gap-2.5">
             <Trophy className="w-5 h-5 text-amber-400" />

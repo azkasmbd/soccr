@@ -8,6 +8,7 @@ import { ResultModal } from './components/ResultModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SquadEditorModal } from './components/SquadEditorModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TouchControls } from './components/TouchControls';
 import { ApexPitchEngine } from './game/engine3d';
 import {
   C,
@@ -60,6 +61,8 @@ function loadSavedState(): {
       }
       return {
         ...cloneTeam(def),
+        name: saved.name || def.name,
+        code: saved.code || def.code,
         primary: saved.primary || def.primary,
         secondary: saved.secondary || def.secondary,
         shorts: saved.shorts || def.shorts,
@@ -150,6 +153,26 @@ export default function App() {
   const [cup, setCup] = useState<CupState | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [remapping, setRemapping] = useState<{ player: 'p1' | 'p2'; action: keyof KeyBindings } | null>(null);
+  const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints ?? 0) > 0
+    );
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const update = () => {
+      setIsTouchCapable(
+        mq.matches || 'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0,
+      );
+    };
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
 
   const pushToast = useCallback((msg: string, kind: 'info' | 'warn' | 'err' = 'info') => {
     const id = toastIdRef.current++;
@@ -229,7 +252,7 @@ export default function App() {
     });
   }, []);
 
-  // Sync teams/stats/kits changes directly to engine
+  // Sync teams/stats/names/kits changes directly to engine
   const updatePlayerStat = useCallback(
     (teamId: number, playerIdx: number, field: 'pac' | 'sho' | 'pas' | 'dri' | 'def' | 'phy', value: number) => {
       setTeams((prev) => {
@@ -246,6 +269,61 @@ export default function App() {
       });
     },
     [],
+  );
+
+  const updatePlayerProfile = useCallback(
+    (teamId: number, playerIdx: number, patch: { name?: string; num?: number }) => {
+      setTeams((prev) => {
+        let numChanged = false;
+        const next = prev.map((t) => {
+          if (t.id !== teamId) return t;
+          const roster = t.roster.map((r, ri) => {
+            if (ri !== playerIdx) return r;
+            if (patch.num !== undefined && patch.num !== r.num) numChanged = true;
+            return { ...r, ...patch };
+          });
+          return { ...t, roster };
+        });
+        if (engineRef.current) {
+          engineRef.current.teams = next.map(cloneTeam);
+          engineRef.current.syncRosters();
+          if (numChanged) engineRef.current.refreshMaterials();
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateTeamIdentity = useCallback(
+    (teamId: number, patch: { name?: string; code?: string }) => {
+      setTeams((prev) => {
+        const next = prev.map((t) => (t.id === teamId ? { ...t, ...patch } : t));
+        if (engineRef.current) {
+          engineRef.current.teams = next.map(cloneTeam);
+          engineRef.current.syncRosters();
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const resetTeamDefaults = useCallback(
+    (teamId: number) => {
+      const def = DEFAULT_TEAMS.find((t) => t.id === teamId) || DEFAULT_TEAMS[0];
+      setTeams((prev) => {
+        const next = prev.map((t) => (t.id === teamId ? cloneTeam(def) : t));
+        if (engineRef.current) {
+          engineRef.current.teams = next.map(cloneTeam);
+          engineRef.current.syncRosters();
+          engineRef.current.refreshMaterials();
+        }
+        return next;
+      });
+      pushToast(`Reset ${def.name} squad defaults`);
+    },
+    [pushToast],
   );
 
   const updateKit = useCallback(
@@ -424,6 +502,24 @@ export default function App() {
     engineRef.current?.setRadarCanvas(canvas);
   }, []);
 
+  const showTouchInMatch =
+    cfg.touchControls === 'on' || (cfg.touchControls === 'auto' && isTouchCapable);
+
+  const handleTouchJoystick = useCallback((mx: number, my: number, autoSprint: boolean) => {
+    engineRef.current?.setTouchJoystick(mx, my, autoSprint);
+  }, []);
+
+  const handleTouchAction = useCallback(
+    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw', down: boolean) => {
+      engineRef.current?.touchAction(action, down);
+    },
+    [],
+  );
+
+  const handleTouchClear = useCallback(() => {
+    engineRef.current?.clearTouchInput();
+  }, []);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#070d16]">
       {/* Isolated WebGL canvas mount (never reconciled with HUD updates) */}
@@ -461,6 +557,7 @@ export default function App() {
           hud={hud}
           muted={cfg.mute}
           p1Keys={keys.p1}
+          showTouch={showTouchInMatch}
           onRadarMount={handleRadarMount}
           onCycleCam={() => {
             const p = engineRef.current?.cycleCamera();
@@ -478,6 +575,22 @@ export default function App() {
           onSkipReplay={() => engineRef.current?.skipReplay()}
         />
       )}
+
+      {/* Multi-touch Virtual Gamepad on Mobile / Touch Screens */}
+      {!isTitle &&
+        hud &&
+        showTouchInMatch &&
+        !isPaused &&
+        !showHalfTime &&
+        !showFullTime &&
+        modal === 'none' && (
+          <TouchControls
+            isReplay={hud.isReplay}
+            onJoystick={handleTouchJoystick}
+            onAction={handleTouchAction}
+            onClearAll={handleTouchClear}
+          />
+        )}
 
       {/* Pause Modal */}
       {isPaused && modal === 'none' && (
@@ -529,6 +642,9 @@ export default function App() {
           teams={teams}
           initialTeamId={editorTeamId}
           onUpdatePlayerStat={updatePlayerStat}
+          onUpdatePlayerProfile={updatePlayerProfile}
+          onUpdateTeamIdentity={updateTeamIdentity}
+          onResetTeamDefaults={resetTeamDefaults}
           onClose={() => setModal('none')}
         />
       )}

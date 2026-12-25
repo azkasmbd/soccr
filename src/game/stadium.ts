@@ -20,6 +20,7 @@ export interface StadiumBundle {
   crowd: THREE.InstancedMesh;
   crowdData: { x: number; y: number; z: number; ph: number; sy: number }[];
   applyMood: (mood: StadiumMood) => void;
+  flashGoal: (colorHex: number) => void;
   updateAtmosphere: (t: number, cheer: number) => void;
   updateOcclusion: (camX: number, camY: number, camZ: number, targetX: number, targetZ: number, camPreset: string) => void;
 }
@@ -733,11 +734,57 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
 
   applyMood('Night');
 
+  let baseRimColor = 0x4b93f5;
+  let baseRimInt = 0.85;
+  let baseConeOp = 0.28;
+  let baseAdEmissive = 0.82;
+  let goalFlashT = 0;
+  const baseRimColObj = new THREE.Color(0x4b93f5);
+  const goalFlashColObj = new THREE.Color(0x34d399);
+
+  const captureMoodBaselines = (mood: StadiumMood) => {
+    baseRimColor = mood === 'Night' ? 0x4b93f5 : mood === 'Dusk' ? 0x6f94f0 : 0xb8e4fb;
+    baseRimInt = mood === 'Night' ? 0.85 : mood === 'Dusk' ? 0.78 : 0.42;
+    baseConeOp = mood === 'Night' ? 0.28 : mood === 'Dusk' ? 0.16 : 0;
+    baseAdEmissive = mood === 'Night' ? 0.82 : mood === 'Dusk' ? 0.58 : 0.18;
+    baseRimColObj.setHex(baseRimColor);
+  };
+  captureMoodBaselines('Night');
+
+  const applyMoodWithBaseline = (mood: StadiumMood) => {
+    applyMood(mood);
+    captureMoodBaselines(mood);
+  };
+
+  const flashGoal = (colorHex: number) => {
+    goalFlashColObj.setHex(colorHex);
+    goalFlashT = 1.0;
+  };
+
   let lastCrowdT = -1;
   let lastCheer = false;
   const updateAtmosphere = (t: number, cheer: number) => {
-    // Scroll LED board shimmer subtly
-    adTex.offset.x = (t * 0.04) % 1;
+    // Scroll LED board shimmer subtly (faster during goal cheer!)
+    adTex.offset.x = (t * (cheer > 0 ? 0.14 : 0.04)) % 1;
+
+    // Smooth zero-allocation celebratory floodlight & rim pulse
+    if (goalFlashT > 0.004) {
+      const pulse = goalFlashT * (0.65 + 0.35 * Math.sin(t * 28));
+      rim.color.copy(baseRimColObj).lerp(goalFlashColObj, Math.min(1, pulse * 0.85));
+      rim.intensity = baseRimInt + pulse * 1.45;
+      coneMat.color.setHex(0xe6f2ff).lerp(goalFlashColObj, pulse * 0.65);
+      coneMat.opacity = Math.min(0.62, baseConeOp + pulse * 0.28);
+      adMat.emissiveIntensity = baseAdEmissive + pulse * 0.95;
+      goalFlashT *= 0.955;
+      if (goalFlashT <= 0.004) {
+        goalFlashT = 0;
+        rim.color.copy(baseRimColObj);
+        rim.intensity = baseRimInt;
+        coneMat.color.setHex(0xe6f2ff);
+        coneMat.opacity = baseConeOp;
+        adMat.emissiveIntensity = baseAdEmissive;
+      }
+    }
 
     // Gentle wind ripple on corner flags
     for (let i = 0; i < flags.length; i++) {
@@ -801,7 +848,8 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     netBasePos,
     crowd,
     crowdData,
-    applyMood,
+    applyMood: applyMoodWithBaseline,
+    flashGoal,
     updateAtmosphere,
     updateOcclusion,
   };

@@ -76,6 +76,7 @@ export interface GameConfig {
   aiAssist: AIAssistLevel;
   weight: number;
   mood: StadiumMood;
+  touchControls: 'auto' | 'on' | 'off';
 }
 
 export interface HudSnapshot {
@@ -429,6 +430,7 @@ export const DEFAULT_CONFIG: GameConfig = {
   aiAssist: 'Pro',
   weight: 1.15,
   mood: 'Night',
+  touchControls: 'auto',
 };
 
 export function cloneTeam(t: TeamDef): TeamDef {

@@ -5,6 +5,7 @@ interface MatchHudProps {
   hud: HudSnapshot;
   muted: boolean;
   p1Keys: KeyBindings;
+  showTouch?: boolean;
   onRadarMount: (canvas: HTMLCanvasElement | null) => void;
   onCycleCam: () => void;
   onCycleMood: () => void;
@@ -24,6 +25,7 @@ export function MatchHud({
   hud,
   muted,
   p1Keys,
+  showTouch = false,
   onRadarMount,
   onCycleCam,
   onCycleMood,
@@ -35,7 +37,17 @@ export function MatchHud({
   const showRadar = !showPen && hud.mode !== 'DEMO';
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-5 select-none">
+    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-5 select-none">
+      {/* Celebratory Goal Vignette Flash (compositor-only opacity) */}
+      {hud.goalBig && (
+        <div
+          key={`${hud.homeScore}-${hud.awayScore}`}
+          className="animate-goal-flash pointer-events-none fixed inset-0 -z-10"
+          style={{
+            boxShadow: `inset 0 0 110px ${hud.goalTeamColor || '#34d399'}`,
+          }}
+        />
+      )}
       {/* Top Row: Broadcast Scorebug + Quick Icon Controls */}
       <div className="flex items-start justify-between gap-2">
         {/* Top-Left Broadcast Scorebug */}
@@ -217,14 +229,16 @@ export function MatchHud({
         {hud.goalBig && (
           <div className="animate-goal-slam flex flex-col items-center">
             <div
-              className="font-display italic font-extrabold text-6xl sm:text-8xl leading-none tracking-wide text-white drop-shadow-[0_6px_0_rgba(7,13,22,0.95)]"
+              className={`font-display italic font-extrabold leading-none tracking-wide text-white drop-shadow-[0_6px_0_rgba(7,13,22,0.95)] ${
+                showTouch ? 'text-5xl sm:text-7xl' : 'text-6xl sm:text-8xl'
+              }`}
               style={{ textShadow: `0 6px 0 rgba(7,13,22,0.96), 0 0 36px ${hud.goalTeamColor}aa` }}
             >
               {hud.goalBig}
             </div>
             {hud.goalSub && (
               <div
-                className="clip-tag mt-2 px-5 py-1 text-sm sm:text-base font-display font-bold uppercase tracking-[0.18em] text-[#05100c]"
+                className="clip-tag mt-2 px-5 py-1 text-xs sm:text-base font-display font-bold uppercase tracking-[0.18em] text-[#05100c]"
                 style={{ backgroundColor: hud.goalTeamColor || '#34d399' }}
               >
                 {hud.goalSub}
@@ -234,7 +248,11 @@ export function MatchHud({
         )}
 
         {!hud.goalBig && hud.banner && (
-          <div className="clip-tag -translate-y-36 sm:-translate-y-44 bg-[#070d16]/90 border-l-4 border-emerald-400 px-6 py-2 font-display italic font-extrabold text-2xl sm:text-3xl tracking-widest text-white uppercase shadow-[0_10px_28px_rgba(0,0,0,0.5)]">
+          <div
+            className={`clip-tag ${
+              showTouch ? 'translate-y-1 px-5 py-1.5 text-lg sm:text-2xl' : '-translate-y-24 sm:-translate-y-44 px-6 py-2 text-xl sm:text-3xl'
+            } bg-[#070d16]/92 border border-emerald-400/55 font-display italic font-extrabold tracking-widest text-white uppercase shadow-[0_12px_32px_rgba(0,0,0,0.58)]`}
+          >
             {hud.banner}
           </div>
         )}
@@ -242,39 +260,47 @@ export function MatchHud({
 
       {/* Bottom Edge: Replay Controls / Key Hint + Minimalist Pitch Radar */}
       <div className="flex items-end justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 z-30">
           {hud.isReplay ? (
             <div className="pointer-events-auto flex items-center gap-2.5">
-              <div className="clip-tag bg-rose-600/95 px-3.5 py-1 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
+              <div className="clip-tag bg-rose-600/95 px-3.5 py-1.5 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
                 REPLAY
               </div>
               <button
                 type="button"
                 onClick={onSkipReplay}
-                className="clip-tag flex items-center gap-1.5 bg-[#070d16]/90 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/20 px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/92 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/25 px-4 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
               >
                 <FastForward className="w-3.5 h-3.5" />
-                Skip
+                Skip · M
               </button>
             </div>
-          ) : (
+          ) : !showTouch ? (
             <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
               {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
               {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
             </div>
-          )}
+          ) : null}
         </div>
 
-        {/* Minimalist Real-Time Pitch Radar */}
+        {/* Minimalist Real-Time Pitch Radar (top-center compact on Touch so thumbs never cover it; bottom-right on Desktop) */}
         {showRadar && (
           <aside
             aria-label="Pitch radar"
             data-testid="pitch-radar"
-            className="ml-auto shrink-0 bg-[#060c15]/58 border border-white/16 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden"
+            className={
+              showTouch
+                ? 'fixed top-[50px] left-1/2 -translate-x-1/2 bg-[#060c15]/68 border border-white/18 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden'
+                : 'ml-auto shrink-0 bg-[#060c15]/58 border border-white/16 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden'
+            }
           >
             <canvas
               ref={onRadarMount}
-              className="block w-[124px] h-[78px] sm:w-[164px] sm:h-[102px] md:w-[190px] md:h-[118px]"
+              className={
+                showTouch
+                  ? 'block w-[96px] h-[60px]'
+                  : 'block w-[124px] h-[78px] sm:w-[164px] sm:h-[102px] md:w-[190px] md:h-[118px]'
+              }
             />
           </aside>
         )}
