@@ -22,6 +22,16 @@ import {
   type SimpleActor,
   type TacticalPlayerLite,
 } from './physics';
+import {
+  MqttPacketReader,
+  encodeConnect,
+  encodePingreq,
+  encodePublish,
+  encodeSubscribe,
+  parseOpenRoomsFromAds,
+  topicLobbyRoom,
+} from './mqttWss';
+import { fieldToRadar } from './radar';
 import { DEFAULT_TEAMS } from './types';
 
 function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
@@ -348,5 +358,95 @@ test('smart pass keeps sideline wingers in bounds with tight predictive accuracy
   assert.ok(plan.predX > actors[1].x + 25 && plan.predX < FW - 46, `Expected forward stride lead, got predX=${plan.predX.toFixed(1)}`);
 });
 
+test('minimalist radar maps field coordinates cleanly and inverts when sides are swapped', () => {
+  const leftGoal = fieldToRadar(0, HH, 200, 120, 10, false);
+  assert.equal(leftGoal.rx, 10);
+  assert.equal(leftGoal.ry, 60);
 
+  const rightGoal = fieldToRadar(FW, HH, 200, 120, 10, false);
+  assert.equal(rightGoal.rx, 190);
+  assert.equal(rightGoal.ry, 60);
+
+  // Second half side swap mirrors both axes cleanly
+  const swappedLeft = fieldToRadar(0, HH, 200, 120, 10, true);
+  assert.equal(swappedLeft.rx, 190);
+  assert.equal(swappedLeft.ry, 60);
+
+  // Out-of-bounds clamp stays inside the padded canvas
+  const clamped = fieldToRadar(FW + 100, -50, 200, 120, 10, false);
+  assert.equal(clamped.rx, 190);
+  assert.equal(clamped.ry, 10);
+});
+
+test('shot aim preview and continuous trace follow real driven/volley shots right onto the goal plane', () => {
+  const scratch = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, dip: 0, knk: 0, kt: 0 };
+  const pts = Array.from({ length: 12 }, () => ({ x: 0, y: 0, z: 0 }));
+
+  // Driven low shot from 450px out should NOT truncate mid-pitch on first grass touch when stopOnBounce=false
+  const drivenAim = computeShotAimPreview(1150, 480, 0, 1140, 480, 310, 0, 88, 84, 0.78, -0.8, FW, 365, {
+    air: false,
+    faceCos: 1,
+    faceSin: 0,
+    isFreeBall: false,
+  });
+  assert.equal(drivenAim.driven, true);
+  assert.ok(drivenAim.scatterY < 10, 'Shot scatter must stay tightly inside the reticle corridor');
+
+  const tr = traceBallArc(1150, 480, 0, drivenAim.vx, drivenAim.vy, drivenAim.vz, drivenAim.spin, drivenAim.dip, drivenAim.knk, scratch, pts, {
+    goalX: FW,
+    maxSteps: 165,
+    maxReachPx: 880,
+    stopOnBounce: false,
+  });
+  assert.equal(tr.reason, 'goal');
+  assert.equal(tr.endX, FW);
+  assert.ok(Math.abs(tr.endY - drivenAim.landY) < 1, 'Arc endpoint must match shot crossing on goal line');
+});
+
+test('serverless cloud relay MQTT-over-WSS packet codec & room discovery handle split frames and expiry cleanly', () => {
+  const conn = encodeConnect('apx_test_1', 30, {
+    topic: topicLobbyRoom('ABCDE'),
+    payload: new Uint8Array(0),
+    retain: true,
+  });
+  assert.equal(conn[0], 0x10);
+  const sub = encodeSubscribe(7, ['soccr-vercel/v1/lobby/+']);
+  assert.equal(sub[0], 0x82);
+  const ping = encodePingreq();
+  assert.deepEqual(Array.from(ping), [0xc0, 0x00]);
+
+  const pub = encodePublish('soccr-vercel/v1/r/ABCDE/state', JSON.stringify({ type: 'room:state', code: 'ABCDE' }), false);
+  const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+  const combined = new Uint8Array(connack.length + pub.length);
+  combined.set(connack, 0);
+  combined.set(pub, connack.length);
+
+  // Feed 1 byte at a time to verify chunk fragmentation resilience
+  const reader = new MqttPacketReader();
+  const decoded = [];
+  for (let i = 0; i < combined.length; i++) {
+    decoded.push(...reader.push(combined.subarray(i, i + 1)));
+  }
+  assert.equal(decoded.length, 2);
+  assert.equal(decoded[0].kind, 'CONNACK');
+  assert.equal(decoded[1].kind, 'PUBLISH');
+  if (decoded[1].kind === 'PUBLISH') {
+    assert.equal(decoded[1].topic, 'soccr-vercel/v1/r/ABCDE/state');
+    assert.equal(JSON.parse(decoded[1].payloadText).code, 'ABCDE');
+  }
+
+  const now = 1_000_000;
+  const open = parseOpenRoomsFromAds(
+    [
+      { code: 'ALIVE', format: '1v1', players: 1, maxPlayers: 2, hostTeamId: 8, awayTeamId: 0, status: 'lobby', ts: now - 5_000 },
+      { code: 'FULL1', format: '1v1', players: 2, maxPlayers: 2, hostTeamId: 0, awayTeamId: 1, status: 'lobby', ts: now - 2_000 },
+      { code: 'PLAYG', format: '2v2', players: 2, maxPlayers: 4, hostTeamId: 0, awayTeamId: 1, status: 'playing', ts: now - 1_000 },
+      { code: 'STALE', format: '1v1', players: 1, maxPlayers: 2, hostTeamId: 0, awayTeamId: 1, status: 'lobby', ts: now - 90_000 },
+    ],
+    now,
+  );
+  assert.equal(open.length, 1);
+  assert.equal(open[0].code, 'ALIVE');
+  assert.equal(open[0].hostTeamId, 8);
+});
 

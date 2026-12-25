@@ -120,6 +120,7 @@ export interface HudSnapshot {
     round: number;
   };
   possessionTeam: number;
+  sidesSwapped: boolean;
 }
 
 export interface LobbySlot {

@@ -148,15 +148,29 @@ export function simToLine(
   o.kt = 0;
   const dir = gx > x ? 1 : -1;
   let n = 0;
+  let px = x;
+  let py = y;
+  let pz = z;
   while (n < 150) {
+    px = o.x;
+    py = o.y;
+    pz = o.z;
     ballPhys(o, FDT);
     n++;
-    if ((o.x - gx) * dir >= 0) break;
+    if ((o.x - gx) * dir >= 0) {
+      const denom = o.x - px;
+      const f = Math.abs(denom) > 1e-4 ? clamp((gx - px) / denom, 0, 1) : 1;
+      out.t = ((n - 1) + f) * FDT;
+      out.y = py + (o.y - py) * f;
+      out.z = Math.max(0, pz + (o.z - pz) * f);
+      out.hit = true;
+      return out;
+    }
   }
   out.t = n * FDT;
   out.y = o.y;
   out.z = o.z;
-  out.hit = (o.x - gx) * dir >= 0;
+  out.hit = false;
   return out;
 }
 
@@ -1184,6 +1198,17 @@ export function stepWeightedVelocity(
    Guarantees the aim marker & arc dots match fireShot() EXACTLY!
    ============================================================ */
 
+export interface ShotAimOptions {
+  air?: boolean;
+  faceCos?: number;
+  faceSin?: number;
+  ballVx?: number;
+  ballVy?: number;
+  ballVz?: number;
+  isFreeBall?: boolean;
+  diffErr?: number;
+}
+
 export interface ShotAimResult {
   goalX: number;
   targetY: number;
@@ -1197,6 +1222,11 @@ export interface ShotAimResult {
   vz: number;
   landX: number;
   landY: number;
+  driven: boolean;
+  heel: boolean;
+  bike: boolean;
+  scatterY: number;
+  scatterH: number;
 }
 
 export function computeShotAimPreview(
@@ -1213,26 +1243,36 @@ export function computeShotAimPreview(
   stick: number,
   goalX: number,
   maxSprintSpeed = 365,
+  opts: ShotAimOptions = {},
 ): ShotAimResult {
   const ct = C.ct;
   const d = Math.hypot(goalX - ballX, HH - ballY);
   const shoN = clamp((playerSho - 50) / 49, 0, 1);
   const pasN = clamp((playerPas - 50) / 49, 0, 1);
   const pw = Math.max(0.26, powerCharge);
+  const air = Boolean(opts.air);
 
   const tgx = goalX - playerX;
   const tgy = HH - playerY;
   const tgl = Math.hypot(tgx, tgy) || 1;
   const tx = tgx / tgl;
   const ty = tgy / tgl;
+  const fCos = opts.faceCos ?? tx;
+  const fSin = opts.faceSin ?? ty;
+  const faceDot = fCos * tx + fSin * ty;
+  const heel = !air && faceDot < -0.4;
+  const bike = air && faceDot < -0.4;
+
   const sp = Math.hypot(playerVx, playerVy);
   const speedRatio = clamp(sp / Math.max(120, maxSprintSpeed), 0, 1);
   const align = sp > 20 ? (playerVx * tx + playerVy * ty) / sp : 0;
-  const driven = speedRatio > 0.5 && align > 0.35;
+  const driven = !air && speedRatio > 0.5 && align > 0.35;
   const offBal = !driven && (speedRatio > 0.8 || (speedRatio > 0.5 && align <= 0.35));
   const composed = speedRatio < 0.25;
+  const bounce = !air && (ballZ > 8 || Math.abs(opts.ballVz ?? 0) > 60);
+  const inSpd = opts.isFreeBall ? Math.hypot(opts.ballVx ?? 0, opts.ballVy ?? 0) : 0;
 
-  // Exact same target formula as fireShot!
+  // Exact same target formula used by both shot marker and fireShot!
   const targetY =
     Math.abs(stick) > 0.2
       ? HH + Math.sign(stick) * GW * (0.34 + Math.min(1, Math.abs(stick)) * 0.08)
@@ -1247,10 +1287,15 @@ export function computeShotAimPreview(
     targetH = 9 + pw * 34;
   }
   if (driven) targetH *= 0.5;
+  if (bounce) targetH += 8;
+  if (heel) targetH = 8 + pw * 22;
   targetH = Math.max(2, targetH);
 
-  let force = computeShotBaseForce(playerSho, pw, d, false);
+  let force = computeShotBaseForce(playerSho, pw, d, air);
   if (driven) force *= 1.18;
+  if (inSpd > 180) force *= 1 + Math.min(0.26, inSpd / 2000);
+  if (heel) force *= 0.82;
+
   const lat = (ballY - HH) / HH;
   const aLat = Math.abs(lat);
   const inward = lat > 0 ? -1 : 1;
@@ -1261,22 +1306,38 @@ export function computeShotAimPreview(
   let dip = 0;
   let knk = 0;
   let mag = 0;
-  if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
-  else if (aLat > 0.2) { cur = inward; mag = 0.46 + skill * 0.44; }
-  else if (d > 450 && pw > 0.72 && !held) { knk = 250 + skill * 210; dip = 0.32; }
-  else { cur = held || (Math.abs(playerVy) > 25 ? Math.sign(playerVy) : playerY < HH ? 1 : -1); mag = 0.18 + skill * 0.24; }
-  if (d <= 300) mag *= 0.55;
-  if (d > 550) {
-    mag *= 1 + pw * 0.32;
-    if (held) { cur = held; mag *= 1 + skill * 0.42; }
-    dip = Math.max(dip, 0.14 + pw * 0.28);
+  if (!heel) {
+    if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
+    else if (aLat > 0.2) { cur = inward; mag = 0.46 + skill * 0.44; }
+    else if (d > 450 && pw > 0.72 && !held) { knk = 250 + skill * 210; dip = 0.32; }
+    else { cur = held || (Math.abs(playerVy) > 25 ? Math.sign(playerVy) : playerY < HH ? 1 : -1); mag = 0.18 + skill * 0.24; }
+    if (d <= 300) mag *= 0.55;
+    if (d > 550) {
+      mag *= 1 + pw * 0.32;
+      if (held) { cur = held; mag *= 1 + skill * 0.42; }
+      dip = Math.max(dip, 0.14 + pw * 0.28);
+    }
+    if (composed) mag *= 1.25;
+    if (driven) mag *= 0.42;
+    if (offBal) mag *= 0.7;
   }
-  if (composed) mag *= 1.25;
-  if (driven) mag *= 0.42;
-  if (offBal) mag *= 0.7;
+  if (inSpd > 180) { dip += Math.min(0.32, inSpd / 2200); mag *= 1.15; }
+  if (air && !bike) dip += 0.18;
   const spin = clamp(mag * cur * (goalX >= ballX ? 1 : -1), -2, 2);
 
+  // Tight micro-scatter strictly within the visual aim reticle corridor
+  const diffErr = opts.diffErr ?? 1.0;
+  let scatterY = d <= 300 ? 2.5 : d <= 550 ? 5.5 : 8.5 + Math.min(1, (d - 550) / 900) * 5.0;
+  scatterY *= 1.12 - shoN * 0.55;
+  if (composed) scatterY *= 0.65;
+  if (offBal) scatterY *= 1.25;
+  if (air) scatterY *= 1.15;
+  if (heel) scatterY *= 1.25;
+  scatterY *= diffErr;
+  const scatterH = scatterY * 0.45 + (offBal ? 5 : 0);
+
   const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5);
+  if (bike) sol.vz = Math.min(sol.vz + 30, 470);
   const sim = simToLine(ballX, ballY, ballZ, sol.vx, sol.vy, sol.vz, spin, dip, knk, goalX);
   const landX = clamp(sim.hit ? goalX : ballX + sol.vx * 0.55, 0, FW);
   const landY = clamp(sim.hit ? sim.y : targetY, 18, FH - 18);
@@ -1294,6 +1355,11 @@ export function computeShotAimPreview(
     vz: sol.vz,
     landX,
     landY,
+    driven,
+    heel,
+    bike,
+    scatterY,
+    scatterH,
   };
 }
 

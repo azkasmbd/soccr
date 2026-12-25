@@ -118,10 +118,12 @@ select {
   -webkit-user-select: text;
 }
 
-/* Projected 3D overlays (positioned directly via refs, zero React re-renders) */
+/* Projected 3D overlays (compositor-only transform updates) */
 .proj-nameplate {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
   pointer-events: none;
   display: none;
   font-family: var(--font-sans);
@@ -153,7 +155,9 @@ select {
 
 .proj-pop {
   position: absolute;
-  transform: translate(-50%, -50%);
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
   pointer-events: none;
   display: none;
   font-family: var(--font-display);
@@ -168,7 +172,9 @@ select {
 
 .proj-shotbar {
   position: absolute;
-  transform: translate(-50%, 0);
+  left: 0;
+  top: 0;
+  will-change: transform;
   pointer-events: none;
   display: none;
   width: 60px;

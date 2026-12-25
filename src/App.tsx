@@ -420,6 +420,10 @@ export default function App() {
 
   const isPaused = hud?.phase === 'PAUSED';
 
+  const handleRadarMount = useCallback((canvas: HTMLCanvasElement | null) => {
+    engineRef.current?.setRadarCanvas(canvas);
+  }, []);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#070d16]">
       {/* Isolated WebGL canvas mount (never reconciled with HUD updates) */}
@@ -457,6 +461,7 @@ export default function App() {
           hud={hud}
           muted={cfg.mute}
           p1Keys={keys.p1}
+          onRadarMount={handleRadarMount}
           onCycleCam={() => {
             const p = engineRef.current?.cycleCamera();
             if (p) setCfg((prev) => ({ ...prev, camP: p, ...{ pitch: C.camPresets[p].p, zoom: C.camPresets[p].z, lerp: C.camPresets[p].l } }));

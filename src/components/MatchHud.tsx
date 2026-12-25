@@ -5,6 +5,7 @@ interface MatchHudProps {
   hud: HudSnapshot;
   muted: boolean;
   p1Keys: KeyBindings;
+  onRadarMount: (canvas: HTMLCanvasElement | null) => void;
   onCycleCam: () => void;
   onCycleMood: () => void;
   onToggleMute: () => void;
@@ -23,6 +24,7 @@ export function MatchHud({
   hud,
   muted,
   p1Keys,
+  onRadarMount,
   onCycleCam,
   onCycleMood,
   onToggleMute,
@@ -30,6 +32,7 @@ export function MatchHud({
   onSkipReplay,
 }: MatchHudProps) {
   const showPen = hud.phase === 'PEN_SHOOT' || hud.mode === 'PENALTY';
+  const showRadar = !showPen && hud.mode !== 'DEMO';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-5 select-none">
@@ -237,27 +240,43 @@ export function MatchHud({
         )}
       </div>
 
-      {/* Bottom Edge: Replay Bar or Quiet Key Hint */}
-      <div className="flex items-end justify-between gap-2">
-        {hud.isReplay ? (
-          <div className="pointer-events-auto flex items-center gap-3 w-full justify-between">
-            <div className="clip-tag bg-rose-600/95 px-3.5 py-1 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
-              REPLAY
+      {/* Bottom Edge: Replay Controls / Key Hint + Minimalist Pitch Radar */}
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          {hud.isReplay ? (
+            <div className="pointer-events-auto flex items-center gap-2.5">
+              <div className="clip-tag bg-rose-600/95 px-3.5 py-1 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
+                REPLAY
+              </div>
+              <button
+                type="button"
+                onClick={onSkipReplay}
+                className="clip-tag flex items-center gap-1.5 bg-[#070d16]/90 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/20 px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                Skip
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onSkipReplay}
-              className="clip-tag flex items-center gap-1.5 bg-[#070d16]/90 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/20 px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
-            >
-              <FastForward className="w-3.5 h-3.5" />
-              Skip
-            </button>
-          </div>
-        ) : (
-          <div className="text-[11px] font-medium tracking-wider text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-            {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
-            {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
-          </div>
+          ) : (
+            <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+              {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
+              {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
+            </div>
+          )}
+        </div>
+
+        {/* Minimalist Real-Time Pitch Radar */}
+        {showRadar && (
+          <aside
+            aria-label="Pitch radar"
+            data-testid="pitch-radar"
+            className="ml-auto shrink-0 bg-[#060c15]/58 border border-white/16 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden"
+          >
+            <canvas
+              ref={onRadarMount}
+              className="block w-[124px] h-[78px] sm:w-[164px] sm:h-[102px] md:w-[190px] md:h-[118px]"
+            />
+          </aside>
         )}
       </div>
     </div>
