@@ -13,7 +13,7 @@ export const REAL_CHIP_DOUBLE_TAP_S = 0.25;
 export const REAL_SHOT_BUFFER_S = 0.35;
 
 // Aerodynamics, Surface & Goal Interaction Parameters
-export const REAL_GRAVITY_MS2 = 11.2;
+export const REAL_GRAVITY_MS2 = 27.2; // sama persis dengan C.bl.grav = 680 px/s² (680 * 0.04)
 export const REAL_AIR_DRAG_K = 0.012; // quadratic drag: -k * |v| * v
 export const REAL_MAGNUS_K = 0.019; // cross(spinVector, velocity)
 export const REAL_GRASS_RESTITUTION = 0.62;
@@ -110,7 +110,7 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
       const hx = vx / spd2;
       const hy = vy / spd2;
       const lat = Math.sin(t * 14.5) * 0.72 + Math.sin(t * 23.0) * 0.28;
-      const vert = Math.cos(t * 18.0) * 0.28;
+      const vert = Math.cos(t * 18.0) * 0.14;
       const aKnk = knk * 9.5;
       ax += -hy * lat * aKnk;
       ay += hx * lat * aKnk;
@@ -152,7 +152,7 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
   // Grass bounce (restitution = 0.62) with topspin skid / backspin braking
   if (z <= 0) {
     z = 0;
-    if (vz < -1.1) {
+    if (vz < -2.2) { // sama dengan threshold pantulan asli (-55 px/s)
       vz = -vz * REAL_GRASS_RESTITUTION;
       if (spd2 > 0.5) {
         const skid = clamp(topSpin * 0.016, -0.28, 0.22);
@@ -213,9 +213,11 @@ export function advanceBallQuaternion(
     if (spd2 > 0.15) {
       const hx = vx / spd2;
       const hy = vy / spd2;
-      wx = hy * topSpin;
+      // Putaran natural di udara walaupun bola tidak diberi spin khusus (termasuk knuckleball/umpan/sundulan)
+      const effTop = Math.abs(topSpin) > 0.15 ? topSpin : Math.min(8.5, Math.max(1.8, spd2 * 0.24));
+      wx = hy * effTop;
       wy = sideSpin;
-      wz = -hx * topSpin;
+      wz = -hx * effTop;
     } else {
       wy = sideSpin;
     }
@@ -343,10 +345,11 @@ function solveRealisticLaunch(
   const distM = Math.hypot(goalX - bx, targetY - by) * WS;
   let ang = Math.atan2(targetY - by, goalX - bx);
   const tEst = Math.max(0.18, distM / Math.max(8, speedMs * 0.9));
-  let vzMs = clamp((targetH * WS - bz * WS + 0.5 * REAL_GRAVITY_MS2 * tEst * tEst) / tEst, 0.2, 13.5);
+  const maxVzMs = Math.min(19.5, speedMs * 0.72);
+  let vzMs = clamp((targetH * WS - bz * WS + 0.5 * REAL_GRAVITY_MS2 * tEst * tEst) / tEst, 0.2, maxVzMs);
 
   for (let it = 0; it < 7; it++) {
-    const hMs = Math.sqrt(Math.max(25, speedMs * speedMs - vzMs * vzMs));
+    const hMs = Math.sqrt(Math.max(100, speedMs * speedMs - vzMs * vzMs));
     const sim = simRealisticToLine(
       bx,
       by,
@@ -360,14 +363,14 @@ function solveRealisticLaunch(
       goalX,
     );
     if (sim.hit && sim.t > 0.08) {
-      vzMs = clamp(vzMs + ((targetH - sim.z) * WS) / sim.t * 0.85, 0.1, 13.5);
+      vzMs = clamp(vzMs + ((targetH - sim.z) * WS) / sim.t * 0.85, 0.1, maxVzMs);
       let da = Math.atan2(targetY - by, goalX - bx) - Math.atan2(sim.y - by, goalX - bx);
       while (da > Math.PI) da -= Math.PI * 2;
       while (da < -Math.PI) da += Math.PI * 2;
       ang += clamp(da * 0.88, -0.4, 0.4);
     }
   }
-  const hMs = Math.sqrt(Math.max(25, speedMs * speedMs - vzMs * vzMs));
+  const hMs = Math.sqrt(Math.max(100, speedMs * speedMs - vzMs * vzMs));
   return {
     vx: Math.cos(ang) * hMs * PX_PER_M,
     vy: Math.sin(ang) * hMs * PX_PER_M,
@@ -468,8 +471,8 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   } else if (inp.isDoubleTapChip) {
     style = 'CHIP';
     label = 'CHIP SHOT!';
-    speedMs = 16.5 + power01 * 3.5;
-    topSpin = -13.5 - pasN * 3.0; // backspin lifts & checks on bounce
+    speedMs = 19.5 + power01 * 4.5;
+    topSpin = -6.0 - pasN * 2.0; // backspin lifts & checks on bounce
     targetH = clamp(42 + power01 * 10, 38, 52);
     plantFootOffsetM = 0.28;
     backswingHipDeg = 28;

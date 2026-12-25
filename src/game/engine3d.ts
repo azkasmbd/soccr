@@ -2999,7 +2999,10 @@ export class ApexPitchEngine {
         this.bl.y += (o.y + Math.sin(o.fac) * 18 - this.bl.y) * k;
         this.bl.vx = o.vx; this.bl.vy = o.vy;
         this.bl.z *= Math.max(0, 1 - 16 * dt); this.bl.vz = 0; this.bl.spin *= 0.85;
-        this.bl.rp += Math.hypot(o.vx, o.vy) * dt * 0.14;
+        if (normalizeBetaRealisticShooting(this.cfg)) {
+          advanceBallQuaternion(this.blQuat, o.vx, o.vy, 0, 0, this.bl.z, dt);
+        }
+        this.bl.rp += (Math.hypot(o.vx, o.vy) * dt) / 9;
         this.bl.ra = o.fac; this.bl.ltT = o.tm; this.bl.ltI = o.id;
         this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy), 0x34d399);
         if (ap) this.ballCol3D();
@@ -3022,7 +3025,7 @@ export class ApexPitchEngine {
         rs.x = this.bl.x; rs.y = this.bl.y; rs.z = this.bl.z;
         rs.vx = this.bl.vx; rs.vy = this.bl.vy; rs.vz = this.bl.vz;
         rs.sideSpin = this.bl.realistic ? this.bl.sideSpin : this.bl.spin * 6.5;
-        rs.topSpin = this.bl.realistic ? this.bl.topSpin : (this.bl.dip * 14 - (this.bl.backspin || 0) * 12);
+        rs.topSpin = this.bl.realistic ? this.bl.topSpin : (this.bl.dip * 14 - (this.bl.backspin || 0) * 6);
         rs.knk = this.bl.realistic ? this.bl.knk : this.bl.knk / 450;
         rs.kt = this.bl.kt;
         rs.grounded = this.bl.z <= 0.5;
@@ -3097,17 +3100,20 @@ export class ApexPitchEngine {
       }
     }
     if (useRealAero) {
+      const airRoll = this.bl.backspin > 0.05
+        ? -this.bl.backspin * 8
+        : clamp(Math.hypot(this.bl.vx, this.bl.vy) * 0.015, 2.5, 11.0);
       advanceBallQuaternion(
         this.blQuat,
         this.bl.vx,
         this.bl.vy,
         this.bl.realistic ? this.bl.sideSpin : this.bl.spin * 6.5,
-        this.bl.realistic ? this.bl.topSpin : 0,
+        this.bl.realistic ? this.bl.topSpin : airRoll,
         this.bl.z,
         dt,
       );
     }
-    this.bl.rp += Math.hypot(this.bl.vx, this.bl.vy) * dt * 0.14;
+    this.bl.rp += (Math.hypot(this.bl.vx, this.bl.vy) * dt) / 9;
     if (s2 > 20) this.bl.ra = Math.atan2(this.bl.vy, this.bl.vx);
 
     // Anti-hover safeguard: prevent ball from ever spinning/hovering above a player crowd
@@ -3585,9 +3591,7 @@ export class ApexPitchEngine {
         if (sp.tp === 'THROW_IN') this.bl.z = 32;
         this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), launch.passKind, hs, sp.ang, launch.passPlan);
         this.bl.vx = launch.vx; this.bl.vy = launch.vy;
-        this.bl.vz = normalizeBetaRealisticShooting(this.cfg) && (sp.tp === 'THROW_IN' || sp.tp === 'CORNER')
-          ? launch.vz * 0.68
-          : launch.vz;
+        this.bl.vz = launch.vz;
         if (launch.spin && launch.passKind !== 'TH') { this.bl.spin = launch.spin; this.bl.cvT = 1; }
       }
     } else {

@@ -1217,7 +1217,7 @@ import { normalizeBetaRealisticShooting } from './types';
 test('realistic shooting selects all kick styles, aerials, and biomechanics accurately', () => {
   assert.equal(normalizeBetaRealisticShooting({}), true);
   assert.equal(normalizeBetaRealisticShooting({ betaRealisticShooting: false }), false);
-  assert.equal(REAL_GRAVITY_MS2, 11.2);
+  assert.equal(REAL_GRAVITY_MS2, 27.2);
   assert.equal(REAL_POST_RESTITUTION, 0.80);
   assert.equal(REAL_NET_DAMPING, 0.92);
   assert.equal(REAL_ROLL_FRICTION_MS2, 1.85);
@@ -1263,7 +1263,7 @@ test('realistic shooting selects all kick styles, aerials, and biomechanics accu
 
   const chip = selectAndSolveRealisticShot({ ...base, isDoubleTapChip: true });
   assert.equal(chip.style, 'CHIP');
-  assert.ok(chip.topSpin < -10);
+  assert.ok(chip.topSpin < -5);
 
   const header = selectAndSolveRealisticShot({ ...base, ballZ: 42 });
   assert.equal(header.style, 'HEADER');
