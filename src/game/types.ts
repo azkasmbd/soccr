@@ -16,6 +16,19 @@ export type GamePhase =
   | 'PAUSED'
   | 'PEN_SHOOT';
 
+export type RealisticShotStyle =
+  | 'NONE'
+  | 'INSIDE_FOOT'
+  | 'INSTEP_KICK'
+  | 'OUTSIDE_FOOT'
+  | 'TOE_POKE'
+  | 'BACKHEEL'
+  | 'CHIP'
+  | 'HEADER'
+  | 'VOLLEY'
+  | 'SIDE_VOLLEY'
+  | 'BICYCLE';
+
 export interface PlayerRosterEntry {
   name: string;
   role: PlayerRole;
@@ -77,6 +90,8 @@ export interface GameConfig {
   passGuide: boolean;
   vol: number;
   mute: boolean;
+  crowdEnabled: boolean;
+  crowdVol: number;
   commentary: boolean;
   commentaryVol: number;
   commentaryLang: CommentaryLang;
@@ -92,6 +107,7 @@ export interface GameConfig {
   mood: StadiumMood;
   touchControls: 'auto' | 'on' | 'off';
   betaProPosture: boolean;
+  betaRealisticShooting: boolean;
 }
 
 export interface HudSnapshot {
@@ -444,10 +460,12 @@ export const DEFAULT_CONFIG: GameConfig = {
   passGuide: true,
   vol: 0.55,
   mute: false,
+  crowdEnabled: true,
+  crowdVol: 0.78,
   commentary: true,
   commentaryVol: 0.85,
   commentaryLang: 'en',
-  hId: 8, // IDN vs BRA default for instant personal flavor!
+  hId: 8,
   aId: 0,
   camP: 'Broadcast',
   pitch: 54,
@@ -459,22 +477,30 @@ export const DEFAULT_CONFIG: GameConfig = {
   mood: 'Night',
   touchControls: 'auto',
   betaProPosture: true,
+  betaRealisticShooting: true,
 };
 
 export function normalizeBetaPosture(cfg: Partial<GameConfig>): boolean {
   return typeof cfg.betaProPosture === 'boolean' ? cfg.betaProPosture : DEFAULT_CONFIG.betaProPosture;
 }
 
+export function normalizeBetaRealisticShooting(cfg: Partial<GameConfig>): boolean {
+  return typeof cfg.betaRealisticShooting === 'boolean'
+    ? cfg.betaRealisticShooting
+    : DEFAULT_CONFIG.betaRealisticShooting;
+}
+
 export function normalizeAudioConfig(
   cfg: Partial<GameConfig>,
-): Pick<GameConfig, 'commentary' | 'commentaryVol' | 'commentaryLang'> {
-  const cv = typeof cfg.commentaryVol === 'number' && Number.isFinite(cfg.commentaryVol)
-    ? Math.min(1, Math.max(0, cfg.commentaryVol))
-    : DEFAULT_CONFIG.commentaryVol;
+): Pick<GameConfig, 'commentary' | 'commentaryVol' | 'commentaryLang' | 'crowdEnabled' | 'crowdVol'> {
+  const clamp01 = (v: unknown, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fb;
   return {
     commentary: typeof cfg.commentary === 'boolean' ? cfg.commentary : DEFAULT_CONFIG.commentary,
-    commentaryVol: cv,
+    commentaryVol: clamp01(cfg.commentaryVol, DEFAULT_CONFIG.commentaryVol),
     commentaryLang: 'en',
+    crowdEnabled: typeof cfg.crowdEnabled === 'boolean' ? cfg.crowdEnabled : DEFAULT_CONFIG.crowdEnabled,
+    crowdVol: clamp01(cfg.crowdVol, DEFAULT_CONFIG.crowdVol),
   };
 }
 

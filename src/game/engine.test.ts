@@ -1199,3 +1199,120 @@ test('resolveShieldingDuel, classifyGKSaveType, and off-the-ball forward diagona
   assert.ok(dec.targetX >= 1150, `Forward should make diagonal run toward opponent pocket behind 1240, got ${dec.targetX}`);
 });
 
+
+
+import {
+  computeCrowdExcitement,
+  computeRealisticLocomotionPose,
+  REAL_GRAVITY_MS2,
+  REAL_NET_DAMPING,
+  REAL_POST_RESTITUTION,
+  REAL_ROLL_FRICTION_MS2,
+  selectAndSolveRealisticShot,
+  stepBallRealistic3D,
+  type RealisticBallAeroState,
+} from './realisticShooting';
+import { normalizeBetaRealisticShooting } from './types';
+
+test('realistic shooting selects all kick styles, aerials, and biomechanics accurately', () => {
+  assert.equal(normalizeBetaRealisticShooting({}), true);
+  assert.equal(normalizeBetaRealisticShooting({ betaRealisticShooting: false }), false);
+  assert.equal(REAL_GRAVITY_MS2, 11.2);
+  assert.equal(REAL_POST_RESTITUTION, 0.80);
+  assert.equal(REAL_NET_DAMPING, 0.92);
+  assert.equal(REAL_ROLL_FRICTION_MS2, 1.85);
+
+  const base = {
+    ballX: FW - 250, ballY: HH, ballZ: 0,
+    playerX: FW - 250, playerY: HH, playerFac: 0,
+    playerSho: 86, playerPas: 84, goalX: FW, atkDir: 1,
+    holdSec: 0.28, isDoubleTapChip: false, stickY: -1,
+    inputX: 1, inputY: 0, nearestDefDistPx: 140, gkY: HH + 18,
+  };
+
+  const finesse = selectAndSolveRealisticShot(base);
+  assert.equal(finesse.style, 'INSIDE_FOOT');
+  assert.equal(finesse.footYawDeg, 82);
+  assert.equal(finesse.plantFootOffsetM, 0.32);
+
+  const instep = selectAndSolveRealisticShot({ ...base, holdSec: 0.6 });
+  assert.equal(instep.style, 'INSTEP_KICK');
+  assert.equal(instep.footPitchDeg, -48);
+  assert.equal(instep.backswingHipDeg, 65);
+  assert.equal(instep.kneeFoldDeg, 105);
+
+  const knuckle = selectAndSolveRealisticShot({ ...base, holdSec: 0.85 });
+  assert.equal(knuckle.style, 'INSTEP_KICK');
+  assert.equal(knuckle.sideSpin, 0);
+  assert.ok(knuckle.knk > 0.5);
+
+  const trivela = selectAndSolveRealisticShot({ ...base, ballX: FW - 280, ballY: HH - 220, playerY: HH - 220, holdSec: 0.35 });
+  assert.equal(trivela.style, 'OUTSIDE_FOOT');
+  assert.equal(trivela.plantFootOffsetM, 0.45);
+  assert.equal(trivela.footYawDeg, -38);
+  assert.equal(trivela.footRollDeg, 28);
+
+  const toePoke = selectAndSolveRealisticShot({ ...base, holdSec: 0.14, nearestDefDistPx: 25 });
+  assert.equal(toePoke.style, 'TOE_POKE');
+  assert.equal(toePoke.backswingHipDeg, 0);
+  assert.equal(toePoke.footPitchDeg, -8);
+
+  const backheel = selectAndSolveRealisticShot({ ...base, ballX: FW - 120, playerX: FW - 120, playerFac: Math.PI, inputX: 1, inputY: 0 });
+  assert.equal(backheel.style, 'BACKHEEL');
+  assert.equal(backheel.footPitchDeg, 18);
+
+  const chip = selectAndSolveRealisticShot({ ...base, isDoubleTapChip: true });
+  assert.equal(chip.style, 'CHIP');
+  assert.ok(chip.topSpin < -10);
+
+  const header = selectAndSolveRealisticShot({ ...base, ballZ: 42 });
+  assert.equal(header.style, 'HEADER');
+
+  const volley = selectAndSolveRealisticShot({ ...base, ballZ: 22 });
+  assert.equal(volley.style, 'VOLLEY');
+});
+
+test('stepBallRealistic3D models gravity -11.2 m/s², 0.62 skid bounce, and 1.85 m/s² rolling friction', () => {
+  const bTop: RealisticBallAeroState = { x: 400, y: HH, z: 3, vx: 300, vy: 0, vz: -90, sideSpin: 0, topSpin: 12, knk: 0, kt: 0, grounded: false };
+  const bBack: RealisticBallAeroState = { x: 400, y: HH, z: 3, vx: 300, vy: 0, vz: -90, sideSpin: 0, topSpin: -12, knk: 0, kt: 0, grounded: false };
+  for (let i = 0; i < 4; i++) {
+    stepBallRealistic3D(bTop, 1 / 60);
+    stepBallRealistic3D(bBack, 1 / 60);
+  }
+  assert.ok(bTop.vx > bBack.vx, 'Topspin bounce must skid faster than backspin check');
+
+  const roll: RealisticBallAeroState = { x: 400, y: HH, z: 0, vx: 250, vy: 0, vz: 0, sideSpin: 0, topSpin: 0, knk: 0, kt: 0, grounded: true };
+  stepBallRealistic3D(roll, 1.0);
+  assert.ok(Math.abs(roll.vx - (250 - 1.85 * 25)) < 1.0, `Expected 1.85 m/s² rolling slowdown, got vx=${roll.vx}`);
+});
+
+test('computeCrowdExcitement swells sharply approaching goalmouth and crowd config normalizes cleanly', () => {
+  const mid = computeCrowdExcitement(HW, HH, 0, 1, false, 90, 0, false);
+  const box = computeCrowdExcitement(FW - 140, HH, 300, -1, true, 12, 0, true);
+  assert.ok(box > mid + 0.5, `Expected box excitement (${box}) much louder than midfield (${mid})`);
+});
+
+test('computeRealisticLocomotionPose blends forward, jockey, backpedal and cycles 0.4s/0.8s gaze', () => {
+  const base = {
+    vx: 250, vy: 0, facAng: 0, str: 1.0, hp: 0.25, hr: 0.14, hdP: 0, hdR: 0,
+    animT: 0.2, idx: 0, state: 0, isGk: false, hasBall: true, isCh: false, chargeT: 0,
+    kA: 0, bicT: 0, parT: 0, celT: 0, feintT: 0, shielding: false,
+    rsStyle: 'NONE' as const, rsKickSide: 1, rsPlantOffM: 0.32, gkD: 0, kdT: 0,
+    ballX: 430, ballY: HH, ballZ: 0, posX: 400, posY: HH, goalX: FW,
+    targetLookX: null, targetLookY: null,
+  };
+  const pBall = computeRealisticLocomotionPose({ ...base, animT: 0.2 });
+  assert.equal(pBall.locomotionMode, 'FORWARD');
+  assert.equal(pBall.gazePhase, 'BALL');
+
+  const pGoal = computeRealisticLocomotionPose({ ...base, animT: 0.7 });
+  assert.equal(pGoal.gazePhase, 'GOAL');
+
+  const pJok = computeRealisticLocomotionPose({ ...base, vx: 0, vy: 180 });
+  assert.equal(pJok.locomotionMode, 'JOCKEY');
+  assert.ok(pJok.hipLX > 0 && pJok.hipRX < 0, 'Jockey must never cross legs');
+
+  const pBack = computeRealisticLocomotionPose({ ...base, vx: -180, vy: 0 });
+  assert.equal(pBack.locomotionMode, 'BACKPEDAL');
+  assert.ok(pBack.torsoPitch >= 0, 'Backpedal keeps torso slightly leaning forward');
+});

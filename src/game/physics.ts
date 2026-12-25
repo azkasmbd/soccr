@@ -2065,6 +2065,7 @@ export function resolveBallPostCylinder(
   postCd: number,
   postRadius = 9,
   ballRadius = 7.5,
+  postRestitutionFactor = 0.72,
 ): PostCollisionResult {
   const ax = x2 - x1;
   const ay = y2 - y1;
@@ -2097,7 +2098,7 @@ export function resolveBallPostCylinder(
   let impactSpeed = 0;
   if (vn < 0) {
     impactSpeed = -vn;
-    const restitution = impactSpeed < 70 ? 1.18 : 1.72;
+    const restitution = impactSpeed < 70 ? 1.18 : 1 + postRestitutionFactor;
     vx -= restitution * vn * nx;
     vy -= restitution * vn * ny;
     vz -= restitution * vn * nz;
