@@ -621,6 +621,7 @@ export default function App() {
           onToggleFullscreen={handleToggleFullscreen}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSkipReplay={() => engineRef.current?.skipReplay()}
+          onCycleReplayAngle={() => engineRef.current?.cycleReplayCamera()}
         />
       )}
 

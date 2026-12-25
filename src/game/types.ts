@@ -55,10 +55,21 @@ export interface KeyBindings {
   sw: string;
 }
 
+export type ShadowQuality = 'Off' | 'Med' | 'High' | 'Ultra';
+export type TextureDetail = 'Std' | 'Sharp' | 'Ultra';
+export type CommentaryLang = 'en' | 'id';
+
 export interface GameConfig {
   halfDur: number;
   qual: 'Low' | 'Medium' | 'High';
   shd: boolean;
+  shadowQual: ShadowQuality;
+  texDetail: TextureDetail;
+  bloom: boolean;
+  bloomStr: number;
+  bloomThr: number;
+  exposure: number;
+  renderScale: number;
   prt: boolean;
   trl: boolean;
   ring: boolean;
@@ -66,6 +77,9 @@ export interface GameConfig {
   passGuide: boolean;
   vol: number;
   mute: boolean;
+  commentary: boolean;
+  commentaryVol: number;
+  commentaryLang: CommentaryLang;
   hId: number;
   aId: number;
   camP: CameraPreset;
@@ -103,6 +117,7 @@ export interface HudSnapshot {
   goalSub: string;
   goalTeamColor: string;
   isReplay: boolean;
+  replayAngle?: 'AUTO' | 'BROADCAST' | 'SIDELINE' | 'DRONE';
   isSetPiece: boolean;
   setPieceType: string;
   camPreset: CameraPreset;
@@ -122,6 +137,7 @@ export interface HudSnapshot {
   };
   possessionTeam: number;
   sidesSwapped: boolean;
+  matchReport?: import('./matchStats').MatchReportSummary;
 }
 
 export interface LobbySlot {
@@ -413,6 +429,13 @@ export const DEFAULT_CONFIG: GameConfig = {
   halfDur: 180,
   qual: 'High',
   shd: true,
+  shadowQual: 'High',
+  texDetail: 'Sharp',
+  bloom: true,
+  bloomStr: 0.34,
+  bloomThr: 0.9,
+  exposure: 1.04,
+  renderScale: 1.0,
   prt: true,
   trl: true,
   ring: true,
@@ -420,6 +443,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   passGuide: true,
   vol: 0.55,
   mute: false,
+  commentary: true,
+  commentaryVol: 0.85,
+  commentaryLang: 'en',
   hId: 8, // IDN vs BRA default for instant personal flavor!
   aId: 0,
   camP: 'Broadcast',
@@ -432,6 +458,51 @@ export const DEFAULT_CONFIG: GameConfig = {
   mood: 'Night',
   touchControls: 'auto',
 };
+
+export function normalizeAudioConfig(
+  cfg: Partial<GameConfig>,
+): Pick<GameConfig, 'commentary' | 'commentaryVol' | 'commentaryLang'> {
+  const cv = typeof cfg.commentaryVol === 'number' && Number.isFinite(cfg.commentaryVol)
+    ? Math.min(1, Math.max(0, cfg.commentaryVol))
+    : DEFAULT_CONFIG.commentaryVol;
+  const lang: CommentaryLang = cfg.commentaryLang === 'id' || cfg.commentaryLang === 'en'
+    ? cfg.commentaryLang
+    : DEFAULT_CONFIG.commentaryLang;
+  return {
+    commentary: typeof cfg.commentary === 'boolean' ? cfg.commentary : DEFAULT_CONFIG.commentary,
+    commentaryVol: cv,
+    commentaryLang: lang,
+  };
+}
+
+export function normalizeGraphicsConfig(cfg: Partial<GameConfig>): Pick<
+  GameConfig,
+  'shadowQual' | 'texDetail' | 'bloom' | 'bloomStr' | 'bloomThr' | 'exposure' | 'renderScale'
+> {
+  const clampNum = (v: unknown, lo: number, hi: number, fallback: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.min(hi, Math.max(lo, n));
+  };
+  const sq = cfg.shadowQual;
+  const shadowQual: ShadowQuality =
+    sq === 'Off' || sq === 'Med' || sq === 'High' || sq === 'Ultra'
+      ? sq
+      : cfg.shd === false
+        ? 'Off'
+        : DEFAULT_CONFIG.shadowQual;
+  const td = cfg.texDetail;
+  const texDetail: TextureDetail =
+    td === 'Std' || td === 'Sharp' || td === 'Ultra' ? td : DEFAULT_CONFIG.texDetail;
+  return {
+    shadowQual,
+    texDetail,
+    bloom: typeof cfg.bloom === 'boolean' ? cfg.bloom : DEFAULT_CONFIG.bloom,
+    bloomStr: clampNum(cfg.bloomStr, 0, 1.0, DEFAULT_CONFIG.bloomStr),
+    bloomThr: clampNum(cfg.bloomThr, 0.55, 1.15, DEFAULT_CONFIG.bloomThr),
+    exposure: clampNum(cfg.exposure, 0.8, 1.35, DEFAULT_CONFIG.exposure),
+    renderScale: clampNum(cfg.renderScale, 0.65, 1.0, DEFAULT_CONFIG.renderScale),
+  };
+}
 
 export function cloneTeam(t: TeamDef): TeamDef {
   return { ...t, roster: t.roster.map((r) => ({ ...r })) };

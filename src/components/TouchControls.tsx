@@ -10,6 +10,9 @@ interface TouchControlsProps {
 }
 
 const STICK_RADIUS = 46;
+const RING_SIZE = 112;
+const RING_HALF = RING_SIZE / 2;
+const FOLLOW_RADIUS = STICK_RADIUS * 1.28;
 
 interface ActionBtnProps {
   action: TouchActionName;
@@ -82,11 +85,40 @@ export function TouchControls({
   onAction,
   onClearAll,
 }: TouchControlsProps) {
-  const padRef = useRef<HTMLDivElement | null>(null);
+  const zoneRef = useRef<HTMLDivElement | null>(null);
+  const ringRef = useRef<HTMLDivElement | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
   const stickPidRef = useRef<number | null>(null);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const localOriginRef = useRef<{ x: number; y: number }>({ x: 76, y: 200 });
   const [stickActive, setStickActive] = useState(false);
+
+  const clampCenter = (cx: number, cy: number, width: number, height: number) => {
+    const padX = Math.min(RING_HALF + 8, width * 0.5);
+    const padY = Math.min(RING_HALF + 10, height * 0.5);
+    return {
+      cx: Math.max(padX, Math.min(width - padX, cx)),
+      cy: Math.max(padY, Math.min(height - padY, cy)),
+    };
+  };
+
+  const applyRingPos = (cx: number, cy: number, animate = false) => {
+    localOriginRef.current = { x: cx, y: cy };
+    if (!ringRef.current) return;
+    ringRef.current.style.transition = animate
+      ? 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease'
+      : 'none';
+    ringRef.current.style.transform = `translate3d(${(cx - RING_HALF).toFixed(1)}px, ${(cy - RING_HALF).toFixed(1)}px, 0)`;
+  };
+
+  const placeRingAtRest = (animate = false) => {
+    const zone = zoneRef.current;
+    if (!zone) return;
+    const rect = zone.getBoundingClientRect();
+    const restX = Math.max(RING_HALF + 16, Math.min(rect.width - RING_HALF - 16, 78));
+    const restY = Math.max(RING_HALF + 16, rect.height - RING_HALF - 22);
+    applyRingPos(restX, restY, animate);
+  };
 
   const resetStick = () => {
     stickPidRef.current = null;
@@ -94,25 +126,53 @@ export function TouchControls({
     if (knobRef.current) {
       knobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
     }
+    placeRingAtRest(true);
     onJoystick(0, 0, false);
   };
 
   useEffect(() => {
+    placeRingAtRest(false);
+    const onResize = () => {
+      if (stickPidRef.current === null) placeRingAtRest(false);
+    };
     const onBlur = () => {
       resetStick();
       onClearAll();
     };
+    window.addEventListener('resize', onResize);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', onBlur);
       onClearAll();
     };
   }, [onClearAll]);
 
   const updateStickFromPointer = (clientX: number, clientY: number) => {
-    const dx = clientX - originRef.current.x;
-    const dy = clientY - originRef.current.y;
-    const dist = Math.hypot(dx, dy);
+    const zone = zoneRef.current;
+    let dx = clientX - originRef.current.x;
+    let dy = clientY - originRef.current.y;
+    let dist = Math.hypot(dx, dy);
+
+    // Floating follow: gently slide origin toward thumb if dragged beyond outer rim
+    if (zone && dist > FOLLOW_RADIUS) {
+      const rect = zone.getBoundingClientRect();
+      const pull = dist - FOLLOW_RADIUS;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const next = clampCenter(
+        localOriginRef.current.x + nx * pull,
+        localOriginRef.current.y + ny * pull,
+        rect.width,
+        rect.height,
+      );
+      applyRingPos(next.cx, next.cy, false);
+      originRef.current = { x: rect.left + next.cx, y: rect.top + next.cy };
+      dx = clientX - originRef.current.x;
+      dy = clientY - originRef.current.y;
+      dist = Math.hypot(dx, dy);
+    }
+
     const clamped = Math.min(dist, STICK_RADIUS);
     const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
     const kx = Math.cos(angle) * clamped;
@@ -134,12 +194,12 @@ export function TouchControls({
   return (
     <div
       data-testid="touch-controls"
-      className="pointer-events-none fixed inset-0 z-20 flex items-end justify-between px-4 pb-[max(18px,env(safe-area-inset-bottom))] pt-4 select-none"
+      className="pointer-events-none fixed inset-0 z-20 select-none"
     >
-      {/* Left Virtual Analog Thumbstick */}
+      {/* Dynamic Floating Left Joystick Zone (activates from anywhere inside left lower area) */}
       <div
-        ref={padRef}
-        data-testid="touch-joystick"
+        ref={zoneRef}
+        data-testid="touch-joystick-zone"
         onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -151,10 +211,14 @@ export function TouchControls({
             // ignore synthetic pointer capture failures
           }
           const rect = e.currentTarget.getBoundingClientRect();
-          originRef.current = {
-            x: rect.left + rect.width * 0.5,
-            y: rect.top + rect.height * 0.5,
-          };
+          const { cx, cy } = clampCenter(
+            e.clientX - rect.left,
+            e.clientY - rect.top,
+            rect.width,
+            rect.height,
+          );
+          originRef.current = { x: rect.left + cx, y: rect.top + cy };
+          applyRingPos(cx, cy, false);
           setStickActive(true);
           updateStickFromPointer(e.clientX, e.clientY);
         }}
@@ -177,21 +241,23 @@ export function TouchControls({
           if (stickPidRef.current !== e.pointerId) return;
           resetStick();
         }}
-        className="pointer-events-auto touch-none relative w-[124px] h-[124px] flex items-center justify-center"
+        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[48vw] max-w-[380px] h-[64vh] max-h-[420px]"
       >
         <div
-          className={`w-[112px] h-[112px] rounded-full border-2 flex items-center justify-center transition-colors ${
+          ref={ringRef}
+          data-testid="touch-joystick"
+          className={`pointer-events-none absolute left-0 top-0 w-[112px] h-[112px] rounded-full border-2 flex items-center justify-center will-change-transform ${
             stickActive
-              ? 'bg-[#070d16]/52 border-emerald-400/75'
-              : 'bg-[#070d16]/36 border-white/25'
+              ? 'opacity-100 bg-[#070d16]/54 border-emerald-400/80 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
+              : 'opacity-58 bg-[#070d16]/34 border-white/25'
           }`}
         >
-          <div className="w-[74px] h-[74px] rounded-full border border-white/10" />
+          <div className="w-[74px] h-[74px] rounded-full border border-white/12" />
           <div
             ref={knobRef}
             className={`absolute w-[48px] h-[48px] rounded-full border-2 shadow-[0_4px_16px_rgba(0,0,0,0.55)] will-change-transform ${
               stickActive
-                ? 'bg-emerald-400/90 border-white text-[#04130d]'
+                ? 'bg-emerald-400/92 border-white text-[#04130d]'
                 : 'bg-white/24 border-white/60'
             }`}
           />
@@ -201,7 +267,7 @@ export function TouchControls({
       {/* Right Ergonomic Action Buttons */}
       <div
         data-testid="touch-actions"
-        className="pointer-events-auto touch-none relative w-[184px] h-[156px]"
+        className="pointer-events-auto touch-none fixed right-4 bottom-[max(18px,env(safe-area-inset-bottom))] w-[184px] h-[156px]"
       >
         {/* Switch (Top-Left of pad) */}
         <ActionPadButton

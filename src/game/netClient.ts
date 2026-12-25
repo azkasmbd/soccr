@@ -409,8 +409,11 @@ export class MultiplayerClient {
                   payload: new Uint8Array(0),
                   retain: true,
                 };
-                this.ensureCloudSocket(recWill, true)
-                  .then(() => this.setRoomSubscriptions([topicRoomCtrl(room.code), topicRoomIn(room.code)]))
+                this.ensureCloudSocket(recWill, true, room.brokerIdx)
+                  .then(() => {
+                    room.brokerIdx = this.activeBrokerIdx;
+                    return this.setRoomSubscriptions([topicRoomCtrl(room.code), topicRoomIn(room.code)]);
+                  })
                   .then(() => {
                     if (this.cloudHostRoom === room) this.publishRoomMetaAndAd(room);
                   })
@@ -439,14 +442,16 @@ export class MultiplayerClient {
   }
 
   private async ensureCloudSocket(will?: MqttWillSpec, forceReconnect = false, preferredBrokerIdx?: number): Promise<WebSocket> {
-    if (!forceReconnect && this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
+    const matchesPreferred =
+      typeof preferredBrokerIdx !== 'number' || this.activeBrokerIdx === preferredBrokerIdx;
+    if (!forceReconnect && matchesPreferred && this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
       return this.mqttWs;
     }
-    if (!forceReconnect && this.mqttConnectPromise) {
+    if (!forceReconnect && matchesPreferred && this.mqttConnectPromise) {
       return this.mqttConnectPromise;
     }
 
-    if (forceReconnect && this.mqttWs) {
+    if ((forceReconnect || !matchesPreferred) && this.mqttWs) {
       const oldWs = this.mqttWs;
       this.mqttWs = null;
       this.subscribedLobby = false;
@@ -1354,10 +1359,10 @@ export class MultiplayerClient {
         this.mqttPublish(topicRoomCtrl(code), joinMsg);
       }, 450);
 
-      // Also fan out probes to alternate brokers if primary hasn't answered after 850ms
+      // Also fan out probes to all alternate brokers if primary hasn't answered after 850ms
       window.setTimeout(() => {
         if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none' || this.state.code !== code) return;
-        for (let b = 0; b < Math.min(2, CLOUD_MQTT_BROKERS.length); b++) {
+        for (let b = 0; b < CLOUD_MQTT_BROKERS.length; b++) {
           if (b !== this.activeBrokerIdx) {
             this.launchJoinBrokerProbe(code, b, attemptId, joinMsg);
           }
@@ -1490,8 +1495,10 @@ export class MultiplayerClient {
 
     if (needMqttFallback) {
       const now = performance.now();
-      // Match host 30Hz snapshot cadence cleanly (~32ms) so interpolation never beats/stutters
-      if (now - this.cloudSnapLastMs >= 32) {
+      // EMQX public backup rate-limits >10 msg/s; shiftr & hivemq handle 30Hz cleanly
+      const brokerUrl = CLOUD_MQTT_BROKERS[this.activeBrokerIdx]?.url || '';
+      const minIntervalMs = brokerUrl.includes('emqx') ? 85 : 32;
+      if (now - this.cloudSnapLastMs >= minIntervalMs) {
         if (!this.mqttWs || this.mqttWs.bufferedAmount < 64 * 1024) {
           this.cloudSnapLastMs = now;
           this.mqttPublish(topicRoomSnap(room.code), json);

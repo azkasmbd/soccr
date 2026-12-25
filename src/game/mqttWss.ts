@@ -9,9 +9,11 @@ export interface CloudMqttBrokerSpec {
 }
 
 export const CLOUD_MQTT_BROKERS: readonly CloudMqttBrokerSpec[] = [
-  { url: 'wss://broker.emqx.io:8084/mqtt' },
+  // Ordered by measured 30Hz delivery & firewall friendliness (443 first, 59/59 msgs)
   { url: 'wss://public.cloud.shiftr.io', username: 'public', password: 'public' },
   { url: 'wss://broker.hivemq.com:8884/mqtt' },
+  // Backup only: EMQX public broker throttles high-rate bursts (>10 msg/s)
+  { url: 'wss://broker.emqx.io:8084/mqtt' },
 ];
 
 const utf8Enc = new TextEncoder();

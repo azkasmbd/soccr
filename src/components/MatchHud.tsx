@@ -14,6 +14,7 @@ interface MatchHudProps {
   onToggleFullscreen: () => void;
   onTogglePause: () => void;
   onSkipReplay: () => void;
+  onCycleReplayAngle?: () => void;
 }
 
 function fmtClock(sec: number): string {
@@ -36,6 +37,7 @@ export function MatchHud({
   onToggleFullscreen,
   onTogglePause,
   onSkipReplay,
+  onCycleReplayAngle,
 }: MatchHudProps) {
   const showPen = hud.phase === 'PEN_SHOOT' || hud.mode === 'PENALTY';
   const showRadar = !showPen && hud.mode !== 'DEMO';
@@ -281,10 +283,28 @@ export function MatchHud({
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0 z-30">
           {hud.isReplay ? (
-            <div className="pointer-events-auto flex items-center gap-2.5">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
               <div className="clip-tag bg-rose-600/95 px-3.5 py-1.5 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
                 REPLAY
               </div>
+              {onCycleReplayAngle && (
+                <button
+                  type="button"
+                  data-testid="replay-angle-btn"
+                  onClick={onCycleReplayAngle}
+                  className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/92 hover:bg-sky-500 text-white hover:text-[#04130d] border border-sky-400/40 px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  {hud.replayAngle === 'SIDELINE'
+                    ? 'Sideline'
+                    : hud.replayAngle === 'DRONE'
+                      ? 'Drone'
+                      : hud.replayAngle === 'BROADCAST'
+                        ? 'TV'
+                        : 'Auto'}{' '}
+                  · V
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onSkipReplay}

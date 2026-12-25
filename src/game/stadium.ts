@@ -1,11 +1,19 @@
 import * as THREE from 'three';
 import { FW, FH, GD, GH, GW, HH, PBH, PBT } from './physics';
-import { C, type StadiumMood } from './types';
+import { C, type ShadowQuality, type StadiumMood, type TextureDetail } from './types';
 
 const WS = 0.04;
 const PBW = C.field.pbw;
 const PSPOT = 148;
 const PR = 7.5;
+
+export interface StadiumGraphicsOptions {
+  shadowQual: ShadowQuality;
+  texDetail: TextureDetail;
+  isSoftwareGl: boolean;
+  maxAniso: number;
+  maxTexSize?: number;
+}
 
 export interface StadiumBundle {
   sun: THREE.DirectionalLight;
@@ -20,201 +28,329 @@ export interface StadiumBundle {
   crowd: THREE.InstancedMesh;
   crowdData: { x: number; y: number; z: number; ph: number; sy: number }[];
   applyMood: (mood: StadiumMood) => void;
+  applyGraphics: (opts: StadiumGraphicsOptions) => void;
   flashGoal: (colorHex: number) => void;
   updateAtmosphere: (t: number, cheer: number) => void;
   updateOcclusion: (camX: number, camY: number, camZ: number, targetX: number, targetZ: number, camPreset: string) => void;
 }
 
+function getTargetAniso(texDetail: TextureDetail, maxAniso: number): number {
+  const safeMax = Math.max(1, maxAniso || 4);
+  if (texDetail === 'Std') return Math.min(2, safeMax);
+  if (texDetail === 'Sharp') return Math.min(8, safeMax);
+  return Math.min(16, safeMax);
+}
+
 function createPitchTextures(maxAniso: number): {
   map: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
 } {
+  // Crisp 2048x1280 UEFA-grade ryegrass diffuse map (stays sharp at both wide Broadcast & low Dynamic Tele angles)
+  const W = 2048;
+  const H = 1280;
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 640;
+  c.width = W;
+  c.height = H;
   const g = c.getContext('2d')!;
 
-  // Natural authentic UEFA stadium ryegrass (deep matte emerald, never overly bright or neon)
+  // Deep authentic mowed ryegrass stripes
   for (let i = 0; i < 16; i++) {
-    g.fillStyle = i & 1 ? '#1e5c33' : '#164928';
-    g.fillRect(i * 64, 0, 65, 640);
+    g.fillStyle = i & 1 ? '#206338' : '#164b29';
+    g.fillRect(i * (W / 16), 0, W / 16 + 1, H);
   }
-  // Delicate cross-cut mow sheen
+  // Cross-cut sheen bands
   for (let j = 0; j < 10; j++) {
-    g.fillStyle = j & 1 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.032)';
-    g.fillRect(0, j * 64, 1024, 64);
+    g.fillStyle = j & 1 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.036)';
+    g.fillRect(0, j * (H / 10), W, H / 10);
   }
-  // Subtle fine horizontal mower brush lines (thin natural texture)
-  for (let y = 0; y < 640; y += 4) {
-    g.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.012)' : 'rgba(0,0,0,0.016)';
-    g.fillRect(0, y, 1024, 1);
-  }
-
-  // Fine organic grass-blade & soil grain (delicate, visible up close without visual noise)
-  for (let i = 0; i < 9000; i++) {
-    const px = Math.random() * 1024;
-    const py = Math.random() * 640;
-    const mod = i % 5;
-    g.fillStyle =
-      mod === 0
-        ? 'rgba(186,214,172,0.045)'
-        : mod === 1
-          ? 'rgba(128,118,68,0.042)'
-          : mod === 2
-            ? 'rgba(6,24,11,0.095)'
-            : 'rgba(18,52,26,0.065)';
-    g.fillRect(px, py, mod === 0 ? 1 : 2, mod === 2 ? 2 : 1);
+  // Subtle mower brush micro-stripes
+  for (let y = 0; y < H; y += 4) {
+    g.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.015)' : 'rgba(0,0,0,0.018)';
+    g.fillRect(0, y, W, 1.5);
   }
 
-  // Subtle natural turf wear around goalmouths, penalty spots & center circle
+  // Deterministic pseudo-random grass-blade grain (sharp, rich, never muddy)
+  let seed = 1337;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 34000; i++) {
+    const px = rnd() * W;
+    const py = rnd() * H;
+    const mod = i % 6;
+    if (mod === 0) {
+      g.fillStyle = 'rgba(196,228,176,0.052)';
+      g.fillRect(px, py, 1.5, 3);
+    } else if (mod === 1) {
+      g.fillStyle = 'rgba(132,122,70,0.045)';
+      g.fillRect(px, py, 2, 1.5);
+    } else if (mod === 2) {
+      g.fillStyle = 'rgba(5,22,10,0.11)';
+      g.fillRect(px, py, 2, 3);
+    } else if (mod === 3) {
+      g.fillStyle = 'rgba(42,112,56,0.07)';
+      g.fillRect(px, py, 1.5, 2.5);
+    } else {
+      g.fillStyle = 'rgba(14,44,22,0.075)';
+      g.fillRect(px, py, 2, 2);
+    }
+  }
+
+  // Subtle turf wear patches near goalmouths, penalty spots & center circle
+  const sx = W / FW;
+  const sy = H / FH;
   const wear = (x: number, y: number, r: number, a = 0.16) => {
-    const gr = g.createRadialGradient(x, y, 4, x, y, r);
-    gr.addColorStop(0, `rgba(118,102,56,${a})`);
-    gr.addColorStop(1, 'rgba(118,102,56,0)');
+    const gr = g.createRadialGradient(x, y, 6, x, y, r);
+    gr.addColorStop(0, `rgba(116,96,52,${a})`);
+    gr.addColorStop(0.55, `rgba(92,84,46,${a * 0.45})`);
+    gr.addColorStop(1, 'rgba(92,84,46,0)');
     g.fillStyle = gr;
     g.beginPath();
     g.arc(x, y, r, 0, Math.PI * 2);
     g.fill();
   };
-  wear(42, 320, 68, 0.24);
-  wear(982, 320, 68, 0.24);
-  wear(512, 320, 34, 0.14);
-  wear(148 * (1024 / FW), 320, 18, 0.18);
-  wear(1024 - 148 * (1024 / FW), 320, 18, 0.18);
+  wear(84, H / 2, 132, 0.25);
+  wear(W - 84, H / 2, 132, 0.25);
+  wear(W / 2, H / 2, 68, 0.14);
+  wear(PSPOT * sx, H / 2, 34, 0.2);
+  wear(W - PSPOT * sx, H / 2, 34, 0.2);
 
-  // Crisp realistic off-white chalk markings (high contrast without glowing glare)
-  const sx = 1024 / FW;
-  const sy = 640 / FH;
-  g.strokeStyle = 'rgba(240, 244, 238, 0.9)';
-  g.fillStyle = 'rgba(240, 244, 238, 0.94)';
-  g.lineWidth = 4.4;
+  // Crisp realistic off-white chalk markings
+  g.strokeStyle = 'rgba(242, 246, 240, 0.92)';
+  g.fillStyle = 'rgba(242, 246, 240, 0.95)';
+  g.lineWidth = 8.4;
 
-  g.strokeRect(5, 5, 1014, 630);
-  // Technical-area coaching boxes along north touchline edge (inside texture, zero draw calls)
+  g.strokeRect(10, 10, W - 20, H - 20);
+  // Technical-area coaching boxes along north touchline edge
   g.save();
-  g.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-  g.lineWidth = 2;
-  g.setLineDash([6, 4]);
-  g.strokeRect(300, 1, 130, 11);
-  g.strokeRect(594, 1, 130, 11);
+  g.strokeStyle = 'rgba(255, 255, 255, 0.56)';
+  g.lineWidth = 3.8;
+  g.setLineDash([12, 8]);
+  g.strokeRect(600, 2, 260, 22);
+  g.strokeRect(1188, 2, 260, 22);
   g.restore();
 
   // Halfway line
   g.beginPath();
-  g.moveTo(512, 5);
-  g.lineTo(512, 635);
+  g.moveTo(W / 2, 10);
+  g.lineTo(W / 2, H - 10);
   g.stroke();
   // Center circle & spot
   g.beginPath();
-  g.arc(512, 320, 110 * sx, 0, Math.PI * 2);
+  g.arc(W / 2, H / 2, 110 * sx, 0, Math.PI * 2);
   g.stroke();
   g.beginPath();
-  g.arc(512, 320, 6, 0, Math.PI * 2);
+  g.arc(W / 2, H / 2, 11.5, 0, Math.PI * 2);
   g.fill();
 
   // Penalty boxes
-  g.strokeRect(5, PBT * sy, PBW * sx, PBH * sy);
-  g.strokeRect(1019 - PBW * sx, PBT * sy, PBW * sx, PBH * sy);
+  g.strokeRect(10, PBT * sy, PBW * sx, PBH * sy);
+  g.strokeRect(W - 10 - PBW * sx, PBT * sy, PBW * sx, PBH * sy);
 
   // Six-yard boxes
   const gbw = 82 * sx;
   const gbh = (GW + 78) * sy;
-  g.strokeRect(5, 320 - gbh / 2, gbw, gbh);
-  g.strokeRect(1019 - gbw, 320 - gbh / 2, gbw, gbh);
+  g.strokeRect(10, H / 2 - gbh / 2, gbw, gbh);
+  g.strokeRect(W - 10 - gbw, H / 2 - gbh / 2, gbw, gbh);
 
   // Penalty spots & D-arcs
   g.beginPath();
-  g.arc(PSPOT * sx, 320, 4.8, 0, Math.PI * 2);
+  g.arc(PSPOT * sx, H / 2, 9.2, 0, Math.PI * 2);
   g.fill();
   g.beginPath();
-  g.arc(1024 - PSPOT * sx, 320, 4.8, 0, Math.PI * 2);
+  g.arc(W - PSPOT * sx, H / 2, 9.2, 0, Math.PI * 2);
   g.fill();
 
   const arcA = Math.acos((PBW - PSPOT) / 92);
   g.beginPath();
-  g.arc(PSPOT * sx, 320, 92 * sx, -arcA, arcA);
+  g.arc(PSPOT * sx, H / 2, 92 * sx, -arcA, arcA);
   g.stroke();
   g.beginPath();
-  g.arc(1024 - PSPOT * sx, 320, 92 * sx, Math.PI - arcA, Math.PI + arcA);
+  g.arc(W - PSPOT * sx, H / 2, 92 * sx, Math.PI - arcA, Math.PI + arcA);
   g.stroke();
 
   // Corner arcs
-  const cr = 16;
+  const cr = 32;
   g.beginPath();
-  g.arc(5, 5, cr, 0, Math.PI / 2);
+  g.arc(10, 10, cr, 0, Math.PI / 2);
   g.stroke();
   g.beginPath();
-  g.arc(1019, 5, cr, Math.PI / 2, Math.PI);
+  g.arc(W - 10, 10, cr, Math.PI / 2, Math.PI);
   g.stroke();
   g.beginPath();
-  g.arc(5, 635, cr, -Math.PI / 2, 0);
+  g.arc(10, H - 10, cr, -Math.PI / 2, 0);
   g.stroke();
   g.beginPath();
-  g.arc(1019, 635, cr, Math.PI, Math.PI * 1.5);
+  g.arc(W - 10, H - 10, cr, Math.PI, Math.PI * 1.5);
   g.stroke();
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = Math.min(8, maxAniso);
 
-  // Procedural bump map for subtle tactile turf blade micro-relief
+  // Tiled 512x512 tangent-space grass normal map (linear colorSpace!)
+  const NS = 256;
+  const hData = new Float32Array(NS * NS);
+  let nSeed = 4242;
+  const nRnd = () => {
+    nSeed = (nSeed * 16807) % 2147483647;
+    return (nSeed - 1) / 2147483646;
+  };
+  for (let i = 0; i < NS * NS; i++) {
+    const x = i % NS;
+    const y = (i / NS) | 0;
+    const mower = Math.sin((y / NS) * Math.PI * 2 * 16) * 0.14;
+    const blade = (nRnd() - 0.5) * 0.86;
+    const tuft = Math.sin(x * 0.35 + y * 0.12) * 0.08;
+    hData[i] = mower + blade + tuft;
+  }
+  const nc = document.createElement('canvas');
+  nc.width = NS;
+  nc.height = NS;
+  const ng = nc.getContext('2d')!;
+  const nImg = ng.createImageData(NS, NS);
+  const strength = 1.9;
+  for (let y = 0; y < NS; y++) {
+    const ym = (y - 1 + NS) % NS;
+    const yp = (y + 1) % NS;
+    for (let x = 0; x < NS; x++) {
+      const xm = (x - 1 + NS) % NS;
+      const xp = (x + 1) % NS;
+      const dx = (hData[y * NS + xp] - hData[y * NS + xm]) * strength;
+      const dy = (hData[yp * NS + x] - hData[ym * NS + x]) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+      const off = (y * NS + x) * 4;
+      nImg.data[off] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[off + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      nImg.data[off + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      nImg.data[off + 3] = 255;
+    }
+  }
+  ng.putImageData(nImg, 0, 0);
+  const normalMap = new THREE.CanvasTexture(nc);
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(18, 11);
+  normalMap.anisotropy = Math.min(8, maxAniso);
+
+  // Linear roughnessMap: dewy mow-stripe sheen variation (0.76..0.96, authentic matte turf with subtle light play)
+  const rc = document.createElement('canvas');
+  rc.width = 512;
+  rc.height = 320;
+  const rg = rc.getContext('2d')!;
+  for (let i = 0; i < 16; i++) {
+    const v = i & 1 ? 208 : 232; // ~0.81 vs ~0.91 roughness
+    rg.fillStyle = `rgb(${v},${v},${v})`;
+    rg.fillRect(i * 32, 0, 33, 320);
+  }
+  for (let i = 0; i < 5200; i++) {
+    const v = 196 + Math.floor(nRnd() * 48);
+    rg.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    rg.fillRect(nRnd() * 512, nRnd() * 320, 2, 2);
+  }
+  // Slightly drier (rougher) worn goalmouths & penalty spots
+  const drySpot = (x: number, y: number, r: number) => {
+    const gr = rg.createRadialGradient(x, y, 3, x, y, r);
+    gr.addColorStop(0, 'rgba(248,248,248,0.85)');
+    gr.addColorStop(1, 'rgba(248,248,248,0)');
+    rg.fillStyle = gr;
+    rg.beginPath();
+    rg.arc(x, y, r, 0, Math.PI * 2);
+    rg.fill();
+  };
+  drySpot(22, 160, 36);
+  drySpot(490, 160, 36);
+  drySpot(256, 160, 18);
+
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.anisotropy = Math.min(8, maxAniso);
+
+  return { map, normalMap, roughnessMap };
+}
+
+function createBallMaps(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const g = c.getContext('2d')!;
+
   const bc = document.createElement('canvas');
-  bc.width = 256;
+  bc.width = 512;
   bc.height = 256;
   const bg = bc.getContext('2d')!;
-  bg.fillStyle = '#808080';
-  bg.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 8000; i++) {
-    const v = 90 + Math.floor(Math.random() * 80);
-    bg.fillStyle = `rgb(${v},${v},${v})`;
-    bg.fillRect(Math.random() * 256, Math.random() * 256, 1, 2 + (i & 1));
-  }
-  const bumpMap = new THREE.CanvasTexture(bc);
-  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(14, 9);
 
+  g.fillStyle = '#f8fafc';
+  g.fillRect(0, 0, 512, 256);
+  bg.fillStyle = '#d4d4d4';
+  bg.fillRect(0, 0, 512, 256);
+
+  // Subtle leather pebble grain
+  for (let i = 0; i < 4200; i++) {
+    const px = (i * 73) % 512;
+    const py = ((i * 197) + ((i * 13) % 31)) % 256;
+    g.fillStyle = i & 1 ? 'rgba(15,23,42,0.035)' : 'rgba(255,255,255,0.06)';
+    g.fillRect(px, py, 2, 2);
+  }
+
+  // Modern tournament geometric star panels + recessed seam lines
+  const pts: [number, number][] = [
+    [64, 64],
+    [192, 64],
+    [320, 64],
+    [448, 64],
+    [128, 192],
+    [256, 192],
+    [384, 192],
+    [0, 192],
+    [512, 192],
+    [256, 128],
+  ];
+  pts.forEach(([x, y]) => {
+    g.fillStyle = '#0f172a';
+    g.beginPath();
+    g.arc(x, y, 28, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = 'rgba(248,250,252,0.35)';
+    g.lineWidth = 2.5;
+    g.stroke();
+
+    bg.strokeStyle = '#383838';
+    bg.lineWidth = 5;
+    bg.beginPath();
+    bg.arc(x, y, 28, 0, Math.PI * 2);
+    bg.stroke();
+  });
+
+  // Crisp emerald accent seams
+  g.strokeStyle = '#10b981';
+  g.lineWidth = 5.5;
+  g.beginPath();
+  g.moveTo(0, 128);
+  g.lineTo(512, 128);
+  g.stroke();
+  bg.strokeStyle = '#282828';
+  bg.lineWidth = 6;
+  bg.beginPath();
+  bg.moveTo(0, 128);
+  bg.lineTo(512, 128);
+  bg.stroke();
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = Math.min(8, maxAniso);
+
+  const bumpMap = new THREE.CanvasTexture(bc);
+  bumpMap.anisotropy = Math.min(4, maxAniso);
   return { map, bumpMap };
 }
 
 function createBallTexture(maxAniso: number): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#f8fafc';
-  g.fillRect(0, 0, 256, 128);
-
-  // Modern tournament geometric star panels
-  g.fillStyle = '#0f172a';
-  const pts: [number, number][] = [
-    [32, 32],
-    [96, 32],
-    [160, 32],
-    [224, 32],
-    [64, 96],
-    [128, 96],
-    [192, 96],
-    [0, 96],
-    [256, 96],
-    [128, 64],
-  ];
-  pts.forEach(([x, y]) => {
-    g.beginPath();
-    g.arc(x, y, 14, 0, Math.PI * 2);
-    g.fill();
-  });
-  // Crisp emerald accent seams
-  g.strokeStyle = '#10b981';
-  g.lineWidth = 3;
-  g.beginPath();
-  g.moveTo(0, 64);
-  g.lineTo(256, 64);
-  g.stroke();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, maxAniso);
-  return tex;
+  return createBallMaps(maxAniso).map;
 }
 
 function createAdBoardTexture(): THREE.CanvasTexture {
@@ -289,15 +425,17 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   const sun = new THREE.DirectionalLight(0xfff6e0, 1.9);
   sun.position.set(18, 42, 22);
   sun.castShadow = !isSoftwareGl;
-  sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.bias = -0.0005;
-  sun.shadow.normalBias = 0.025;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.bias = -0.00035;
+  sun.shadow.normalBias = 0.02;
+  sun.shadow.radius = 2.0;
   {
     const sc = sun.shadow.camera;
-    sc.left = -28;
-    sc.right = 28;
-    sc.top = 22;
-    sc.bottom = -22;
+    // Covers full pitch width/depth (64x40) including corners and goalmouths without clipping
+    sc.left = -35;
+    sc.right = 35;
+    sc.top = 24;
+    sc.bottom = -24;
     sc.near = 2;
     sc.far = 120;
     sc.updateProjectionMatrix();
@@ -309,16 +447,17 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   rim.position.set(-34, 24, -28);
   scene.add(rim);
 
-  // Pitch surface (low envMapIntensity keeps matte grass rich and deep instead of washing out under studio reflections)
-  const { map: pitchMap, bumpMap: pitchBump } = createPitchTextures(maxAniso);
+  // Pitch surface: 2048x1280 diffuse + tiled linear normalMap + dewy mow-stripe roughnessMap
+  const { map: pitchMap, normalMap: pitchNormal, roughnessMap: pitchRough } = createPitchTextures(maxAniso);
   const pitchMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: pitchMap,
-    bumpMap: pitchBump,
-    bumpScale: 0.052,
-    roughness: 0.94,
+    normalMap: pitchNormal,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughnessMap: pitchRough,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.22,
+    envMapIntensity: 0.24,
   });
   const pitchMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(FW * WS, FH * WS),
@@ -504,9 +643,9 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     }
   });
 
-  // Towering floodlight masts + soft local lamp glow halos (never wash out pitch)
+  // Towering floodlight masts + HDR lamp bulbs for crisp selective bloom
   const mastMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.42, metalness: 0.78 });
-  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfffce8 });
+  const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.54, 1.38), toneMapped: false });
   const haloCanvas = document.createElement('canvas');
   haloCanvas.width = 64;
   haloCanvas.height = 128;
@@ -692,8 +831,9 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
       coneMat.opacity = 0.28;
       floodCones.forEach((c) => (c.visible = true));
       floodBulbs.forEach((b) => (b.material = bulbMat));
-      adMat.emissiveIntensity = 0.82;
-      pitchMat.color.setHex(0x9bb2a6);
+      bulbMat.color.setRGB(1.65, 1.58, 1.42);
+      adMat.emissiveIntensity = 1.02;
+      pitchMat.color.setHex(0xa8c0b4);
       apronMat.color.setHex(0x081c11);
       outerMat.color.setHex(0x060e19);
     } else if (mood === 'Dusk') {
@@ -709,8 +849,9 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
       rim.intensity = 0.78;
       coneMat.opacity = 0.16;
       floodCones.forEach((c) => (c.visible = true));
-      adMat.emissiveIntensity = 0.58;
-      pitchMat.color.setHex(0xd6ad86);
+      bulbMat.color.setRGB(1.42, 1.24, 1.02);
+      adMat.emissiveIntensity = 0.76;
+      pitchMat.color.setHex(0xdcb48d);
       apronMat.color.setHex(0x162115);
       outerMat.color.setHex(0x1d1428);
     } else {
@@ -725,8 +866,9 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
       rim.color.setHex(0xb8e4fb);
       rim.intensity = 0.42;
       floodCones.forEach((c) => (c.visible = false));
-      adMat.emissiveIntensity = 0.18;
-      pitchMat.color.setHex(0xc8d8be);
+      bulbMat.color.setRGB(0.88, 0.9, 0.94);
+      adMat.emissiveIntensity = 0.24;
+      pitchMat.color.setHex(0xcdddc4);
       apronMat.color.setHex(0x153922);
       outerMat.color.setHex(0x213b31);
     }
@@ -746,7 +888,7 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     baseRimColor = mood === 'Night' ? 0x4b93f5 : mood === 'Dusk' ? 0x6f94f0 : 0xb8e4fb;
     baseRimInt = mood === 'Night' ? 0.85 : mood === 'Dusk' ? 0.78 : 0.42;
     baseConeOp = mood === 'Night' ? 0.28 : mood === 'Dusk' ? 0.16 : 0;
-    baseAdEmissive = mood === 'Night' ? 0.82 : mood === 'Dusk' ? 0.58 : 0.18;
+    baseAdEmissive = mood === 'Night' ? 1.02 : mood === 'Dusk' ? 0.76 : 0.24;
     baseRimColObj.setHex(baseRimColor);
   };
   captureMoodBaselines('Night');
@@ -836,6 +978,48 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     eastGroup.visible = !(camX > 22 || (camPreset === 'End-to-End' && camX > 10));
   };
 
+  let curShadowSize = 2048;
+  const applyGraphics = (opts: StadiumGraphicsOptions) => {
+    const useShadows = !opts.isSoftwareGl && opts.shadowQual !== 'Off';
+    sun.castShadow = useShadows;
+    if (useShadows) {
+      const capTex = Math.max(1024, opts.maxTexSize || 2048);
+      const targetSize =
+        opts.shadowQual === 'Med'
+          ? 1024
+          : opts.shadowQual === 'Ultra'
+            ? Math.min(4096, capTex)
+            : Math.min(2048, capTex);
+      sun.shadow.radius = opts.shadowQual === 'Med' ? 1.4 : opts.shadowQual === 'Ultra' ? 2.6 : 2.0;
+      if (targetSize !== curShadowSize) {
+        curShadowSize = targetSize;
+        if (sun.shadow.map) {
+          sun.shadow.map.dispose();
+          sun.shadow.map = null;
+        }
+        sun.shadow.mapSize.set(targetSize, targetSize);
+        sun.shadow.needsUpdate = true;
+      }
+    }
+
+    const aniso = getTargetAniso(opts.texDetail, opts.maxAniso);
+    const updateTex = (t: THREE.CanvasTexture) => {
+      if (t.anisotropy !== aniso) {
+        t.anisotropy = aniso;
+        t.needsUpdate = true;
+      }
+    };
+    updateTex(pitchMap);
+    updateTex(pitchNormal);
+    updateTex(pitchRough);
+    updateTex(adTex);
+    updateTex(seatTex);
+
+    const ns = opts.texDetail === 'Std' ? 0.2 : opts.texDetail === 'Ultra' ? 0.62 : 0.42;
+    pitchMat.normalScale.set(ns, ns);
+    pitchMat.envMapIntensity = opts.texDetail === 'Ultra' ? 0.28 : 0.24;
+  };
+
   return {
     sun,
     hemi,
@@ -849,10 +1033,11 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     crowd,
     crowdData,
     applyMood: applyMoodWithBaseline,
+    applyGraphics,
     flashGoal,
     updateAtmosphere,
     updateOcclusion,
   };
 }
 
-export { createBallTexture };
+export { createBallMaps, createBallTexture };

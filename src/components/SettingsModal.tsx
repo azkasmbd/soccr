@@ -1,16 +1,21 @@
 import { useState } from 'react';
-import { RotateCcw, Settings, X } from 'lucide-react';
+import { RotateCcw, Settings, Sparkles, Volume2, X } from 'lucide-react';
+import { COMMENTATOR } from '../game/commentary';
 import { AI_ASSIST_PRESETS } from '../game/physics';
 import {
   C,
   formatKey,
   MOOD_NAMES,
+  normalizeAudioConfig,
+  normalizeGraphicsConfig,
   PRESET_NAMES,
   type AIAssistLevel,
   type CameraPreset,
   type GameConfig,
   type KeyBindings,
+  type ShadowQuality,
   type StadiumMood,
+  type TextureDetail,
 } from '../game/types';
 
 interface SettingsModalProps {
@@ -45,11 +50,53 @@ export function SettingsModal({
   onResetKeys,
   onClose,
 }: SettingsModalProps) {
-  const [tab, setTab] = useState<'match' | 'controls'>('match');
+  const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
+  const gfx = normalizeGraphicsConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
     onUpdateConfig({ camP: preset, pitch: p.p, zoom: p.z, lerp: p.l });
+  };
+
+  const applyQualityPreset = (q: 'Low' | 'Medium' | 'High') => {
+    if (q === 'Low') {
+      onUpdateConfig({
+        qual: 'Low',
+        shadowQual: 'Off',
+        shd: false,
+        texDetail: 'Std',
+        bloom: false,
+        renderScale: 0.8,
+        prt: false,
+        trl: false,
+      });
+    } else if (q === 'Medium') {
+      onUpdateConfig({
+        qual: 'Medium',
+        shadowQual: 'Med',
+        shd: true,
+        texDetail: 'Sharp',
+        bloom: true,
+        bloomStr: 0.24,
+        bloomThr: 0.94,
+        renderScale: 0.9,
+        prt: true,
+        trl: true,
+      });
+    } else {
+      onUpdateConfig({
+        qual: 'High',
+        shadowQual: 'High',
+        shd: true,
+        texDetail: 'Sharp',
+        bloom: true,
+        bloomStr: 0.34,
+        bloomThr: 0.9,
+        renderScale: 1.0,
+        prt: true,
+        trl: true,
+      });
+    }
   };
 
   return (
@@ -74,24 +121,30 @@ export function SettingsModal({
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-white/10 bg-[#0a1320]">
-          {(['match', 'controls'] as const).map((t) => (
+        <div className="grid grid-cols-3 border-b border-white/10 bg-[#0a1320]">
+          {(
+            [
+              ['match', 'Match'],
+              ['graphics', 'Graphics'],
+              ['controls', 'Controls'],
+            ] as const
+          ).map(([id, label]) => (
             <button
-              key={t}
+              key={id}
               type="button"
-              onClick={() => setTab(t)}
-              className={`px-6 py-2.5 text-xs font-bold uppercase tracking-widest cursor-pointer transition-colors border-b-2 ${
-                tab === t
+              onClick={() => setTab(id)}
+              className={`px-2 sm:px-6 py-2.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider sm:tracking-widest cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+                tab === id
                   ? 'border-emerald-400 text-emerald-300'
                   : 'border-transparent text-slate-400 hover:text-white'
               }`}
             >
-              {t === 'match' ? 'Match & Visual' : 'Key Bindings'}
+              {label}
             </button>
           ))}
         </div>
 
-        <div className="modal-scroll overflow-y-auto p-6 flex flex-col gap-5">
+        <div className="modal-scroll overflow-y-auto p-4 sm:p-6 flex flex-col gap-5">
           {tab === 'match' ? (
             <>
               {/* Tactical AI Assist */}
@@ -249,77 +302,34 @@ export function SettingsModal({
                 </label>
               </div>
 
-              {/* Mood / Half Length / Quality */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Stadium</span>
-                  <div className="flex gap-1">
-                    {MOOD_NAMES.map((m: StadiumMood) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => onUpdateConfig({ mood: m })}
-                        className={`flex-1 py-1.5 text-xs font-bold border cursor-pointer ${
-                          cfg.mood === m
-                            ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                            : 'bg-[#0d1828] text-slate-300 border-white/15'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Half Length</span>
-                  <div className="flex gap-1">
-                    {[60, 180].map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => onUpdateConfig({ halfDur: sec })}
-                        className={`flex-1 py-1.5 text-xs font-bold border cursor-pointer ${
-                          cfg.halfDur === sec
-                            ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                            : 'bg-[#0d1828] text-slate-300 border-white/15'
-                        }`}
-                      >
-                        {sec / 60} min
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Quality</span>
-                  <div className="flex gap-1">
-                    {(['Low', 'Medium', 'High'] as const).map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => onUpdateConfig({ qual: q })}
-                        className={`flex-1 py-1.5 text-xs font-bold border cursor-pointer ${
-                          cfg.qual === q
-                            ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                            : 'bg-[#0d1828] text-slate-300 border-white/15'
-                        }`}
-                      >
-                        {q === 'Medium' ? 'Med' : q}
-                      </button>
-                    ))}
-                  </div>
+              {/* Half Length */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Half Length</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {[60, 180].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => onUpdateConfig({ halfDur: sec })}
+                      className={`py-2 text-xs font-bold border cursor-pointer ${
+                        cfg.halfDur === sec
+                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                          : 'bg-[#0d1828] text-slate-300 border-white/15'
+                      }`}
+                    >
+                      {sec / 60} min
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Toggles */}
+              {/* Gameplay UI Toggles */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                 {(
                   [
                     ['passGuide', 'Pass Guide Arc'],
                     ['allN', 'All Nameplates'],
                     ['ring', 'Active Ring'],
-                    ['shd', 'Dynamic Shadows'],
-                    ['prt', 'Turf & Confetti'],
-                    ['trl', 'Ball Flight Trail'],
                   ] as const
                 ).map(([k, label]) => (
                   <label
@@ -360,24 +370,379 @@ export function SettingsModal({
                 </div>
               </div>
 
-              {/* Audio Volume */}
-              <label className="flex flex-col gap-1 text-xs">
-                <div className="flex justify-between">
-                  <span className="font-bold uppercase tracking-widest text-slate-400">Audio Volume</span>
-                  <span className="font-display font-bold text-emerald-300 tabular-nums">
-                    {Math.round(cfg.vol * 100)}%
+              {/* Audio & Commentator Voice */}
+              <div
+                data-testid="audio-commentary-settings"
+                className="flex flex-col gap-3 p-3 bg-[#0d1828]/80 border border-white/12"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-emerald-300">
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Audio &amp; Commentator
+                  </span>
+                  <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cfg.mute}
+                      onChange={(e) => onUpdateConfig({ mute: e.target.checked })}
+                      className="accent-rose-400"
+                    />
+                    <span>Mute All</span>
+                  </label>
+                </div>
+
+                {/* SFX & Crowd Volume */}
+                <label className="flex flex-col gap-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="font-bold uppercase tracking-widest text-slate-400">
+                      SFX &amp; Crowd Volume
+                    </span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      {Math.round(cfg.vol * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={cfg.vol}
+                    onChange={(e) => onUpdateConfig({ vol: Number(e.target.value) })}
+                    className="pitch-slider"
+                  />
+                </label>
+
+                <div className="h-px bg-white/10" />
+
+                {/* Commentator Toggle + Test */}
+                {(() => {
+                  const audioCfg = normalizeAudioConfig(cfg);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-xs text-slate-200 font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="commentary-toggle"
+                            checked={audioCfg.commentary}
+                            onChange={(e) => onUpdateConfig({ commentary: e.target.checked })}
+                            className="accent-emerald-400"
+                          />
+                          <span>Male Commentator Voice</span>
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="commentary-test-btn"
+                          disabled={!audioCfg.commentary || cfg.mute}
+                          onClick={() => {
+                            COMMENTATOR.enabled = true;
+                            COMMENTATOR.volume = audioCfg.commentaryVol;
+                            COMMENTATOR.muted = cfg.mute;
+                            COMMENTATOR.setLanguage(audioCfg.commentaryLang);
+                            COMMENTATOR.unlock();
+                            COMMENTATOR.testVoice(audioCfg.commentaryLang);
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider border border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-400 hover:text-[#04130d] text-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          Test Voice
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+                          Commentary Language
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { id: 'en' as const, label: 'English' },
+                              { id: 'id' as const, label: 'Bahasa Indonesia' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-testid={`commentary-lang-${opt.id}`}
+                              disabled={!audioCfg.commentary}
+                              onClick={() => {
+                                onUpdateConfig({ commentaryLang: opt.id });
+                                COMMENTATOR.setLanguage(opt.id);
+                              }}
+                              className={`py-1.5 text-xs font-bold border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                audioCfg.commentaryLang === opt.id
+                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                                  : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="flex flex-col gap-1 text-xs">
+                        <div className="flex justify-between">
+                          <span className="font-bold uppercase tracking-widest text-slate-400">
+                            Commentator Volume
+                          </span>
+                          <span className="font-display font-bold text-emerald-300 tabular-nums">
+                            {Math.round(audioCfg.commentaryVol * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="commentary-vol-slider"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          disabled={!audioCfg.commentary}
+                          value={audioCfg.commentaryVol}
+                          onChange={(e) => onUpdateConfig({ commentaryVol: Number(e.target.value) })}
+                          className="pitch-slider disabled:opacity-40"
+                        />
+                      </label>
+                    </>
+                  );
+                })()}
+              </div>
+            </>
+          ) : tab === 'graphics' ? (
+            <>
+              {/* Quick Quality Preset & Stadium Atmosphere */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Quality Preset</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['Low', 'Medium', 'High'] as const).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => applyQualityPreset(q)}
+                        className={`py-2 text-xs font-bold border cursor-pointer ${
+                          cfg.qual === q
+                            ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                            : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
+                        }`}
+                      >
+                        {q === 'Medium' ? 'Med' : q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Stadium Mood</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {MOOD_NAMES.map((m: StadiumMood) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onUpdateConfig({ mood: m })}
+                        className={`py-2 text-xs font-bold border cursor-pointer ${
+                          cfg.mood === m
+                            ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                            : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Shadow Quality */}
+              <div className="flex flex-col gap-2 bg-[#0d1828] border border-white/15 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-widest text-slate-200">
+                    Shadow Resolution
+                  </span>
+                  <span className="font-display font-bold text-xs text-emerald-300 tabular-nums">
+                    {gfx.shadowQual === 'Off'
+                      ? 'Disabled'
+                      : gfx.shadowQual === 'Med'
+                        ? '1024px PCF'
+                        : gfx.shadowQual === 'High'
+                          ? '2048px PCF'
+                          : '4096px Max'}
                   </span>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={cfg.vol}
-                  onChange={(e) => onUpdateConfig({ vol: Number(e.target.value) })}
-                  className="pitch-slider"
-                />
-              </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['Off', 'Med', 'High', 'Ultra'] as ShadowQuality[]).map((sq) => (
+                    <button
+                      key={sq}
+                      type="button"
+                      onClick={() => onUpdateConfig({ shadowQual: sq, shd: sq !== 'Off' })}
+                      className={`py-2 text-xs font-bold border cursor-pointer ${
+                        gfx.shadowQual === sq
+                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                          : 'bg-[#08101c] text-slate-200 border-white/15 hover:border-white/40'
+                      }`}
+                    >
+                      {sq}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Texture Detail & Sharpness */}
+              <div className="flex flex-col gap-2 bg-[#0d1828] border border-white/15 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-widest text-slate-200">
+                    Texture & Normal Detail
+                  </span>
+                  <span className="font-display font-bold text-xs text-emerald-300">
+                    {gfx.texDetail === 'Std'
+                      ? '2x Aniso · Soft'
+                      : gfx.texDetail === 'Sharp'
+                        ? '8x Aniso · Crisp'
+                        : 'Max Aniso · Deep'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['Std', 'Sharp', 'Ultra'] as TextureDetail[]).map((td) => (
+                    <button
+                      key={td}
+                      type="button"
+                      onClick={() => onUpdateConfig({ texDetail: td })}
+                      className={`py-2 text-xs font-bold border cursor-pointer ${
+                        gfx.texDetail === td
+                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                          : 'bg-[#08101c] text-slate-200 border-white/15 hover:border-white/40'
+                      }`}
+                    >
+                      {td === 'Std' ? 'Standard' : td}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Controls anisotropic filtering, grass blade normal depth, and dew sheen across the 2048px pitch surface.
+                </p>
+              </div>
+
+              {/* Bloom Post-Processing Shader */}
+              <div className="flex flex-col gap-3 bg-[#0d1828] border border-emerald-400/25 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold uppercase tracking-widest text-emerald-300">
+                      Bloom Shader (Half-Res)
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={gfx.bloom}
+                      onChange={(e) => onUpdateConfig({ bloom: e.target.checked })}
+                      className="accent-emerald-400"
+                    />
+                    {gfx.bloom ? 'On' : 'Off'}
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className={`flex flex-col gap-1 text-xs ${gfx.bloom ? '' : 'opacity-45'}`}>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300 font-semibold">Bloom Strength</span>
+                      <span className="font-display font-bold text-emerald-300 tabular-nums">
+                        {gfx.bloomStr.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Bloom Strength"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={gfx.bloomStr}
+                      onChange={(e) => onUpdateConfig({ bloomStr: Number(e.target.value) })}
+                      className="pitch-slider"
+                    />
+                  </label>
+                  <label className={`flex flex-col gap-1 text-xs ${gfx.bloom ? '' : 'opacity-45'}`}>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300 font-semibold">Bloom Threshold</span>
+                      <span className="font-display font-bold text-emerald-300 tabular-nums">
+                        {gfx.bloomThr.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Bloom Threshold"
+                      min={0.55}
+                      max={1.15}
+                      step={0.01}
+                      value={gfx.bloomThr}
+                      onChange={(e) => onUpdateConfig({ bloomThr: Number(e.target.value) })}
+                      className="pitch-slider"
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  High threshold glows only floodlights & LED boards so the pitch stays crisp. Disable on low-end GPUs for maximum FPS.
+                </p>
+              </div>
+
+              {/* Exposure & Render Scale */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#0d1828] border border-white/15 p-3.5">
+                <label className="flex flex-col gap-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-300 font-semibold">ACES Exposure</span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      {gfx.exposure.toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="ACES Exposure"
+                    min={0.8}
+                    max={1.35}
+                    step={0.02}
+                    value={gfx.exposure}
+                    onChange={(e) => onUpdateConfig({ exposure: Number(e.target.value) })}
+                    className="pitch-slider"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-300 font-semibold">Render Scale (FPS)</span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      {Math.round(gfx.renderScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Render Scale"
+                    min={0.65}
+                    max={1.0}
+                    step={0.05}
+                    value={gfx.renderScale}
+                    onChange={(e) => onUpdateConfig({ renderScale: Number(e.target.value) })}
+                    className="pitch-slider"
+                  />
+                </label>
+              </div>
+
+              {/* Environmental VFX */}
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                {(
+                  [
+                    ['prt', 'Turf & Confetti'],
+                    ['trl', 'Ball Flight Trail'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <label
+                    key={k}
+                    className="flex items-center gap-2 bg-[#0d1828] border border-white/10 px-3 py-2 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={cfg[k]}
+                      onChange={(e) => onUpdateConfig({ [k]: e.target.checked })}
+                      className="accent-emerald-400"
+                    />
+                    <span className="text-slate-200 font-medium">{label}</span>
+                  </label>
+                ))}
+              </div>
             </>
           ) : (
             <div className="flex flex-col gap-4">

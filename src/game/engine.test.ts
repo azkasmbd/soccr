@@ -45,8 +45,16 @@ import {
   topicLobbyRoom,
   topicRoomMeta,
 } from './mqttWss';
+import { buildCommentarySpec, pickMaleVoice, shouldSpeakCommentary } from './commentary';
+import {
+  buildMatchReport,
+  computePlayerRating,
+  createEmptyPlayerStats,
+  predictMatchWinner,
+} from './matchStats';
+import { computeReplayCameraPose, resolveReplayAngle } from './replayCam';
 import { fieldToRadar } from './radar';
-import { DEFAULT_TEAMS } from './types';
+import { DEFAULT_CONFIG, DEFAULT_TEAMS, normalizeAudioConfig, normalizeGraphicsConfig } from './types';
 
 function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
   return {
@@ -638,5 +646,201 @@ test('standing steal reach aligns cleanly with player collision separation dista
   assert.equal(canAttemptStandSteal(60, 62, true), false);
 });
 
+test('normalizeGraphicsConfig clamps shader ranges and migrates legacy shd flag cleanly', () => {
+  const legacyOff = normalizeGraphicsConfig({ shd: false });
+  assert.equal(legacyOff.shadowQual, 'Off');
+  assert.equal(legacyOff.texDetail, DEFAULT_CONFIG.texDetail);
+  assert.equal(legacyOff.bloom, DEFAULT_CONFIG.bloom);
+
+  const clamped = normalizeGraphicsConfig({
+    shadowQual: 'Ultra',
+    texDetail: 'Ultra',
+    bloom: true,
+    bloomStr: 5.0,
+    bloomThr: 0.1,
+    exposure: 9.0,
+    renderScale: 0.2,
+  });
+  assert.equal(clamped.shadowQual, 'Ultra');
+  assert.equal(clamped.texDetail, 'Ultra');
+  assert.equal(clamped.bloomStr, 1.0);
+  assert.equal(clamped.bloomThr, 0.55);
+  assert.equal(clamped.exposure, 1.35);
+  assert.equal(clamped.renderScale, 0.65);
+});
+
+test('CLOUD_MQTT_BROKERS puts port-443 reliable relay first and EMQX backup last', () => {
+  assert.ok(CLOUD_MQTT_BROKERS[0].url.includes('shiftr.io'), 'Primary broker must use port 443 shiftr.io');
+  assert.ok(CLOUD_MQTT_BROKERS[1].url.includes('hivemq'), 'Secondary broker must be HiveMQ');
+  assert.ok(
+    CLOUD_MQTT_BROKERS[CLOUD_MQTT_BROKERS.length - 1].url.includes('emqx'),
+    'Rate-limited EMQX must stay as final backup',
+  );
+});
+
+test('commentary builder names scorers, carded players, and final scores with priority interruption', () => {
+  const goal = buildCommentarySpec('goal', { player: 'Rafa', team: 'Metro FC' }, 0);
+  assert.ok(goal.text.includes('Rafa') && goal.text.includes('Metro FC'));
+  assert.equal(goal.priority, 100);
+
+  const header = buildCommentarySpec('goal_header', { player: 'Kiko', team: 'Lions' }, 0);
+  assert.ok(header.text.toLowerCase().includes('header') && header.text.includes('Kiko'));
+
+  const screamer = buildCommentarySpec('goal_long', { player: 'Vega' }, 0);
+  assert.ok(screamer.text.includes('Vega'));
+
+  const red = buildCommentarySpec('red', { player: 'Dante' }, 0);
+  assert.ok(red.text.includes('Dante') && red.priority >= 85);
+
+  const ft = buildCommentarySpec('fulltime', { homeTeam: 'Apex', awayTeam: 'Titan', homeScore: 3, awayScore: 1 }, 0);
+  assert.ok(ft.text.includes('Apex win!') && ft.text.includes('3 to 1'));
+
+  // Cooldown suppresses immediate duplicate event
+  assert.equal(shouldSpeakCommentary(45, 5000, 10_000, 8_000, false, 0), false);
+  // Goal interrupts lower-priority chatter even while speaking
+  assert.equal(shouldSpeakCommentary(100, 1800, 10_000, 1_000, true, 45), true);
+  // Low-priority line waits while speaking
+  assert.equal(shouldSpeakCommentary(42, 2000, 10_000, 1_000, true, 65), false);
+});
+
+test('replay director switches Broadcast -> Sideline -> Drone and keeps poses well-framed', () => {
+  assert.equal(resolveReplayAngle('AUTO', 0.1), 'BROADCAST');
+  assert.equal(resolveReplayAngle('AUTO', 0.5), 'SIDELINE');
+  assert.equal(resolveReplayAngle('AUTO', 0.85), 'DRONE');
+  assert.equal(resolveReplayAngle('SIDELINE', 0.1), 'SIDELINE');
+  assert.equal(resolveReplayAngle('DRONE', 0.9), 'DRONE');
+
+  const sidePose = computeReplayCameraPose('SIDELINE', 0.5, FW * 0.72, FH * 0.25, 10);
+  assert.equal(sidePose.angle, 'SIDELINE');
+  assert.ok(sidePose.cy < 4.5 && sidePose.cy > 1.5, 'Sideline camera must stay low near pitch level');
+  assert.ok(Math.abs(sidePose.cz) > 18, 'Sideline camera must sit outside the touchline edge');
+
+  const dronePose = computeReplayCameraPose('DRONE', 0.75, FW * 0.8, HH, 20);
+  assert.equal(dronePose.angle, 'DRONE');
+  assert.ok(dronePose.cy > 16, 'Drone angle must sweep high above the pitch');
+});
+
+test('normalizeAudioConfig clamps commentary volume and supplies defaults for legacy configs', () => {
+  const legacy = normalizeAudioConfig({});
+  assert.equal(legacy.commentary, DEFAULT_CONFIG.commentary);
+  assert.equal(legacy.commentaryVol, DEFAULT_CONFIG.commentaryVol);
+  assert.equal(legacy.commentaryLang, 'en');
+
+  const clamped = normalizeAudioConfig({ commentary: false, commentaryVol: 2.5, commentaryLang: 'id' });
+  assert.equal(clamped.commentary, false);
+  assert.equal(clamped.commentaryVol, 1);
+  assert.equal(clamped.commentaryLang, 'id');
+
+  const zero = normalizeAudioConfig({ commentary: true, commentaryVol: -0.4 });
+  assert.equal(zero.commentary, true);
+  assert.equal(zero.commentaryVol, 0);
+});
+
+test('pickMaleVoice always prefers male voices and requests baritone drop for female-only Indonesian fallback', () => {
+  const enVoices = [
+    { name: 'Microsoft Zira Desktop', lang: 'en-US' },
+    { name: 'Microsoft David Desktop', lang: 'en-US' },
+    { name: 'Daniel', lang: 'en-GB' },
+  ];
+  const enPick = pickMaleVoice(enVoices, 'en');
+  assert.equal(enPick.voice?.name, 'Daniel');
+  assert.equal(enPick.needsBaritoneDrop, false);
+
+  const idWithMale = [
+    { name: 'Damayanti', lang: 'id-ID' },
+    { name: 'Microsoft Ardi Online (Natural) - Indonesian (Indonesia)', lang: 'id-ID' },
+    { name: 'Daniel', lang: 'en-GB' },
+  ];
+  const idMalePick = pickMaleVoice(idWithMale, 'id');
+  assert.ok(idMalePick.voice?.name.includes('Ardi'));
+  assert.equal(idMalePick.needsBaritoneDrop, false);
+
+  const idFemaleOnly = [
+    { name: 'Damayanti', lang: 'id-ID' },
+    { name: 'Daniel', lang: 'en-GB' },
+  ];
+  const idFallback = pickMaleVoice(idFemaleOnly, 'id');
+  assert.equal(idFallback.voice?.name, 'Damayanti');
+  assert.equal(idFallback.needsBaritoneDrop, true);
+});
+
+test('Indonesian commentary covers goals, dribbles, live predictions, and fulltime MVP', () => {
+  const goal = buildCommentarySpec(
+    'goal',
+    { lang: 'id', player: 'Marselino', team: 'Indonesia', homeScore: 2, awayScore: 1, scoreState: 'lead' },
+    0,
+  );
+  assert.ok(goal.text.includes('Marselino') && goal.text.includes('Indonesia'));
+  assert.ok(goal.text.includes('unggul'));
+
+  const dribble = buildCommentarySpec('dribble_run', { lang: 'id', player: 'Vinicius', team: 'Brazil' }, 0);
+  assert.ok(dribble.text.includes('Vinicius'));
+
+  const pred = buildCommentarySpec(
+    'prediction',
+    { lang: 'id', favoredTeam: 'Indonesia', predictionReason: 'pressure' },
+    0,
+  );
+  assert.ok(pred.text.includes('Indonesia'));
+
+  const ft = buildCommentarySpec(
+    'fulltime',
+    { lang: 'id', homeTeam: 'Indonesia', awayTeam: 'Brazil', homeScore: 2, awayScore: 1, mvp: 'Romeny' },
+    0,
+  );
+  assert.ok(ft.text.includes('Indonesia') && ft.text.includes('Romeny'));
+});
+
+test('matchStats computes fair player ratings, MVP, possession %, and live winner predictions', () => {
+  const striker = createEmptyPlayerStats(6, 0, 6, 'Romeny', 13, 'FWD');
+  striker.goals = 2;
+  striker.assists = 1;
+  striker.shots = 4;
+  striker.passes = 6;
+  striker.possessionTime = 18;
+
+  const gk = createEmptyPlayerStats(0, 0, 1, 'Paes', 1, 'GK');
+  gk.saves = 4;
+  gk.passes = 5;
+
+  const redCardDef = createEmptyPlayerStats(8, 1, 1, 'Marquinhos', 3, 'DEF');
+  redCardDef.fouls = 3;
+  redCardDef.red = 1;
+
+  const starRating = computePlayerRating(striker, 2, 0, 'win');
+  const gkRating = computePlayerRating(gk, 2, 0, 'win');
+  const badRating = computePlayerRating(redCardDef, 0, 2, 'loss');
+  assert.ok(starRating > 8.8 && starRating <= 10, `Expected high star rating, got ${starRating}`);
+  assert.ok(gkRating >= 8.0, `Expected strong clean-sheet GK rating, got ${gkRating}`);
+  assert.ok(badRating < 5.5, `Expected low red-card rating, got ${badRating}`);
+
+  const report = buildMatchReport(
+    [striker, gk, redCardDef],
+    [2, 0],
+    [60, 40],
+    { sh: [5, 2], sv: [4, 2], fl: [1, 3], y: [0, 1], r: [0, 1], passOk: [11, 4] },
+  );
+  assert.deepEqual(report.teamStats.possessionPct, [60, 40]);
+  assert.equal(report.mvp?.name, 'Romeny');
+  assert.equal(report.mvp?.mvp, true);
+
+  const evenPred = predictMatchWinner({
+    homeScore: 1, awayScore: 1, homeShots: 3, awayShots: 3, homePossPct: 50, awayPossPct: 50, progress01: 0.4,
+  });
+  assert.equal(evenPred.favoredTeam, -1);
+  assert.equal(evenPred.reason, 'even');
+
+  const pressurePred = predictMatchWinner({
+    homeScore: 0, awayScore: 0, homeShots: 6, awayShots: 1, homePossPct: 68, awayPossPct: 32, progress01: 0.45,
+  });
+  assert.equal(pressurePred.favoredTeam, 0);
+  assert.equal(pressurePred.reason, 'pressure');
+
+  const latePred = predictMatchWinner({
+    homeScore: 1, awayScore: 2, homeShots: 4, awayShots: 4, homePossPct: 50, awayPossPct: 50, progress01: 0.85,
+  });
+  assert.equal(latePred.favoredTeam, 1);
+  assert.equal(latePred.reason, 'late');
+});
 
 

@@ -33,40 +33,201 @@ class SoundEngine {
   }
 
   kick(power = 0.6, driven = false): void {
-    const g = this.gain(0.26 + power * 0.28);
+    const g = this.gain(0.28 + power * 0.3);
     if (!g || !this.ctx) return;
     const t = this.ctx.currentTime;
     const pitchJitter = 0.92 + Math.random() * 0.16;
-    const o = this.ctx.createOscillator();
-    o.type = driven ? 'sawtooth' : 'triangle';
-    o.frequency.setValueAtTime((driven ? 210 : 165) * pitchJitter + power * 95, t);
-    o.frequency.exponentialRampToValueAtTime(38, t + (driven ? 0.14 : 0.11));
-    o.connect(g);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
-    o.start(t);
-    o.stop(t + 0.16);
+
+    // Deep leather body thump
+    const body = this.ctx.createOscillator();
+    body.type = driven ? 'sawtooth' : 'triangle';
+    body.frequency.setValueAtTime((driven ? 205 : 160) * pitchJitter + power * 95, t);
+    body.frequency.exponentialRampToValueAtTime(36, t + (driven ? 0.14 : 0.11));
+    const bodyFilter = this.ctx.createBiquadFilter();
+    bodyFilter.type = 'lowpass';
+    bodyFilter.frequency.setValueAtTime(driven ? 1200 : 780, t);
+    body.connect(bodyFilter);
+    bodyFilter.connect(g);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime((0.28 + power * 0.3) * this.volume, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    body.start(t);
+    body.stop(t + 0.17);
+
+    // Crisp boot-on-leather slap transient
+    if (this.noiseBuf) {
+      const ng = this.gain(0.14 + power * 0.2);
+      if (ng) {
+        const src = this.ctx.createBufferSource();
+        const flt = this.ctx.createBiquadFilter();
+        src.buffer = this.noiseBuf;
+        flt.type = 'bandpass';
+        flt.frequency.setValueAtTime((driven ? 2100 : 1450) * pitchJitter, t);
+        flt.Q.value = 1.4;
+        src.connect(flt);
+        flt.connect(ng);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.045 + power * 0.02);
+        src.start(t);
+        src.stop(t + 0.075);
+      }
+    }
   }
 
-  trap(): void {
-    const g = this.gain(0.14);
+  trap(intensity = 0.6): void {
+    const k = Math.max(0.25, Math.min(1.2, intensity));
+    const g = this.gain(0.13 + k * 0.09);
     if (!g || !this.ctx) return;
     const t = this.ctx.currentTime;
+    const jit = 0.9 + Math.random() * 0.2;
+
+    // Cushioned leather control knock
     const o = this.ctx.createOscillator();
-    o.frequency.setValueAtTime(140 * (0.92 + Math.random() * 0.16), t);
-    o.frequency.exponentialRampToValueAtTime(55, t + 0.055);
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(125 * jit + k * 30, t);
+    o.frequency.exponentialRampToValueAtTime(48, t + 0.055);
     o.connect(g);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
     o.start(t);
-    o.stop(t + 0.075);
+    o.stop(t + 0.08);
+
+    // Subtle soft boot/turf brush on receive
+    if (this.noiseBuf) {
+      const ng = this.gain(0.065 + k * 0.05);
+      if (ng) {
+        const src = this.ctx.createBufferSource();
+        const flt = this.ctx.createBiquadFilter();
+        src.buffer = this.noiseBuf;
+        flt.type = 'bandpass';
+        flt.frequency.setValueAtTime(980 * jit, t);
+        flt.Q.value = 1.8;
+        src.connect(flt);
+        flt.connect(ng);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+        src.start(t);
+        src.stop(t + 0.05);
+      }
+    }
+  }
+
+  /** Subtle foot-tap on the ball while dribbling at speed. */
+  dribble(speedNorm = 0.6): void {
+    const k = Math.max(0.2, Math.min(1, speedNorm));
+    const g = this.gain(0.045 + k * 0.055);
+    if (!g || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const jit = 0.88 + Math.random() * 0.24;
+    const o = this.ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(118 * jit, t);
+    o.frequency.exponentialRampToValueAtTime(46, t + 0.042);
+    o.connect(g);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    o.start(t);
+    o.stop(t + 0.055);
+  }
+
+  /** Cleat-on-grass running footstep (alternates slight pitch for left/right stride). */
+  footstep(sprint = false, intensity = 0.7): void {
+    if (!this.noiseBuf || !this.ctx) return;
+    const k = Math.max(0.2, Math.min(1.1, intensity));
+    const lvl = (sprint ? 0.082 : 0.052) * k;
+    const g = this.gain(lvl);
+    if (!g) return;
+    const t = this.ctx.currentTime;
+    const jit = 0.86 + Math.random() * 0.28;
+
+    // Soft turf crunch
+    const src = this.ctx.createBufferSource();
+    const flt = this.ctx.createBiquadFilter();
+    src.buffer = this.noiseBuf;
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime((sprint ? 1150 : 820) * jit, t);
+    flt.frequency.exponentialRampToValueAtTime(340, t + 0.055);
+    flt.Q.value = 1.1;
+    src.connect(flt);
+    flt.connect(g);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(lvl * this.volume, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.068);
+    src.start(t);
+    src.stop(t + 0.075);
+
+    // Subtle heel thud when sprinting hard
+    if (sprint) {
+      const hg = this.gain(0.032 * k);
+      if (hg) {
+        const o = this.ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(84 * jit, t);
+        o.frequency.exponentialRampToValueAtTime(36, t + 0.045);
+        o.connect(hg);
+        hg.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+        o.start(t);
+        o.stop(t + 0.055);
+      }
+    }
+  }
+
+  /** Crisp goalkeeper glove slap / parry impact. */
+  gloveSave(hard = false): void {
+    const g = this.gain(hard ? 0.24 : 0.16);
+    if (!g || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.noiseBuf) {
+      const src = this.ctx.createBufferSource();
+      const flt = this.ctx.createBiquadFilter();
+      src.buffer = this.noiseBuf;
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(hard ? 1900 : 1350, t);
+      flt.Q.value = 1.5;
+      src.connect(flt);
+      flt.connect(g);
+      g.gain.exponentialRampToValueAtTime(0.001, t + (hard ? 0.09 : 0.06));
+      src.start(t);
+      src.stop(t + 0.1);
+    }
+    const tg = this.gain(hard ? 0.2 : 0.12);
+    if (tg) {
+      const o = this.ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(hard ? 150 : 120, t);
+      o.frequency.exponentialRampToValueAtTime(42, t + 0.08);
+      o.connect(tg);
+      tg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      o.start(t);
+      o.stop(t + 0.1);
+    }
+  }
+
+  /** Subtle nylon net swish when the ball ripples the goal netting. */
+  netSwish(): void {
+    if (!this.noiseBuf || !this.ctx) return;
+    const g = this.gain(0.14);
+    if (!g) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    const flt = this.ctx.createBiquadFilter();
+    src.buffer = this.noiseBuf;
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(2200, t);
+    flt.frequency.exponentialRampToValueAtTime(680, t + 0.22);
+    flt.Q.value = 0.9;
+    src.connect(flt);
+    flt.connect(g);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.14 * this.volume, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    src.start(t);
+    src.stop(t + 0.28);
   }
 
   bump(): void {
-    const g = this.gain(0.16);
+    const g = this.gain(0.17);
     if (!g || !this.ctx) return;
     const t = this.ctx.currentTime;
     const o = this.ctx.createOscillator();
     o.type = 'triangle';
-    o.frequency.setValueAtTime(95, t);
+    o.frequency.setValueAtTime(98, t);
     o.frequency.exponentialRampToValueAtTime(34, t + 0.085);
     o.connect(g);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
@@ -78,18 +239,18 @@ class SoundEngine {
     const g = this.gain(0.36);
     if (!g || !this.ctx) return;
     const t = this.ctx.currentTime;
-    [420, 685, 1140].forEach((f, i) => {
+    [420, 685, 1140, 1680].forEach((f, i) => {
       if (!this.ctx) return;
       const o = this.ctx.createOscillator();
       const og = this.ctx.createGain();
       o.type = i ? 'sine' : 'square';
       o.frequency.setValueAtTime(f, t);
       og.gain.setValueAtTime(0.35 / (i + 1), t);
-      og.gain.exponentialRampToValueAtTime(0.001, t + 0.44);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
       o.connect(og);
       og.connect(g);
       o.start(t);
-      o.stop(t + 0.46);
+      o.stop(t + 0.5);
     });
   }
 
@@ -125,25 +286,28 @@ class SoundEngine {
 
   tackle(): void {
     if (!this.noiseBuf || !this.ctx) return;
-    const g = this.gain(0.19);
+    const g = this.gain(0.22);
     if (!g) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     const flt = this.ctx.createBiquadFilter();
     src.buffer = this.noiseBuf;
     flt.type = 'bandpass';
-    flt.frequency.setValueAtTime(920, t);
-    flt.frequency.exponentialRampToValueAtTime(300, t + 0.26);
+    flt.frequency.setValueAtTime(1180, t);
+    flt.frequency.exponentialRampToValueAtTime(290, t + 0.28);
+    flt.Q.value = 0.85;
     src.connect(flt);
     flt.connect(g);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.22 * this.volume, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
     src.start(t);
-    src.stop(t + 0.3);
+    src.stop(t + 0.32);
   }
 
   roar(dur = 2.4): void {
     if (!this.noiseBuf || !this.ctx) return;
-    const g = this.gain(0.24);
+    const g = this.gain(0.22);
     if (!g) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
@@ -151,11 +315,11 @@ class SoundEngine {
     src.buffer = this.noiseBuf;
     src.loop = true;
     flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(580, t);
-    flt.frequency.linearRampToValueAtTime(1450, t + 0.32);
+    flt.frequency.setValueAtTime(620, t);
+    flt.frequency.linearRampToValueAtTime(1650, t + 0.32);
     flt.frequency.exponentialRampToValueAtTime(480, t + dur);
     g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(0.24 * this.volume, t + 0.18);
+    g.gain.linearRampToValueAtTime(0.22 * this.volume, t + 0.2);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     src.connect(flt);
     flt.connect(g);
