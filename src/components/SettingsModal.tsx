@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { RotateCcw, Settings, Sparkles, Volume2, X } from 'lucide-react';
+import { SFX } from '../game/audio';
 import { COMMENTATOR } from '../game/commentary';
 import { AI_ASSIST_PRESETS } from '../game/physics';
 import {
@@ -8,6 +9,7 @@ import {
   MOOD_NAMES,
   normalizeAudioConfig,
   normalizeBetaPosture,
+  normalizeBetaRealisticShooting,
   normalizeGraphicsConfig,
   PRESET_NAMES,
   type AIAssistLevel,
@@ -54,6 +56,7 @@ export function SettingsModal({
   const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
   const gfx = normalizeGraphicsConfig(cfg);
   const betaProPosture = normalizeBetaPosture(cfg);
+  const betaRealisticShooting = normalizeBetaRealisticShooting(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
@@ -211,6 +214,38 @@ export function SettingsModal({
                 </div>
                 <p className="text-[11px] text-slate-300/85 leading-snug">
                   Enables dynamic stride banking, counter-rotating spine &amp; 85° arm swing, head scanning (±65°), Power/Finesse/Chip/Low-Driven/Volley kicks, Magnus &amp; Knuckleball aerodynamics, skill moves, shielding &amp; adaptive GK saves.
+                </p>
+              </div>
+
+              {/* Beta: Realistic Shooting Biomechanics & 3D Aerodynamics */}
+              <div
+                data-testid="beta-realistic-shooting-card"
+                className="flex flex-col gap-2.5 bg-[#0d1828] border border-cyan-400/35 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-cyan-400 text-[#04130d]">
+                      BETA
+                    </span>
+                    <span className="text-xs font-bold uppercase tracking-widest text-cyan-200 truncate">
+                      Realistic Shooting
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="beta-realistic-shooting-toggle"
+                    onClick={() => onUpdateConfig({ betaRealisticShooting: !betaRealisticShooting })}
+                    className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
+                      betaRealisticShooting
+                        ? 'bg-cyan-400 text-[#04130d] border-cyan-300'
+                        : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
+                    }`}
+                  >
+                    {betaRealisticShooting ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-300/85 leading-snug">
+                  1-button shooting (0.05–0.85s hold, double-tap &lt;0.25s Chip, 0.35s First-Time buffer, Pass fake shot): Inside Foot (Finesse ±82°), Instep Power/Knuckle (-48°), Trivela, Toe Poke, Backheel, Aerials, -11.2 m/s² 3D Magnus/drag, 0.62 skid bounce, 1.85 m/s² rolling friction, 0.80 post &amp; 92% net damping.
                 </p>
               </div>
 
@@ -455,6 +490,57 @@ export function SettingsModal({
                   const audioCfg = normalizeAudioConfig(cfg);
                   return (
                     <>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-xs text-slate-200 font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="crowd-toggle"
+                            checked={audioCfg.crowdEnabled}
+                            onChange={(e) => onUpdateConfig({ crowdEnabled: e.target.checked })}
+                            className="accent-emerald-400"
+                          />
+                          <span>Stadium Crowd &amp; Goal Roar</span>
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="crowd-test-btn"
+                          disabled={!audioCfg.crowdEnabled || cfg.mute}
+                          onClick={() => {
+                            SFX.crowdEnabled = true;
+                            SFX.crowdVol = audioCfg.crowdVol;
+                            SFX.muted = cfg.mute;
+                            SFX.testCrowdRoar();
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider border border-amber-400/45 bg-amber-500/15 hover:bg-amber-400 hover:text-[#090d14] text-amber-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          Test Roar
+                        </button>
+                      </div>
+
+                      <label className="flex flex-col gap-1 text-xs">
+                        <div className="flex justify-between">
+                          <span className="font-bold uppercase tracking-widest text-slate-400">
+                            Crowd Volume
+                          </span>
+                          <span className="font-display font-bold text-amber-300 tabular-nums">
+                            {Math.round(audioCfg.crowdVol * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="crowd-vol-slider"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          disabled={!audioCfg.crowdEnabled}
+                          value={audioCfg.crowdVol}
+                          onChange={(e) => onUpdateConfig({ crowdVol: Number(e.target.value) })}
+                          className="pitch-slider disabled:opacity-40"
+                        />
+                      </label>
+
+                      <div className="h-px bg-white/10" />
+
                       <div className="flex items-center justify-between gap-2">
                         <label className="flex items-center gap-2 text-xs text-slate-200 font-medium cursor-pointer">
                           <input
