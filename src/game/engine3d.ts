@@ -1,0 +1,3459 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { SFX } from './audio';
+import {
+  buildPlayerRig,
+  createSharedCharacterAssets,
+  updateRigTeamColors,
+  type PlayerVisualRig,
+  type SharedCharacterAssets,
+} from './characterRig';
+import { MultiplayerClient } from './netClient';
+import {
+  AI_ASSIST_PRESETS,
+  ballPhys,
+  clamp,
+  computeAIPassTimings,
+  computeGKProfile,
+  computeMaxSpeed,
+  computePlayerMass,
+  computeShotAimPreview,
+  computeShotBaseForce,
+  computeTeammateTacticalDecision,
+  FDT,
+  FH,
+  FW,
+  GB,
+  GD,
+  GH,
+  GT,
+  GW,
+  HH,
+  HW,
+  ovrOf,
+  planSmartPass,
+  predictGKIntercept,
+  pSt,
+  simToLine,
+  solveLaunch,
+  stepWeightedVelocity,
+  type PassKind,
+  type SimpleActor,
+} from './physics';
+import { buildStadium, createBallTexture, type StadiumBundle } from './stadium';
+import {
+  C,
+  F231,
+  HAIR_COLORS,
+  PRESET_NAMES,
+  SKIN_TONES,
+  SLOT_COLORS_HEX,
+  type CameraPreset,
+  type GameConfig,
+  type GameMode,
+  type GamePhase,
+  type HudSnapshot,
+  type KeyBindings,
+  type NetState,
+  type StadiumMood,
+  type TeamDef,
+} from './types';
+
+const MAXDT = 0.05;
+const WS = 0.04;
+const PBW = C.field.pbw;
+const PBH = C.field.pbh;
+const PBT = HH - PBH / 2;
+const PBB = HH + PBH / 2;
+const TS = 7;
+const TP = 14;
+const PSPOT = 148;
+const PR = 7.5;
+const PEN_Y = 175;
+const PEN_Z = 105;
+
+const SN = 0;
+const SSL = 1;
+const SKN = 2;
+const SDV = 3;
+
+const wx = (x: number) => (x - HW) * WS;
+const wy = (z: number) => z * WS;
+const wz = (y: number) => (y - HH) * WS;
+
+const GCYL = [
+  0, GT, 0, 0, GT, GH, 0,
+  0, GB, 0, 0, GB, GH, 0,
+  0, GT, GH, 0, GB, GH, 1,
+  FW, GT, 0, FW, GT, GH, 0,
+  FW, GB, 0, FW, GB, GH, 0,
+  FW, GT, GH, FW, GB, GH, 1,
+];
+
+interface PlayerEnt extends SimpleActor {
+  rI: number;
+  role: string;
+  name: string;
+  num: number;
+  phy: number;
+  ovr: number;
+  z: number;
+  px: number;
+  py: number;
+  pz: number;
+  vz: number;
+  pvx: number;
+  pvy: number;
+  st: number;
+  state: number;
+  sT: number;
+  tCd: number;
+  tBF: boolean;
+  tHT: number;
+  chT: number;
+  isCh: boolean;
+  chB: boolean;
+  str: number;
+  kA: number;
+  kDir: number;
+  bicT: number;
+  hP: number;
+  hR: number;
+  hVP: number;
+  hVR: number;
+  hdP: number;
+  hdR: number;
+  hdVP: number;
+  hdVR: number;
+  kdT: number;
+  yl: number;
+  aiP: number;
+  aiR: number;
+  aiW: number;
+  aiWT: number;
+  aiWK: PassKind;
+  aiHold: number;
+  tX: number;
+  tY: number;
+  gkR: number;
+  gkD: number;
+  heelT: number;
+  feintT: number;
+  frz: number;
+  noT: number;
+  parT: number;
+  wall: boolean;
+  celT: number;
+  sk: number;
+  hr: number;
+  hs: number;
+}
+
+interface InputBuf {
+  mx: number;
+  my: number;
+  sh: boolean;
+  sp: boolean;
+  pC: number;
+  tC: number;
+  cC: number;
+  wC: number;
+  sPC: number;
+  sRC: number;
+  mC: number;
+  lp: number;
+  lt: number;
+  lc: number;
+  lw: number;
+  lsp: number;
+  lsr: number;
+  lm: number;
+  bufS: number;
+  bufP: number;
+  bufT: number;
+  bufC: number;
+}
+
+const mkI = (): InputBuf => ({
+  mx: 0, my: 0, sh: false, sp: false,
+  pC: 0, tC: 0, cC: 0, wC: 0, sPC: 0, sRC: 0, mC: 0,
+  lp: 0, lt: 0, lc: 0, lw: 0, lsp: 0, lsr: 0, lm: 0,
+  bufS: 0, bufP: 0, bufT: 0, bufC: 0,
+});
+
+function detectSoftwareGl(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snap: HudSnapshot) => void;
+  onHalfTime: () => void;
+  onFullTime: () => void;
+  onToast: (msg: string, kind?: 'info' | 'warn' | 'err') => void;
+  onNetState: (state: NetState) => void;
+  onKeybindCaptured?: (player: 'p1' | 'p2', action: keyof KeyBindings, code: string) => void;
+}
+
+export class ApexPitchEngine {
+  private mountEl: HTMLElement;
+  private overlayEl: HTMLElement;
+  private callbacks: EngineCallbacks;
+  public cfg: GameConfig;
+  public teams: TeamDef[];
+  public keys: { p1: KeyBindings; p2: KeyBindings };
+  public net: MultiplayerClient;
+  public readonly isSoftwareGl: boolean;
+
+  private renderer!: THREE.WebGLRenderer;
+  private scene!: THREE.Scene;
+  private cam3D!: THREE.PerspectiveCamera;
+  private stadium!: StadiumBundle;
+  private charAssets!: SharedCharacterAssets;
+  private rigs: PlayerVisualRig[] = [];
+  private blMesh!: THREE.Mesh;
+  private blShd!: THREE.Mesh;
+  private ptMesh!: THREE.InstancedMesh;
+  private trMesh!: THREE.InstancedMesh;
+  private spDots!: THREE.InstancedMesh;
+  private passArcDots!: THREE.InstancedMesh;
+  private passRing!: THREE.Mesh;
+  private targetRing!: THREE.Mesh;
+  private shockMesh!: THREE.Mesh;
+  private shockMat!: THREE.MeshBasicMaterial;
+  private penRet!: THREE.Mesh;
+
+  private frameId = 0;
+  private disposed = false;
+  private lastTime = 0;
+  private acc = 0;
+  private fpsFrames = 0;
+  private fpsTimer = 0;
+  private fps = 60;
+  private hudTimer = 0;
+  private hitstop = 0;
+
+  private _v = new THREE.Vector3();
+  private _m4 = new THREE.Matrix4();
+  private _q = new THREE.Quaternion();
+  private _eu = new THREE.Euler();
+  private _sc = new THREE.Vector3();
+  private _cl = new THREE.Color();
+
+  private readonly MAXP = 220;
+  private parts = Array.from({ length: 220 }, () => ({
+    a: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, l: 0, ml: 1, s: 0.1, r: 0, vr: 0, c: 0xffffff, k: 0,
+  }));
+  private pCur = 0;
+
+  private readonly MAXT = 26;
+  private trail = Array.from({ length: 26 }, () => ({ x: HW, y: HH, z: 0, sp: 0, a: 0, c: 0x34d399 }));
+  private tH = 0;
+
+  private shock = { a: 0, x: HW, y: HH, z: 2, s: 1, l: 0, ml: 0.36, c: 0x34d399 };
+
+  private readonly RSTR = 18;
+  private readonly RFSTR = 8 + TP * 18;
+  private readonly RMAX = Math.round(C.match.replaySec * 60);
+  private rBuf: Float32Array;
+  private rW = 0;
+  private rC = 0;
+  private rCur = 0;
+
+  private pops: { a: number; x: number; y: number; z: number; l: number; ml: number; el: HTMLDivElement }[] = [];
+  private popCur = 0;
+  private nps: { el: HTMLDivElement; n: HTMLSpanElement; o: HTMLSpanElement; lt: string; lo: number }[] = [];
+  private shBar!: HTMLDivElement;
+  private shFill!: HTMLDivElement;
+
+  private pl: PlayerEnt[] = [];
+  private bl = {
+    x: HW, y: HH, z: 0, px: HW, py: HH, pz: 0, vx: 0, vy: 0, vz: 0,
+    spin: 0, cvT: 0, cvS: -1, ow: -1, pCd: 0, ltT: -1, ltI: -1,
+    rp: 0, ra: 0, hdr: false, sX: HW, dip: 0, knk: 0, kt: 0, dt: -1, sh: 0, beat: -1, trCol: 0x34d399,
+  };
+  private cam = { x: HW, y: HH, z: 1, wx: 0, wy: 24, wz: 28, lx: 0, ly: 0.8, lz: 0, sh: 0, sx: 0, sy: 0, sz: 0 };
+  private nRL = 0;
+  private nRR = 0;
+  private chT = 0;
+  private fovKick = 0;
+  private cInX = 0;
+  private cInY = 0;
+  private pNL = -1;
+  private pNR = -1;
+  private pGuideTarget: {
+    x: number;
+    y: number;
+    z: number;
+    driven: boolean;
+    active: boolean;
+    charge: number;
+    pts: { x: number; y: number; z: number }[];
+  } = {
+    x: HW,
+    y: HH,
+    z: 0,
+    driven: false,
+    active: false,
+    charge: 0,
+    pts: Array.from({ length: 12 }, () => ({ x: HW, y: HH, z: 0 })),
+  };
+  private _lastPgActive = false;
+  private _lastSpActive = false;
+  private _lastPartsAny = false;
+  private _simBall = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, dip: 0, knk: 0, kt: 0 };
+  private _lastTrailAny = false;
+
+  public M = {
+    mode: 'DEMO' as GameMode,
+    lMode: 'SOLO' as GameMode,
+    ph: 'PLAYING' as GamePhase,
+    pPh: 'PLAYING' as GamePhase,
+    t: 0,
+    hf: 1,
+    clk: 0,
+    ijT: 0,
+    ijA: false,
+    sc: [0, 0] as [number, number],
+    swp: false,
+    tIds: [0, 1] as [number, number],
+    st: {
+      sh: [0, 0] as [number, number],
+      fl: [0, 0] as [number, number],
+      y: [0, 0] as [number, number],
+      r: [0, 0] as [number, number],
+      sv: [0, 0] as [number, number],
+      passOk: [0, 0] as [number, number],
+    },
+    act: [0, 0, -1, -1],
+    sTm: [0, 1, 0, 1],
+    sHm: [false, false, false, false],
+    aSwT: [0, 0, 0, 0],
+    mGr: [0, 0, 0, 0],
+    tTck: [0, 0],
+    tPass: [0, 0],
+    bn: '',
+    bnT: 0,
+    phT: 0,
+    gb: '',
+    gs: '',
+    gT: -1,
+    rpP: false,
+    sp: { tp: '', tm: 0, x: HW, y: HH, tk: -1, tmr: 0, ang: 0, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: false },
+    adv: { a: false, tm: -1, t: 0, fx: 0, fy: 0, oi: -1, sv: 0 },
+    pL: { a: false, rec: -1, tm: -1, sl: -1, tx: 0, ty: 0, t: 0 },
+    pen: { tm: 0, kk: [0, 0] as [number, number], rs: [[], []] as [number[], number[]], aY: 0, aZ: 24, ch: 0, hold: true, kC: 0 as number | boolean, t: 0, ph: 'AIM' },
+  };
+
+  private kDown: Record<string, boolean> = Object.create(null);
+  private lInp: [InputBuf, InputBuf] = [mkI(), mkI()];
+  private sInp: [InputBuf, InputBuf, InputBuf, InputBuf] = [mkI(), mkI(), mkI(), mkI()];
+  private pGp: [Uint8Array, Uint8Array] = [new Uint8Array(16), new Uint8Array(16)];
+  private remapTarget: { p: 'p1' | 'p2'; a: keyof KeyBindings } | null = null;
+
+  // Netcode guest interpolation & prediction buffers
+  private readonly IN = 18;
+  private readonly IM = 45;
+  private readonly PN = 64;
+  private sBuf = Array.from({ length: 18 }, () => ({
+    v: 0, t: 0, bx: HW, by: HH, bz: 0, bvx: 0, bvy: 0, bvz: 0,
+    px: new Float32Array(14), py: new Float32Array(14), pz: new Float32Array(14),
+    pvx: new Float32Array(14), pvy: new Float32Array(14), pf: new Float32Array(14), pst: new Uint8Array(14),
+  }));
+  private sH = 0;
+  private sC = 0;
+  private pSeq = 0;
+  private gAct = -1;
+  private sTk = 0;
+  private netSeq = 0;
+  private pBuf = Array.from({ length: 64 }, () => ({ s: 0, x: 0, y: 0 }));
+  private lAk = [0, 0, 0, 0];
+  private prevF = new Uint16Array(14);
+  private teamsBackup: TeamDef[] | null = null;
+
+  constructor(
+    mountEl: HTMLElement,
+    overlayEl: HTMLElement,
+    cfg: GameConfig,
+    teams: TeamDef[],
+    keys: { p1: KeyBindings; p2: KeyBindings },
+    callbacks: EngineCallbacks,
+  ) {
+    this.mountEl = mountEl;
+    this.overlayEl = overlayEl;
+    this.cfg = cfg;
+    this.teams = teams;
+    this.keys = keys;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+    this.rBuf = new Float32Array(this.RMAX * this.RFSTR);
+
+    this.net = new MultiplayerClient({
+      onStateChange: (st) => this.callbacks.onNetState(st),
+      onStartMatch: (payload) => this.handleNetMatchStart(payload),
+      onGameSnap: (snap) => this.handleNetSnap(snap),
+      onGuestInput: (msg) => this.handleGuestInput(msg),
+      onPlayerLeft: (slot) => {
+        if (this.M.mode === 'ONLINE') {
+          this.M.sHm[slot] = false;
+          this.M.act[slot] = -1;
+          this.callbacks.onToast(`Player ${slot + 1} left the match`, 'warn');
+        }
+      },
+      onRoomClosed: (reason) => {
+        if (this.M.mode === 'ONLINE') {
+          this.callbacks.onToast(reason, 'err');
+          this.toDemo();
+        }
+      },
+      onToast: (msg, kind) => this.callbacks.onToast(msg, kind),
+    });
+
+    this.initEntities();
+    this.initScene();
+    this.initOverlays();
+    this.bindInput();
+    this.startMatch('DEMO', cfg.hId, cfg.aId);
+    this.lastTime = performance.now();
+    this.scheduleNext();
+  }
+
+  private teamO(tm: number): TeamDef {
+    return this.teams[this.M.tIds[tm]] || this.teams[0];
+  }
+  private aDir(tm: number): number {
+    return (tm ? -1 : 1) * (this.M.swp ? -1 : 1);
+  }
+  private gXOf(tm: number): number {
+    return this.aDir(tm) === 1 ? 0 : FW;
+  }
+  private ownGX(tm: number): number {
+    return this.M.mode === 'PENALTY' ? FW : this.gXOf(tm);
+  }
+  private hasHum(tm: number): boolean {
+    for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.sTm[s] === tm) return true;
+    return false;
+  }
+  private myCT(): number {
+    return this.M.mode === 'ONLINE' ? (this.net.state.slots[this.net.state.mySlot]?.team ?? 0) : 0;
+  }
+  private taken(pid: number, me: number): boolean {
+    for (let s = 0; s < 4; s++) if (s !== me && this.M.sHm[s] && this.M.act[s] === pid) return true;
+    return false;
+  }
+  private ban(t: string, d = 1.6): void {
+    this.M.bn = t;
+    this.M.bnT = d;
+  }
+  private clrPL(): void {
+    this.M.pL.a = false;
+    this.M.pL.rec = -1;
+  }
+  private clrTr(): void {
+    for (let i = 0; i < this.MAXT; i++) this.trail[i].a = 0;
+    this.tH = 0;
+  }
+  private addTr(x: number, y: number, z: number, sp: number, col = this.bl.trCol): void {
+    const n = this.trail[this.tH];
+    n.x = x; n.y = y; n.z = z; n.sp = sp; n.a = 1; n.c = col;
+    this.tH = (this.tH + 1) % this.MAXT;
+  }
+  private emitP(x: number, y: number, z: number, vx: number, vy: number, vz: number, l: number, sz: number, c: number, k: number): void {
+    if (!this.cfg.prt && k !== 2 && k !== 4) return;
+    const p = this.parts[this.pCur];
+    this.pCur = (this.pCur + 1) % this.MAXP;
+    p.a = 1; p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz;
+    p.l = l; p.ml = l; p.s = sz * WS * 1.4; p.r = Math.random() * 6.28; p.vr = (Math.random() - 0.5) * 14; p.c = c; p.k = k;
+  }
+  private burst(x: number, y: number, z: number, n: number, sp: number, up: number, l: number, sz: number, c: number, k: number): void {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = sp * (0.35 + Math.random() * 0.75);
+      this.emitP(x, y, z, Math.cos(a) * v, Math.sin(a) * v, up * (0.4 + Math.random() * 0.8), l * (0.7 + Math.random() * 0.5), sz, c, k);
+    }
+  }
+  private triggerShock(x: number, y: number, z: number, color: number, scale = 1.6): void {
+    this.shock.a = 1; this.shock.x = x; this.shock.y = y; this.shock.z = z;
+    this.shock.s = scale; this.shock.l = 0.36; this.shock.ml = 0.36; this.shock.c = color;
+  }
+  private pop(x: number, y: number, z: number, tx: string, cl: string): void {
+    if (this.M.mode === 'DEMO') return;
+    const f = this.pops[this.popCur];
+    if (!f) return;
+    this.popCur = (this.popCur + 1) % this.pops.length;
+    f.a = 1; f.x = x; f.y = y; f.z = z; f.l = 0.95; f.ml = 0.95;
+    f.el.textContent = tx; f.el.style.color = cl; f.el.style.display = 'block';
+  }
+  private addSh(a: number): void {
+    this.cam.sh = Math.min(0.72, this.cam.sh + a * 0.045);
+  }
+  private playing(): boolean {
+    return this.M.mode !== 'DEMO' && this.M.ph !== 'PAUSED' && this.M.ph !== 'FULLTIME' && this.M.ph !== 'HALFTIME';
+  }
+
+  private initEntities(): void {
+    this.pl = Array.from({ length: TP }, (_, i) => {
+      const tm = i < TS ? 0 : 1;
+      const ix = i % TS;
+      const r = this.teams[tm].roster[ix];
+      return {
+        id: i, tm, ix, rI: F231[ix].r, role: r.role, name: r.name, num: r.num,
+        pac: r.pac, sho: r.sho, pas: r.pas, dri: r.dri, def: r.def, phy: r.phy,
+        ovr: ovrOf(r, r.role),
+        x: HW, y: HH, z: 0, px: HW, py: HH, pz: 0,
+        vx: 0, vy: 0, vz: 0, pvx: 0, pvy: 0,
+        fac: tm ? Math.PI : 0, st: 100, state: SN, sT: 0, tCd: 0, tBF: false, tHT: -1,
+        chT: 0, isCh: false, chB: false, str: Math.random() * 6.28, kA: 0, kDir: 1,
+        bicT: 0, hP: 0, hR: 0, hVP: 0, hVR: 0, hdP: 0, hdR: 0, hdVP: 0, hdVR: 0,
+        kdT: 0, yl: 0, off: false, aiP: 0, aiR: 0, aiW: 0, aiWT: -1, aiWK: 'G', aiHold: 0, tX: HW, tY: HH,
+        gkR: 0, gkD: 0, heelT: 0, feintT: 0, frz: 0, noT: 0, parT: 0, wall: false, celT: 0,
+        sk: SKIN_TONES[(i * 3 + tm * 2) % SKIN_TONES.length],
+        hr: HAIR_COLORS[(i * 5 + tm) % HAIR_COLORS.length],
+        hs: r.hairStyle ?? (i % 4),
+      };
+    });
+  }
+
+  private initScene(): void {
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.cfg.shd;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.mountEl.innerHTML = '';
+    this.mountEl.appendChild(this.renderer.domElement);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+
+    this.scene = new THREE.Scene();
+    this.cam3D = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 340);
+
+    // Zero-dependency procedural studio PBR environment map
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 4;
+    this.stadium = buildStadium(this.scene, maxAniso, this.isSoftwareGl);
+    this.stadium.applyMood(this.cfg.mood);
+
+    this.charAssets = createSharedCharacterAssets(maxAniso);
+    this.rigs = this.pl.map((p) =>
+      buildPlayerRig(this.charAssets, this.teamO(p.tm), p.num, p.ix === 0, p.sk, p.hr, p.hs, this.scene, maxAniso),
+    );
+
+    // Ball
+    const ballTex = createBallTexture(maxAniso);
+    this.blMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(9 * WS, 18, 16),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: ballTex, roughness: 0.34, metalness: 0.08 }),
+    );
+    this.blMesh.castShadow = true;
+    this.scene.add(this.blMesh);
+
+    this.blShd = new THREE.Mesh(this.charAssets.shadowGeo, this.charAssets.blobMat.clone());
+    this.blShd.position.y = 0.03;
+    this.scene.add(this.blShd);
+
+    // VFX Instanced Meshes (initialized scaled to 0 so nothing sits at origin)
+    const zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
+    this.ptMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.55, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.92 }), this.MAXP);
+    this.ptMesh.frustumCulled = false;
+    for (let i = 0; i < this.MAXP; i++) this.ptMesh.setMatrixAt(i, zeroM);
+    this.ptMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.ptMesh);
+
+    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45 }), this.MAXT);
+    this.trMesh.frustumCulled = false;
+    for (let i = 0; i < this.MAXT; i++) this.trMesh.setMatrixAt(i, zeroM);
+    this.trMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.trMesh);
+
+    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399 }), 22);
+    this.spDots.frustumCulled = false;
+    for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, zeroM);
+    this.spDots.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.spDots);
+
+    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.92, depthWrite: false }), 12);
+    this.passArcDots.frustumCulled = false;
+    for (let i = 0; i < 12; i++) this.passArcDots.setMatrixAt(i, zeroM);
+    this.passArcDots.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.passArcDots);
+
+    this.passRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.54, 0.84, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.passRing.rotation.x = -Math.PI / 2;
+    this.passRing.position.y = 0.06;
+    this.passRing.visible = false;
+    this.scene.add(this.passRing);
+
+    this.targetRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.88, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.targetRing.rotation.x = -Math.PI / 2;
+    this.targetRing.position.y = 0.05;
+    this.targetRing.visible = false;
+    this.scene.add(this.targetRing);
+
+    this.shockMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
+    this.shockMesh = new THREE.Mesh(new THREE.RingGeometry(0.7, 1.0, 32), this.shockMat);
+    this.shockMesh.rotation.x = -Math.PI / 2;
+    this.shockMesh.visible = false;
+    this.scene.add(this.shockMesh);
+
+    this.penRet = new THREE.Mesh(
+      new THREE.RingGeometry(0.42, 0.58, 24),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide }),
+    );
+    this.penRet.rotation.y = Math.PI / 2;
+    this.penRet.visible = false;
+    this.scene.add(this.penRet);
+
+    this.handleResize();
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.cam3D);
+    }
+  }
+
+  private initOverlays(): void {
+    this.overlayEl.innerHTML = '';
+    this.pops = Array.from({ length: 8 }, () => {
+      const el = document.createElement('div');
+      el.className = 'proj-pop';
+      this.overlayEl.appendChild(el);
+      return { a: 0, x: 0, y: 0, z: 0, l: 0, ml: 1, el };
+    });
+    this.nps = Array.from({ length: TP }, () => {
+      const el = document.createElement('div');
+      el.className = 'proj-nameplate';
+      const n = document.createElement('span');
+      const o = document.createElement('span');
+      o.className = 'np-ovr';
+      el.append(n, o);
+      this.overlayEl.appendChild(el);
+      return { el, n, o, lt: '', lo: -1 };
+    });
+    this.shBar = document.createElement('div');
+    this.shBar.className = 'proj-shotbar';
+    this.shFill = document.createElement('div');
+    this.shFill.className = 'fill';
+    this.shBar.appendChild(this.shFill);
+    this.overlayEl.appendChild(this.shBar);
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    SFX.unlock();
+    if (this.remapTarget) {
+      e.preventDefault();
+      this.keys[this.remapTarget.p][this.remapTarget.a] = e.code;
+      this.callbacks.onKeybindCaptured?.(this.remapTarget.p, this.remapTarget.a, e.code);
+      this.remapTarget = null;
+      return;
+    }
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code) && this.playing()) {
+      e.preventDefault();
+    }
+    if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) {
+      this.cycleCamera();
+      return;
+    }
+    if (e.code === 'Escape' && !e.repeat && this.M.mode !== 'DEMO') {
+      if (this.M.ph === 'REPLAY') {
+        if (!(this.M.mode === 'ONLINE' && this.net.state.role === 'guest')) this.kickAfter();
+        return;
+      }
+      this.togglePause();
+      return;
+    }
+    if (!this.kDown[e.code]) {
+      this.kDown[e.code] = true;
+      for (let p = 0; p < 2; p++) {
+        const k = p ? this.keys.p2 : this.keys.p1;
+        const i = this.lInp[p];
+        if (e.code === k.up || e.code === k.down || e.code === k.left || e.code === k.right) i.mC++;
+        if (e.code === k.shoot) i.sPC++;
+        if (e.code === k.pass) i.pC++;
+        if (e.code === k.through) i.tC++;
+        if (e.code === k.chip) i.cC++;
+        if (e.code === k.sw) i.wC++;
+      }
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    if (this.kDown[e.code]) {
+      this.kDown[e.code] = false;
+      for (let p = 0; p < 2; p++) {
+        const k = p ? this.keys.p2 : this.keys.p1;
+        if (e.code === k.shoot) this.lInp[p].sRC++;
+      }
+    }
+  };
+
+  private onBlur = () => {
+    for (const k in this.kDown) this.kDown[k] = false;
+  };
+
+  private handleResize = () => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const dpr = this.isSoftwareGl ? 1 : this.cfg.qual === 'Low' ? 0.75 : this.cfg.qual === 'Medium' ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h, false);
+    this.cam3D.aspect = w / Math.max(1, h);
+    this.cam3D.updateProjectionMatrix();
+  };
+
+  private onPointerDown = () => SFX.unlock();
+
+  private bindInput(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
+  }
+
+  public startRemap(player: 'p1' | 'p2', action: keyof KeyBindings): void {
+    this.remapTarget = { p: player, a: action };
+  }
+
+  public cancelRemap(): void {
+    this.remapTarget = null;
+  }
+
+  public applyConfig(next: GameConfig): void {
+    const moodChanged = next.mood !== this.cfg.mood;
+    const qualChanged = next.qual !== this.cfg.qual;
+    this.cfg = next;
+    SFX.volume = next.vol;
+    SFX.muted = next.mute;
+    this.stadium.sun.castShadow = !this.isSoftwareGl && next.shd;
+    if (moodChanged) this.stadium.applyMood(next.mood);
+    if (qualChanged) this.handleResize();
+    if (this.M.mode === 'DEMO') {
+      this.M.tIds = [next.hId, next.aId];
+      this.syncRosters();
+      this.refreshMaterials();
+    }
+  }
+
+  public syncRosters(): void {
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      const r = this.teamO(p.tm).roster[p.ix];
+      p.name = r.name; p.role = r.role; p.num = r.num;
+      p.pac = r.pac; p.sho = r.sho; p.pas = r.pas; p.dri = r.dri; p.def = r.def; p.phy = r.phy;
+      p.ovr = ovrOf(r, r.role);
+    }
+  }
+
+  public refreshMaterials(): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 4;
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      updateRigTeamColors(this.rigs[i], this.teamO(p.tm), p.num, p.ix === 0, maxAniso);
+    }
+  }
+
+  public cycleCamera(): CameraPreset {
+    const idx = (PRESET_NAMES.indexOf(this.cfg.camP) + 1) % PRESET_NAMES.length;
+    const preset = PRESET_NAMES[idx];
+    const p = C.camPresets[preset];
+    this.cfg.camP = preset;
+    this.cfg.pitch = p.p;
+    this.cfg.zoom = p.z;
+    this.cfg.lerp = p.l;
+    SFX.ui();
+    this.callbacks.onToast(`Camera: ${preset}`);
+    this.pushHud();
+    return preset;
+  }
+
+  public cycleMood(): StadiumMood {
+    const moods: StadiumMood[] = ['Night', 'Dusk', 'Day'];
+    const next = moods[(moods.indexOf(this.cfg.mood) + 1) % moods.length];
+    this.cfg.mood = next;
+    this.stadium.applyMood(next);
+    SFX.ui();
+    this.callbacks.onToast(`Stadium: ${next}`);
+    this.pushHud();
+    return next;
+  }
+
+  public toggleMute(): boolean {
+    this.cfg.mute = !this.cfg.mute;
+    SFX.muted = this.cfg.mute;
+    return this.cfg.mute;
+  }
+
+  public togglePause(): void {
+    if (this.M.mode === 'DEMO' || this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME') return;
+    if (this.M.ph === 'PAUSED') {
+      this.M.ph = this.M.pPh || 'PLAYING';
+      document.body.dataset.state = 'playing';
+    } else {
+      this.M.pPh = this.M.ph;
+      this.M.ph = 'PAUSED';
+      document.body.dataset.state = 'paused';
+    }
+    this.pushHud();
+  }
+
+  public skipReplay(): void {
+    if (this.M.ph === 'REPLAY' && !(this.M.mode === 'ONLINE' && this.net.state.role === 'guest')) {
+      this.kickAfter();
+    }
+  }
+
+  public startSecondHalf(): void {
+    SFX.ui();
+    this.M.ph = 'KICKOFF';
+    this.M.sp = { tp: 'KICKOFF', tm: 1, x: HW, y: HH, tk: -1, tmr: 0.9, ang: Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: false };
+    this.rstKick(1);
+    this.syncEdges();
+    this.ban('2ND HALF!', 1.4);
+    SFX.whistle('s');
+    document.body.dataset.state = 'playing';
+    this.pushHud();
+  }
+
+  public toDemo(): void {
+    this.shBar.style.display = 'none';
+    this.nps.forEach((n) => (n.el.style.display = 'none'));
+    this.targetRing.visible = false;
+    this.startMatch('DEMO', this.cfg.hId, this.cfg.aId);
+    document.body.dataset.state = 'title';
+  }
+
+  public startOnlineMatchFromHost(): void {
+    if (this.net.state.role !== 'host') return;
+    const tIds: [number, number] = [this.cfg.hId, this.cfg.aId];
+    const slotTeams = [0, 1, 0, 1];
+    this.net.state.slots.forEach((s) => { slotTeams[s.slot] = s.team; });
+    this.netSeq = 0;
+    this.sTk = 0;
+    this.net.sendMatchStart(tIds, this.cfg.halfDur, slotTeams, [this.teams[tIds[0]], this.teams[tIds[1]]]);
+    this.startMatch('ONLINE', tIds[0], tIds[1]);
+  }
+
+  private handleNetMatchStart(payload: { tIds: [number, number]; halfDur: number; slotTeams: number[]; teams: [TeamDef, TeamDef] }): void {
+    this.sH = 0; this.sC = 0; this.netSeq = 0; this.gAct = -1; this.prevF.fill(0);
+    this.cfg.halfDur = payload.halfDur;
+    if (payload.teams && Array.isArray(payload.teams)) {
+      if (!this.teamsBackup) this.teamsBackup = payload.tIds.map((id) => ({ ...this.teams[id], roster: this.teams[id].roster.map((r) => ({ ...r })) }));
+      payload.teams.forEach((t, i) => {
+        if (this.teams[payload.tIds[i]]) Object.assign(this.teams[payload.tIds[i]], t);
+      });
+    }
+    this.startMatch('ONLINE', payload.tIds[0], payload.tIds[1]);
+  }
+
+  public startMatch(mode: GameMode, hId: number, aId: number): void {
+    this.M.mode = mode;
+    if (mode !== 'DEMO') this.M.lMode = mode;
+    this.M.tIds = [hId, aId];
+    this.M.sc = [0, 0];
+    this.M.hf = 1;
+    this.M.clk = 0;
+    this.M.swp = false;
+    this.M.ijT = 0;
+    this.M.ijA = false;
+    this.M.st = { sh: [0, 0], fl: [0, 0], y: [0, 0], r: [0, 0], sv: [0, 0], passOk: [0, 0] };
+    this.M.adv.a = false;
+    this.M.bnT = 0;
+    this.M.rpP = false;
+    this.pops.forEach((f) => { f.a = 0; f.el.style.display = 'none'; });
+    this.rW = 0; this.rC = 0; this.rCur = 0;
+    this.syncRosters();
+    this.refreshMaterials();
+    for (let i = 0; i < TP; i++) {
+      this.pl[i].yl = 0;
+      this.pl[i].off = false;
+      this.pl[i].st = 100 * pSt(this.pl[i].phy);
+      this.pl[i].celT = 0;
+    }
+    for (let s = 0; s < 4; s++) {
+      this.M.sHm[s] = false;
+      this.M.act[s] = -1;
+      this.M.aSwT[s] = 0;
+      this.M.mGr[s] = 0;
+    }
+    if (mode === 'SOLO' || mode === 'CUP') {
+      this.M.sHm[0] = true; this.M.sTm[0] = 0;
+    } else if (mode === 'LOCAL2P') {
+      this.M.sHm[0] = true; this.M.sTm[0] = 0;
+      this.M.sHm[1] = true; this.M.sTm[1] = 1;
+    } else if (mode === 'ONLINE') {
+      this.net.state.slots.forEach((s) => {
+        if (s.connected || s.slot === 0) {
+          this.M.sHm[s.slot] = true;
+          this.M.sTm[s.slot] = s.team;
+        }
+      });
+    } else if (mode === 'PENALTY') {
+      this.M.sHm[0] = true; this.M.sTm[0] = 0;
+      this.initPen(hId, aId);
+      document.body.dataset.state = 'playing';
+      return;
+    }
+    this.M.ph = mode === 'DEMO' ? 'PLAYING' : 'KICKOFF';
+    this.M.sp = { tp: 'KICKOFF', tm: 0, x: HW, y: HH, tk: -1, tmr: mode === 'DEMO' ? 0 : 0.9, ang: 0, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: false };
+    this.rstKick(0);
+    this.syncEdges();
+    if (mode !== 'DEMO') {
+      this.ban('KICK OFF', 1.2);
+      SFX.whistle('s');
+      document.body.dataset.state = 'playing';
+    } else {
+      document.body.dataset.state = 'title';
+    }
+    this.pushHud();
+  }
+
+  public initPen(hId: number, aId: number): void {
+    this.M.mode = 'PENALTY';
+    this.M.ph = 'PEN_SHOOT';
+    this.M.tIds = [hId, aId];
+    this.M.swp = false;
+    this.M.pen = { tm: 0, kk: [0, 0], rs: [[], []], aY: 0, aZ: 24, ch: 0, hold: true, kC: false, t: 0, ph: 'AIM' };
+    this.M.sc = [0, 0];
+    this.syncRosters();
+    this.refreshMaterials();
+    this.setPen();
+    this.ban('PENALTY SHOOTOUT', 1.6);
+    SFX.whistle('s');
+    this.pushHud();
+  }
+
+  private setPen(): void {
+    const p = this.M.pen;
+    this.clrPL();
+    p.ph = 'AIM'; p.aY = 0; p.aZ = 24; p.ch = 0; p.hold = true; p.kC = false; p.t = 0;
+    this.bl.dip = 0; this.bl.knk = 0; this.bl.dt = -1; this.bl.sh = 0;
+    this.bl.ow = -1; this.bl.vx = 0; this.bl.vy = 0; this.bl.vz = 0; this.bl.z = 0; this.bl.spin = 0; this.bl.cvT = 0;
+    this.clrTr();
+    const tk = p.tm;
+    const gk = 1 - tk;
+    for (let i = 0; i < TP; i++) {
+      const q = this.pl[i];
+      q.state = SN; q.vx = 0; q.vy = 0; q.z = 0; q.isCh = false; q.chT = 0; q.wall = false; q.noT = 0; q.parT = 0; q.heelT = 0; q.feintT = 0;
+      if (q.tm === tk && q.ix === 6) {
+        q.x = FW - PSPOT - 38; q.y = HH; q.fac = 0;
+        this.M.act[0] = tk === 0 ? q.id : -1;
+      } else if (q.tm === gk && q.ix === 0) {
+        q.x = FW - 14; q.y = HH; q.fac = Math.PI;
+      } else {
+        q.x = HW + 60 + (q.ix % 3) * 28; q.y = HH + (q.tm ? -1 : 1) * (120 + q.ix * 22); q.fac = 0;
+      }
+      q.px = q.x; q.py = q.y;
+    }
+    this.bl.x = FW - PSPOT; this.bl.y = HH; this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
+    this.syncEdges();
+    this.lInp[0].lp = this.lInp[0].pC; this.lInp[0].lsr = this.lInp[0].sRC;
+  }
+
+  private syncEdges(): void {
+    for (let s = 0; s < 4; s++) {
+      const i = this.sInp[s];
+      i.lp = i.pC; i.lt = i.tC; i.lc = i.cC; i.lw = i.wC; i.lsp = i.sPC; i.lsr = i.sRC; i.lm = i.mC;
+      i.bufS = 0; i.bufP = 0; i.bufT = 0; i.bufC = 0;
+    }
+  }
+
+  private defActs(): void {
+    for (let s = 0; s < 4; s++) {
+      if (!this.M.sHm[s]) { this.M.act[s] = -1; continue; }
+      const b = this.M.sTm[s] * TS;
+      let p = b + 6;
+      if (this.pl[p].off || this.taken(p, s)) p = b + 4;
+      if (this.pl[p].off || this.taken(p, s)) {
+        for (let k = 6; k >= 1; k--) if (!this.pl[b + k].off && !this.taken(b + k, s)) { p = b + k; break; }
+      }
+      this.M.act[s] = p;
+    }
+  }
+
+  private rstKick(kt: number): void {
+    this.clrPL();
+    this.M.tTck = [0, 0];
+    this.M.tPass = [0, 0];
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) { p.x = HW + (p.tm ? 40 : -40); p.y = FH + 58; p.z = 0; p.vx = 0; p.vy = 0; p.vz = 0; p.state = SN; continue; }
+      const f = F231[p.ix];
+      const d = this.aDir(p.tm);
+      let tx = d === 1 ? f.rx * FW : FW - f.rx * FW;
+      let ty = d === 1 ? f.ry * FH : FH - f.ry * FH;
+      if (d === 1 && tx > HW - 38) tx = HW - 38;
+      if (d === -1 && tx < HW + 38) tx = HW + 38;
+      if (p.ix === 6 && p.tm === kt) { tx = HW - d * 28; ty = HH; }
+      else if (p.ix === 6) { tx = HW - d * 136; ty = HH; }
+      p.x = tx; p.y = ty; p.z = 0; p.px = tx; p.py = ty; p.pz = 0;
+      p.vx = 0; p.vy = 0; p.vz = 0; p.pvx = 0; p.pvy = 0; p.fac = d === 1 ? 0 : Math.PI;
+      p.state = SN; p.sT = 0; p.tCd = 0; p.heelT = 0; p.feintT = 0; p.frz = 0; p.noT = 0; p.parT = 0;
+      p.gkR = 0; p.chB = false; p.wall = false; p.isCh = false; p.chT = 0; p.bicT = 0; p.kdT = 0; p.celT = 0;
+      p.hP = 0; p.hR = 0; p.hVP = 0; p.hVR = 0; p.hdP = 0; p.hdR = 0; p.hdVP = 0; p.hdVR = 0;
+      p.aiW = 0; p.aiWT = -1; p.aiHold = 0;
+    }
+    this.bl.x = HW; this.bl.y = HH; this.bl.z = 0; this.bl.px = HW; this.bl.py = HH; this.bl.pz = 0;
+    this.bl.vx = 0; this.bl.vy = 0; this.bl.vz = 0; this.bl.spin = 0; this.bl.cvT = 0;
+    this.bl.ow = -1; this.bl.pCd = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.dt = -1; this.bl.sh = 0;
+    this.clrTr();
+    this.defActs();
+  }
+
+  private pollInputs(): void {
+    const gps = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let p = 0; p < 2; p++) {
+      const k = p ? this.keys.p2 : this.keys.p1;
+      const i = this.lInp[p];
+      let mx = (this.kDown[k.right] ? 1 : 0) - (this.kDown[k.left] ? 1 : 0);
+      let my = (this.kDown[k.down] ? 1 : 0) - (this.kDown[k.up] ? 1 : 0);
+      let sh = !!this.kDown[k.shoot];
+      let sp = !!this.kDown[k.sprint];
+      const gp = gps[p];
+      if (gp) {
+        const gx = gp.axes[0] || 0;
+        const gy = gp.axes[1] || 0;
+        if (gx * gx + gy * gy > 0.04) { mx = gx; my = gy; }
+        const b = gp.buttons;
+        const pb = this.pGp[p];
+        if (b[0]?.pressed && !pb[0]) i.pC++;
+        if (b[3]?.pressed && !pb[3]) i.tC++;
+        if (b[1]?.pressed && !pb[1]) i.cC++;
+        if (b[4]?.pressed && !pb[4]) i.wC++;
+        if (b[2]?.pressed && !pb[2]) i.sPC++;
+        if (!b[2]?.pressed && pb[2]) i.sRC++;
+        if (b[2]?.pressed) sh = true;
+        if (b[5]?.pressed || b[7]?.pressed) sp = true;
+        for (let x = 0; x < 16; x++) pb[x] = b[x]?.pressed ? 1 : 0;
+      }
+      const m = Math.hypot(mx, my);
+      if (m > 1) { mx /= m; my /= m; }
+      i.mx = mx; i.my = my; i.sh = sh; i.sp = sp;
+    }
+  }
+
+  private mapCam(mx: number, my: number, tm: number): void {
+    if (this.M.ph !== 'PEN_SHOOT' && C.camPresets[this.cfg.camP]?.e2e && tm === this.myCT()) {
+      const d = this.aDir(tm);
+      this.cInX = -my * d;
+      this.cInY = mx * d;
+    } else {
+      this.cInX = mx;
+      this.cInY = my;
+    }
+  }
+
+  private stepSim(dt: number): void {
+    this.M.t += dt;
+    this.stepFX(dt);
+    if (this.hitstop > 0) {
+      this.hitstop = Math.max(0, this.hitstop - dt);
+      return;
+    }
+
+    if (this.M.mode === 'ONLINE' && this.net.state.role === 'guest') {
+      for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; }
+      this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
+      if (this.M.bnT > 0) { this.M.bnT -= dt; if (this.M.bnT <= 0) this.M.bn = ''; }
+      if (this.M.ph === 'REPLAY') { this.rCur = Math.min(Math.max(0, this.rC - 1), this.rCur + 0.78); return; }
+      this.stepGuest(dt);
+      if (this.M.ph === 'PLAYING' || this.M.ph === 'GOAL_CELEB') this.recR();
+      this.updCam(dt);
+      return;
+    }
+
+    if (this.M.ph === 'PAUSED' || this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME') return;
+    if (this.M.ph === 'REPLAY') { this.rCur += 0.78; if (this.rCur >= this.rC - 1) this.kickAfter(); return; }
+
+    for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; }
+    this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
+    if (this.M.bnT > 0) { this.M.bnT -= dt; if (this.M.bnT <= 0) this.M.bn = ''; }
+    if (this.M.tTck[0] > 0) this.M.tTck[0] -= dt;
+    if (this.M.tTck[1] > 0) this.M.tTck[1] -= dt;
+    if (this.M.tPass[0] > 0) this.M.tPass[0] -= dt;
+    if (this.M.tPass[1] > 0) this.M.tPass[1] -= dt;
+
+    if (this.M.ph === 'PEN_SHOOT') { this.stepPen(dt); this.updCam(dt); return; }
+    if (this.M.ph === 'GOAL_CELEB') {
+      this.M.phT -= dt;
+      this.stepBall(dt, false);
+      this.stepPlOnly(dt);
+      if (this.chT > 0 && Math.random() < 0.45) {
+        this.burst(
+          this.bl.x + (Math.random() - 0.5) * 190,
+          this.bl.y + (Math.random() - 0.5) * 190,
+          44, 3, 100, 185, 1.0, 5.2,
+          Math.random() < 0.5 ? 0x34d399 : 0xfacc15, 4,
+        );
+      }
+      this.recR();
+      if (this.M.phT <= 0) {
+        if (this.M.rpP && this.M.mode !== 'DEMO' && this.rC > 30) {
+          this.M.ph = 'REPLAY'; this.rCur = 0;
+        } else {
+          this.kickAfter();
+        }
+      }
+      this.updCam(dt);
+      return;
+    }
+
+    const cpI = (s: InputBuf, d: InputBuf) => {
+      d.mx = s.mx; d.my = s.my; d.sh = s.sh; d.sp = s.sp;
+      d.pC = s.pC; d.tC = s.tC; d.cC = s.cC; d.wC = s.wC;
+      d.sPC = s.sPC; d.sRC = s.sRC; d.mC = s.mC;
+    };
+    cpI(this.lInp[0], this.sInp[0]);
+    if (this.M.mode !== 'ONLINE') cpI(this.lInp[1], this.sInp[1]);
+
+    if (this.M.ph === 'KICKOFF' || this.M.ph === 'SET_PIECE') {
+      this.stepSP(dt); this.updCam(dt); this.recR(); return;
+    }
+
+    if (this.M.mode !== 'DEMO') {
+      this.M.clk += dt;
+      if (this.M.clk >= this.cfg.halfDur) {
+        const inAtk = this.bl.x < FW * 0.3 || this.bl.x > FW * 0.7;
+        if (!this.M.ijA) { this.M.ijA = true; this.M.ijT = inAtk ? Math.min(15, 6 + Math.floor(Math.random() * 8)) : 2; }
+        if ((!inAtk && this.M.clk >= this.cfg.halfDur + Math.min(3, this.M.ijT)) || this.M.clk >= this.cfg.halfDur + this.M.ijT) {
+          this.endHalf(); return;
+        }
+      }
+    }
+
+    if (this.M.adv.a) {
+      this.M.adv.t -= dt;
+      if (this.M.adv.t <= 0) this.M.adv.a = false;
+      else if (this.M.adv.t < 1.65 && this.bl.ow >= 0 && this.pl[this.bl.ow].tm !== this.M.adv.tm) {
+        const a = this.M.adv; a.a = false; this.callFoul(a.tm, a.fx, a.fy, a.oi, a.sv); return;
+      }
+    }
+    if (this.M.pL.a) {
+      this.M.pL.t -= dt;
+      if (this.M.pL.t <= 0 || this.bl.ow >= 0) this.clrPL();
+    }
+
+    this.stepAutoSw(dt);
+    this.stepCtrls(dt);
+    this.stepPlCol(dt);
+    this.stepBall(dt, true);
+    this.updatePassGuide();
+    this.chkGoals();
+    this.recR();
+    this.updCam(dt);
+  }
+
+  private updatePassGuide(): void {
+    this.pGuideTarget.active = false;
+    this.pGuideTarget.charge = 0;
+    if (this.M.mode === 'DEMO' || this.M.ph !== 'PLAYING') return;
+    // Show target dots & reticle ONLY when actively charging/aiming a shot — never while just running!
+    let shooter: PlayerEnt | null = null;
+    let sl = -1;
+    for (let s = 0; s < 4; s++) {
+      if (!this.M.sHm[s]) continue;
+      const pid = this.M.act[s];
+      if (pid >= 0 && this.pl[pid].isCh) {
+        shooter = this.pl[pid];
+        sl = s;
+        break;
+      }
+    }
+    if (!shooter || sl < 0) return;
+    const inp = this.sInp[sl];
+    const atkD = this.aDir(shooter.tm);
+    const e2e = sl === 0 && Boolean(C.camPresets[this.cfg.camP]?.e2e);
+    const stick = e2e ? inp.mx * atkD : inp.my;
+    const goalX = FW - this.gXOf(shooter.tm);
+
+    // Exact same target, curve, spin, dip, and force solver as fireShot()!
+    const aim = computeShotAimPreview(
+      this.bl.x,
+      this.bl.y,
+      this.bl.z,
+      shooter.x,
+      shooter.y,
+      shooter.vx,
+      shooter.vy,
+      shooter.sho,
+      shooter.pas,
+      shooter.chT,
+      stick,
+      goalX,
+    );
+
+    // Simulate actual ballPhys curve so all 12 arc dots trace the real shot path (zero allocations!)
+    const sb = this._simBall;
+    const subDt = 1 / 60;
+    let stepsToGoal = 60;
+    sb.x = this.bl.x; sb.y = this.bl.y; sb.z = this.bl.z;
+    sb.vx = aim.vx; sb.vy = aim.vy; sb.vz = aim.vz;
+    sb.spin = aim.spin; sb.dip = aim.dip; sb.knk = aim.knk; sb.kt = 0;
+    for (let st = 1; st <= 95; st++) {
+      sb.kt += subDt;
+      ballPhys(sb, subDt);
+      if ((goalX > this.bl.x && sb.x >= goalX) || (goalX < this.bl.x && sb.x <= goalX) || (st > 20 && sb.z <= 0 && sb.vz < 0)) {
+        stepsToGoal = st;
+        break;
+      }
+    }
+    this.pGuideTarget.x = clamp(sb.x, 0, FW);
+    this.pGuideTarget.y = clamp(sb.y, 18, FH - 18);
+    this.pGuideTarget.z = Math.max(0, sb.z);
+
+    sb.x = this.bl.x; sb.y = this.bl.y; sb.z = this.bl.z;
+    sb.vx = aim.vx; sb.vy = aim.vy; sb.vz = aim.vz;
+    sb.spin = aim.spin; sb.dip = aim.dip; sb.knk = aim.knk; sb.kt = 0;
+    let curStep = 0;
+    for (let i = 0; i < 12; i++) {
+      const targetStep = Math.max(1, Math.round(((i + 1) / 12) * stepsToGoal));
+      while (curStep < targetStep) {
+        sb.kt += subDt;
+        ballPhys(sb, subDt);
+        curStep++;
+      }
+      const pt = this.pGuideTarget.pts[i];
+      pt.x = sb.x;
+      pt.y = sb.y;
+      pt.z = Math.max(0, sb.z);
+    }
+
+    this.pGuideTarget.active = true;
+    this.pGuideTarget.driven = shooter.chT > 0.72;
+    this.pGuideTarget.charge = shooter.chT;
+  }
+
+  private stepAutoSw(dt: number): void {
+    for (let s = 0; s < 4; s++) {
+      if (!this.M.sHm[s]) continue;
+      if (this.M.mGr[s] > 0) this.M.mGr[s] -= dt;
+      const tm = this.M.sTm[s];
+      const cur = this.M.act[s];
+      if (cur < 0 || this.pl[cur].off || this.pl[cur].ix === 0) { this.swNext(s, false); continue; }
+      if (this.bl.ow >= 0 && this.pl[this.bl.ow].tm === tm) {
+        if (cur !== this.bl.ow && this.pl[this.bl.ow].ix !== 0 && !this.taken(this.bl.ow, s)) {
+          this.pl[cur].isCh = false; this.pl[cur].chT = 0; this.M.act[s] = this.bl.ow;
+        }
+        continue;
+      }
+      if (this.M.pL.a && this.M.pL.sl === s && this.M.pL.tm === tm) continue;
+      if (this.M.mGr[s] > 0) continue;
+      this.M.aSwT[s] -= dt;
+      if (this.M.aSwT[s] <= 0) {
+        this.M.aSwT[s] = C.ct.swInt;
+        const px = this.bl.x + this.bl.vx * 0.14;
+        const py = this.bl.y + this.bl.vy * 0.14;
+        const cD = this.pl[cur].ix === 0 ? 1e9 : Math.hypot(this.pl[cur].x - px, this.pl[cur].y - py);
+        const b = tm * TS;
+        let bi = -1; let bd = 1e9;
+        for (let k = 1; k < TS; k++) {
+          const id = b + k;
+          const q = this.pl[id];
+          if (q.off || this.taken(id, s)) continue;
+          const d = Math.hypot(q.x - px, q.y - py);
+          if (d < bd) { bd = d; bi = id; }
+        }
+        if (bi >= 0 && bi !== cur && bd + C.ct.swHyst < cD) {
+          this.pl[cur].isCh = false; this.pl[cur].chT = 0; this.M.act[s] = bi;
+        }
+      }
+    }
+  }
+
+  private swNext(s: number, man: boolean): void {
+    const tm = this.M.sTm[s];
+    const b = tm * TS;
+    const cur = this.M.act[s];
+    const px = this.bl.x + this.bl.vx * 0.14;
+    const py = this.bl.y + this.bl.vy * 0.14;
+    const cD = cur >= 0 ? Math.hypot(this.pl[cur].x - px, this.pl[cur].y - py) : -1;
+    let bi = -1; let bd = 1e9; let fi = -1; let fd = 1e9;
+    for (let k = 1; k < TS; k++) {
+      const id = b + k;
+      const p = this.pl[id];
+      if (p.off || id === cur || this.taken(id, s)) continue;
+      const d = Math.hypot(p.x - px, p.y - py);
+      if (d < fd) { fd = d; fi = id; }
+      if (d >= cD - 2 && d < bd) { bd = d; bi = id; }
+    }
+    const pk = bi >= 0 ? bi : fi;
+    if (pk >= 0) {
+      if (cur >= 0) { this.pl[cur].isCh = false; this.pl[cur].chT = 0; }
+      this.M.act[s] = pk;
+      if (man) this.M.mGr[s] = 0.55;
+      this.burst(this.pl[pk].x, this.pl[pk].y, 4, 4, 28, 30, 0.22, 2.5, SLOT_COLORS_HEX[s], 1);
+    }
+  }
+
+  private stepCtrls(dt: number): void {
+    for (let s = 0; s < 4; s++) {
+      if (this.M.sHm[s] && this.sInp[s].wC !== this.sInp[s].lw) {
+        this.sInp[s].lw = this.sInp[s].wC;
+        this.swNext(s, true);
+      }
+    }
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) continue;
+      let cs = -1;
+      if (p.ix !== 0) {
+        for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === i) { cs = s; break; }
+      }
+      if (p.frz > 0) { p.frz -= dt; p.vx *= 0.86; p.vy *= 0.86; if (cs < 0) continue; }
+      if (cs >= 0) this.humCtrl(p, this.sInp[cs], cs, dt);
+      else if (p.ix === 0) this.gkAI(p, dt);
+      else this.outAI(p, dt);
+    }
+  }
+
+  private doFeint(p: PlayerEnt, mx: number, my: number): void {
+    p.isCh = false; p.chT = 0; p.chB = true; p.feintT = 0.34;
+    let dx = mx; let dy = my;
+    const l = Math.hypot(dx, dy);
+    if (l < 0.2) { const sd = p.y < HH ? 1 : -1; dx = -Math.sin(p.fac) * sd; dy = Math.cos(p.fac) * sd; }
+    else { dx /= l; dy /= l; }
+    const v = C.pl.spd * pSt(p.dri) * 0.96;
+    p.vx = dx * v; p.vy = dy * v; p.fac = Math.atan2(dy, dx);
+    for (let i = 0; i < TP; i++) {
+      const q = this.pl[i];
+      if (q.off || q.tm === p.tm || q.ix === 0) continue;
+      if (Math.hypot(q.x - p.x, q.y - p.y) < 110) { q.frz = 0.32 + pSt(p.dri) * 0.16; q.hVP += 10; }
+    }
+    this.pop(p.x, p.y, 44, 'FEINT!', '#e879f9');
+    SFX.trap();
+    this.burst(p.x, p.y, 3, 8, 75, 48, 0.3, 3, 0xe879f9, 1);
+  }
+
+  private humCtrl(p: PlayerEnt, inp: InputBuf, sl: number, dt: number): void {
+    if (sl === 0) this.mapCam(inp.mx, inp.my, p.tm);
+    else { this.cInX = inp.mx; this.cInY = inp.my; }
+    const mx = this.cInX;
+    const my = this.cInY;
+
+    if (inp.sPC !== inp.lsp) { inp.lsp = inp.sPC; inp.bufS = C.ct.bufDur; }
+    if (inp.pC !== inp.lp) { inp.lp = inp.pC; inp.bufP = C.ct.bufDur; }
+    if (inp.tC !== inp.lt) { inp.lt = inp.tC; inp.bufT = C.ct.bufDur; }
+    if (inp.cC !== inp.lc) { inp.lc = inp.cC; inp.bufC = C.ct.bufDur; }
+    if (inp.bufS > 0) inp.bufS -= dt;
+    if (inp.bufP > 0) inp.bufP -= dt;
+    if (inp.bufT > 0) inp.bufT -= dt;
+    if (inp.bufC > 0) inp.bufC -= dt;
+
+    if (p.state === SKN) {
+      p.isCh = false; p.chT = 0;
+      if (inp.mC !== inp.lm) { inp.lm = inp.mC; p.sT -= C.pl.mash; p.hVR += (Math.random() - 0.5) * 14; }
+      inp.lsr = inp.sRC;
+      return;
+    }
+    if (p.state === SSL || p.state === SDV) { inp.lsr = inp.sRC; return; }
+    if (p.chB && !inp.sh) { p.chB = false; inp.lsr = inp.sRC; inp.bufS = 0; }
+
+    const has = this.bl.ow === p.id;
+    const dB = Math.hypot(p.x - this.bl.x, p.y - this.bl.y);
+    const free = this.bl.dt !== p.id && p.noT <= 0;
+    const canVol = free && !has && dB < C.bl.dCtrl + 32 && this.bl.z >= C.ct.vMin && this.bl.z <= C.ct.vMax && this.bl.pCd <= 0;
+    const canClr = free && !has && dB < C.bl.dCtrl + 18 && this.bl.ow < 0 && this.bl.z <= 54;
+    const mov = mx * mx + my * my > 0.04;
+    if (p.isCh && !has && dB > C.bl.dCtrl + 36) { p.isCh = false; p.chT = 0; }
+
+    if (p.isCh) {
+      const k = Math.pow(0.935, dt * 60);
+      p.vx *= k; p.vy *= k;
+      p.str += (Math.hypot(p.vx, p.vy) * dt) / 45;
+    } else {
+      this.stepMove(p, mx, my, inp.sp, has, dt);
+    }
+
+    if (p.isCh && (inp.bufP > 0 || inp.bufC > 0)) {
+      inp.bufP = 0; inp.bufC = 0; inp.bufS = 0; inp.lsr = inp.sRC;
+      this.doFeint(p, mx, my);
+      inp.lm = inp.mC;
+      return;
+    }
+
+    // Contact steal + instant shot
+    const oppCar = this.bl.ow >= 0 && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 ? this.pl[this.bl.ow] : null;
+    if (oppCar && free && inp.bufS > 0 && (Math.hypot(p.x - oppCar.x, p.y - oppCar.y) <= C.pl.r * 2.45 || dB <= 36)) {
+      inp.bufS = 0; inp.lsr = inp.sRC; p.isCh = false; p.chT = 0; p.chB = true;
+      const dx = oppCar.x - p.x; const dy = oppCar.y - p.y; const dl = Math.hypot(dx, dy) || 1;
+      oppCar.vx += (dx / dl) * 145; oppCar.vy += (dy / dl) * 145; oppCar.hVR += 14; oppCar.hdVR -= 16;
+      this.bl.ow = p.id;
+      SFX.bump();
+      this.pop(p.x, p.y, 48, 'STEAL & FIRE!', '#34d399');
+      this.fireShot(p, inp.mx, inp.my, 0.72, false, sl);
+      return;
+    }
+
+    // Manual Magnus curve tweak in-flight
+    if (this.bl.cvT > 0 && this.bl.cvS === sl && this.bl.ow < 0 && mov) {
+      const bs = Math.hypot(this.bl.vx, this.bl.vy);
+      if (bs > 140) this.bl.spin = clamp(this.bl.spin + ((this.bl.vx * my - this.bl.vy * mx) / bs) * 3.1 * dt, -2, 2);
+    }
+
+    if (!p.chB) {
+      if (inp.sh && (has || canVol)) { p.isCh = true; p.chT = Math.min(1, p.chT + C.ct.chRate * dt); }
+      if (inp.sRC !== inp.lsr) {
+        inp.lsr = inp.sRC;
+        if ((p.isCh && (has || dB < C.bl.dCtrl + 36)) || has || canVol) {
+          const pw = Math.max(0.26, p.chT);
+          p.isCh = false; p.chT = 0; inp.bufS = 0;
+          this.fireShot(p, inp.mx, inp.my, pw, canVol, sl);
+        }
+      } else if (!inp.sh && p.isCh) {
+        const pw = Math.max(0.26, p.chT);
+        p.isCh = false; p.chT = 0; inp.bufS = 0;
+        this.fireShot(p, inp.mx, inp.my, pw, canVol, sl);
+      } else if (inp.bufS > 0 && canVol) {
+        inp.bufS = 0;
+        this.fireShot(p, inp.mx, inp.my, 0.72, true, sl);
+      }
+    } else {
+      inp.lsr = inp.sRC;
+    }
+
+    if (inp.bufP > 0 && (has || canVol)) { inp.bufP = 0; this.firePass(p, mx, my, 'G', sl, null); }
+    if (inp.bufT > 0 && (has || canVol)) { inp.bufT = 0; this.firePass(p, mx, my, 'T', sl, null); }
+    if (inp.bufC > 0) {
+      if (has || canVol || canClr) { inp.bufC = 0; this.firePass(p, mx, my, 'C', sl, null); }
+      else if (p.tCd <= 0) { inp.bufC = 0; this.slide(p, mx, my, inp.sp && p.st > 14); }
+    }
+    inp.lm = inp.mC;
+  }
+
+  private stepMove(p: PlayerEnt, mx: number, my: number, wSp: boolean, has: boolean, dt: number): void {
+    const pp = C.pl;
+    const dM = pSt(p.dri);
+    const phM = pSt(p.phy);
+    const mov = mx * mx + my * my > 0.04;
+    const sMax = pp.stMax * phM;
+    let sp = false;
+    if (wSp && mov && p.st >= (p.st < pp.minSp ? pp.minSp : 0.5)) {
+      sp = true;
+      p.st = Math.max(0, p.st - pp.stDrain * dt);
+    } else {
+      p.st = Math.min(sMax, p.st + pp.stReg * phM * dt);
+    }
+    // EQUALIZED RUN SPEED: off-ball matches dribbling identically!
+    const mxS = computeMaxSpeed(p.pac, p.dri, sp, has);
+    // Tangible body weight, stride inertia, sharp-cut speed scrub & natural stopping glide
+    const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0);
+    p.vx = res.vx;
+    p.vy = res.vy;
+    p.fac = res.fac;
+    if (mov) {
+      // Stride synced tightly to real ground speed so cleats visually grip the turf with zero skating!
+      p.str += (res.speed / 23.5) * dt * (sp ? 1.08 : 1);
+      if (sp && res.speed > mxS * 0.65 && Math.random() < 0.18) {
+        this.emitP(p.x - Math.cos(p.fac) * 8, p.y - Math.sin(p.fac) * 8, 2, -p.vx * 0.14, -p.vy * 0.14, 34, 0.34, 2.8, 0x34d399, 0);
+      }
+    }
+  }
+
+  private fireShot(p: PlayerEnt, rawMx: number, rawMy: number, pw: number, air: boolean, sl: number): void {
+    const ct = C.ct;
+    const gx = FW - this.gXOf(p.tm);
+    const atkD = this.aDir(p.tm);
+    const e2e = sl === 0 && Boolean(C.camPresets[this.cfg.camP]?.e2e);
+    const stick = e2e ? rawMx * atkD : rawMy;
+    const d = Math.hypot(gx - this.bl.x, HH - this.bl.y);
+    const shoN = clamp((p.sho - 50) / 49, 0, 1);
+    const pasN = clamp((p.pas - 50) / 49, 0, 1);
+
+    const tgx = gx - p.x;
+    const tgy = HH - p.y;
+    const tgl = Math.hypot(tgx, tgy) || 1;
+    const tx = tgx / tgl;
+    const ty = tgy / tgl;
+    const faceDot = Math.cos(p.fac) * tx + Math.sin(p.fac) * ty;
+    const heel = !air && faceDot < -0.4;
+    const bike = air && faceDot < -0.4;
+
+    const sp = Math.hypot(p.vx, p.vy);
+    const maxSp = computeMaxSpeed(p.pac, p.dri, true, false);
+    const speedRatio = clamp(sp / maxSp, 0, 1);
+    const align = sp > 20 ? (p.vx * tx + p.vy * ty) / sp : 0;
+    const driven = !air && speedRatio > 0.5 && align > 0.35;
+    const offBal = !driven && (speedRatio > 0.8 || (speedRatio > 0.5 && align <= 0.35));
+    const composed = speedRatio < 0.25;
+    const bounce = !air && (this.bl.z > 8 || Math.abs(this.bl.vz) > 60);
+    const inSpd = this.bl.ow < 0 ? Math.hypot(this.bl.vx, this.bl.vy) : 0;
+    const lat = (this.bl.y - HH) / HH;
+    const aLat = Math.abs(lat);
+    const inward = lat > 0 ? -1 : 1;
+
+    // Unified strictly with individual player.sho (inside OVR) — zero redundant team.sht multiplier!
+    let force = computeShotBaseForce(p.sho, pw, d, air);
+    if (driven) force *= 1.18;
+    if (inSpd > 180) force *= 1 + Math.min(0.26, inSpd / 2000);
+    if (heel) force *= 0.82;
+
+    // Target aims strictly at the goal corners, NEVER out along player facing!
+    let tY = Math.abs(stick) > 0.2
+      ? HH + Math.sign(stick) * GW * (0.34 + Math.min(1, Math.abs(stick)) * 0.08)
+      : HH + (p.y < HH ? 1 : -1) * GW * 0.36;
+    const diffErr = sl < 0 ? (this.cfg.diff === 'Easy' ? 1.4 : this.cfg.diff === 'Hard' ? 0.72 : 1.0) : 1.0;
+    let spr = d <= 300 ? 10 : d <= 550 ? 25 : 36 + Math.min(1, (d - 550) / 900) * 48;
+    spr *= 1.3 - shoN * 0.72;
+    if (composed) spr *= 0.65;
+    if (offBal) spr *= 1.35;
+    if (air) spr *= 1.2;
+    if (heel) spr *= 1.35;
+    spr *= diffErr;
+    tY += (Math.random() * 2 - 1) * spr;
+
+    let tH: number;
+    if (d <= 300) {
+      if (pw < 0.55) tH = 3 + pw * 24;
+      else if (pw <= 0.78) tH = 16 + (pw - 0.55) * 105;
+      else tH = 34 + (pw - 0.78) * (145 - shoN * 58) + Math.random() * 14;
+    } else {
+      tH = 9 + pw * 34;
+    }
+    if (driven) tH *= 0.5;
+    if (offBal) tH += Math.random() * (12 + pw * 38);
+    if (bounce) tH += 8 + Math.random() * 20;
+    if (heel) tH = 8 + pw * 22;
+    tH = Math.max(2, tH + (Math.random() - 0.5) * spr * 0.45);
+
+    const skill = shoN * 0.7 + pasN * 0.3;
+    const held = Math.abs(stick) > 0.2 ? Math.sign(stick) : 0;
+    let cur = 0; let dip = 0; let knk = 0; let mag = 0;
+    if (!heel) {
+      if (aLat > 0.45) { cur = inward; mag = 0.78 + skill * 0.58; }
+      else if (aLat > 0.2) { cur = inward; mag = 0.46 + skill * 0.44; }
+      else if (d > 450 && pw > 0.72 && !held) { knk = 250 + skill * 210; dip = 0.32; }
+      else { cur = held || (Math.abs(p.vy) > 25 ? Math.sign(p.vy) : (p.y < HH ? 1 : -1)); mag = 0.18 + skill * 0.24; }
+      if (d <= 300) mag *= 0.55;
+      if (d > 550) { mag *= 1 + pw * 0.32; if (held) { cur = held; mag *= 1 + skill * 0.42; } dip = Math.max(dip, 0.14 + pw * 0.28); }
+      if (composed) mag *= 1.25;
+      if (driven) mag *= 0.42;
+      if (offBal) mag *= 0.7;
+    }
+    if (inSpd > 180) { dip += Math.min(0.32, inSpd / 2200); mag *= 1.15; }
+    if (air && !bike) dip += 0.18;
+    const spin = clamp(mag * cur * (gx >= this.bl.x ? 1 : -1), -2, 2);
+
+    this.clrPL();
+    this.bl.ow = -1;
+    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, force, spin, dip, knk, p.vx * ct.momInh * 0.5, p.vy * ct.momInh * 0.5);
+    if (bike) sol.vz = Math.min(sol.vz + 30, 470);
+    this.bl.vx = sol.vx; this.bl.vy = sol.vy; this.bl.vz = sol.vz;
+    this.bl.spin = spin; this.bl.dip = dip; this.bl.knk = knk; this.bl.kt = 0;
+    this.bl.cvT = Math.abs(spin) > 0.15 ? 1.1 : 0.5; this.bl.cvS = sl;
+    this.bl.pCd = 0.2; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+    this.bl.hdr = air; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
+    this.bl.trCol = knk ? 0xe879f9 : driven ? 0xf59e0b : Math.abs(spin) > 0.55 ? 0x38bdf8 : air ? 0xfacc15 : 0xfb923c;
+
+    p.noT = 0.32; p.kA = 0.34; p.kDir = 1;
+    this.M.st.sh[p.tm]++;
+
+    if (heel) {
+      p.heelT = 0.38; p.hVP -= 13;
+      this.pop(p.x, p.y, 44, 'BACKHEEL!', '#fb923c');
+      this.addSh(4); SFX.kick(0.75, true);
+    } else {
+      p.fac = Math.atan2(sol.vy, sol.vx);
+      if (bike) {
+        p.bicT = 0.48; p.z = Math.max(p.z, 16); p.vz = 155;
+        this.pop(p.x, p.y, 50, 'BICYCLE!', '#facc15');
+        this.hitstop = 0.045; this.addSh(7); SFX.kick(1, true);
+        this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0xfacc15, 2.2);
+      } else if (air) {
+        p.z = Math.max(p.z, 10); p.vz = 135; p.hVP += 12;
+        this.pop(p.x, p.y, 46, 'VOLLEY!', '#facc15');
+        this.hitstop = 0.035; this.addSh(5.5); SFX.kick(0.95, true);
+        this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0xfacc15, 1.9);
+      } else {
+        p.hVP += 9 * pw;
+        if (pw > 0.68) { this.addSh(3.8); this.triggerShock(this.bl.x, this.bl.y, 3, this.bl.trCol, 1.45); }
+        SFX.kick(pw, driven);
+        if (knk) this.pop(p.x, p.y, 44, 'KNUCKLE!', '#e879f9');
+        else if (driven) this.pop(p.x, p.y, 44, 'DRIVEN!', '#f59e0b');
+        else if (Math.abs(spin) > 0.6) this.pop(p.x, p.y, 44, 'CURVE!', '#38bdf8');
+      }
+    }
+    this.pop(p.x, p.y, 68, `${Math.round(Math.hypot(this.bl.vx, this.bl.vy) * 0.105)} km/h`, '#f8fafc');
+    if (pw > 0.8) this.fovKick = Math.max(this.fovKick, 5.5);
+    this.burst(this.bl.x, this.bl.y, this.bl.z + 4, air ? 16 : 9, 160, 105, 0.36, 3.6, this.bl.trCol, 2);
+  }
+
+  private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null): void {
+    const plan = planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, 0.7);
+    this.bl.ow = -1;
+    this.bl.vx = plan.vx;
+    this.bl.vy = plan.vy;
+    this.bl.vz = plan.vz;
+    this.bl.spin = plan.spin;
+    this.bl.dip = 0;
+    this.bl.knk = 0;
+    this.bl.sh = 0;
+    this.bl.cvT = Math.abs(plan.spin) > 0.1 || kind === 'C' ? 0.5 : 0.2;
+    this.bl.cvS = sl;
+    this.bl.pCd = kind === 'C' ? 0.18 : 0.12;
+    this.bl.ltT = p.tm;
+    this.bl.ltI = p.id;
+    this.bl.hdr = false;
+    this.bl.trCol = kind === 'C' ? 0x38bdf8 : plan.driven ? 0x06b6d4 : kind === 'T' ? 0x34d399 : 0x6ee7b7;
+
+    p.kA = 0.24;
+    p.noT = 0.24;
+    if (plan.isBackheel) {
+      p.heelT = 0.36;
+      this.pop(p.x, p.y, 42, 'BACKHEEL PASS', '#fb923c');
+    } else {
+      // Pivot follow-through naturally toward the target after releasing the ball
+      p.fac = Math.atan2(plan.aimY, plan.aimX);
+      if (kind === 'C' && fixedAng === null) this.pop(p.x, p.y, 34, 'CHIP', '#38bdf8');
+      else if (plan.driven) this.pop(p.x, p.y, 34, 'DRIVEN PASS', '#22d3ee');
+    }
+
+    let rId = plan.targetId;
+    if (rId < 0) {
+      const base = p.tm * TS;
+      let bd = 1e9;
+      for (let k = 1; k < TS; k++) {
+        const id = base + k;
+        if (id === p.id || this.pl[id].off) continue;
+        const dd = Math.hypot(this.pl[id].x - plan.predX, this.pl[id].y - plan.predY);
+        if (dd < bd) { bd = dd; rId = id; }
+      }
+    }
+    const L = this.M.pL;
+    L.a = rId >= 0; L.rec = rId; L.tm = p.tm; L.sl = sl; L.tx = plan.predX; L.ty = plan.predY; L.t = 2.2;
+    SFX.kick(kind === 'T' || plan.driven ? 0.58 : 0.36, plan.driven);
+    this.burst(this.bl.x, this.bl.y, 4, plan.driven ? 8 : 4, 70, 42, 0.24, 2.3, this.bl.trCol, 1);
+  }
+
+  private slide(p: PlayerEnt, mx: number, my: number, sp: boolean): void {
+    let dx = Math.cos(p.fac);
+    let dy = Math.sin(p.fac);
+    if (mx * mx + my * my > 0.04) { const l = Math.hypot(mx, my); dx = mx / l; dy = my / l; }
+    const v = C.pl.tckSpd * (sp ? C.pl.tckSp : 1);
+    p.state = SSL; p.sT = C.pl.tckDur; p.tCd = C.pl.tckCd; p.tBF = false; p.tHT = -1;
+    p.vx = dx * v; p.vy = dy * v; p.fac = Math.atan2(dy, dx);
+    SFX.tackle();
+    this.burst(p.x, p.y, 2, 10, 65, 38, 0.4, 3.0, 0x22c55e, 0);
+  }
+
+  private gkDive(gk: PlayerEnt, dy: number, diveSpd: number): void {
+    gk.state = SDV; gk.sT = 0.44;
+    gk.gkD = dy >= 0 ? 1 : -1;
+    gk.vy = gk.gkD * Math.min(diveSpd, 90 + Math.abs(dy) * 3.1);
+    gk.vx *= 0.22; gk.z = 7; gk.vz = 122;
+  }
+
+  private outAI(p: PlayerEnt, dt: number): void {
+    p.aiP = Math.max(0, p.aiP - dt);
+    if (p.state !== SN) return;
+    const isHumTm = this.hasHum(p.tm);
+    const dir = this.aDir(p.tm);
+    const oGX = FW - this.gXOf(p.tm);
+    const mGX = this.gXOf(p.tm);
+    const has = this.bl.ow === p.id;
+    const tmHas = this.bl.ow >= 0 && this.pl[this.bl.ow].tm === p.tm;
+    const dB = Math.hypot(this.bl.x - p.x, this.bl.y - p.y);
+    const isHard = this.cfg.diff === 'Hard' || isHumTm;
+    const reactDelay = isHard ? 0.09 : this.cfg.diff === 'Medium' ? 0.16 : 0.28;
+    const shootRange = this.cfg.diff === 'Hard' ? 530 : this.cfg.diff === 'Medium' ? 470 : 410;
+
+    if (has) {
+      const timings = computeAIPassTimings(this.cfg.diff);
+      p.aiHold += dt;
+      const dG = Math.hypot(oGX - p.x, HH - p.y);
+      let nD = 999; let nO: PlayerEnt | null = null;
+      const oB = (1 - p.tm) * TS;
+      for (let k = 0; k < TS; k++) {
+        const o = this.pl[oB + k];
+        if (o.off || o.state === SKN) continue;
+        const d = Math.hypot(o.x - p.x, o.y - p.y);
+        if (d < nD) { nD = d; nO = o; }
+      }
+
+      // Moving hip-turn windup: AI keeps dribbling smoothly while pivoting weight toward the passing lane (never freezes!)
+      const txBase = oGX - dir * 55;
+      let tyBase = HH + Math.sin(this.M.t * 1.3 + p.id) * 145;
+      if (nO && nD < 130) tyBase += p.y < nO.y ? -125 : 125;
+      const cl = Math.hypot(txBase - p.x, tyBase - p.y) || 1;
+      const cDx = (txBase - p.x) / cl;
+      const cDy = (tyBase - p.y) / cl;
+
+      if (p.aiW > 0 || p.aiWT >= 0) {
+        p.aiW -= dt;
+        const tm = p.aiWT >= 0 ? this.pl[p.aiWT] : null;
+        if (!tm || tm.off) {
+          p.aiW = 0;
+          p.aiWT = -1;
+        } else {
+          const dx = tm.x - p.x; const dy = tm.y - p.y; const l = Math.hypot(dx, dy) || 1;
+          let df = Math.atan2(dy, dx) - p.fac;
+          while (df > Math.PI) df -= Math.PI * 2;
+          while (df < -Math.PI) df += Math.PI * 2;
+          // Weighted hip pivot scaled by body mass (heavier players pivot more deliberately)
+          const invMass = 1 / computePlayerMass(p.phy);
+          p.fac += df * Math.min(1, timings.passTurnRate * invMass * dt);
+          // Blend forward/evasive carry stride with natural step toward target so feet stay fluidly alive!
+          const blendX = cDx * 0.65 + (dx / l) * 0.35;
+          const blendY = cDy * 0.65 + (dy / l) * 0.35;
+          const bl = Math.hypot(blendX, blendY) || 1;
+          const prevFac = p.fac;
+          this.stepMove(p, blendX / bl, blendY / bl, false, true, dt);
+          p.fac = prevFac;
+          const aligned = Math.abs(df) < 0.48 || p.aiW <= -0.3;
+          if (p.aiW <= 0 && aligned) {
+            const kind = p.aiWK;
+            p.aiW = 0;
+            p.aiWT = -1;
+            this.firePass(p, dx / l, dy / l, kind, -1, null);
+            p.aiP = timings.passCooldown * (0.9 + Math.random() * 0.25);
+            this.M.tPass[p.tm] = timings.teamTikiTakaCooldown;
+          }
+          return;
+        }
+      }
+
+      if (dG < shootRange && p.aiP <= 0 && p.aiHold >= timings.shotSettleMin) {
+        p.fac = Math.atan2(HH - p.y, oGX - p.x);
+        this.fireShot(p, 0, (Math.random() - 0.5) * 1.35, dG < 300 ? 0.42 + Math.random() * 0.34 : 0.62 + Math.random() * 0.34, false, -1);
+        p.aiP = timings.passCooldown * 1.15;
+        return;
+      }
+
+      // Gate AI pass initiation by BOTH personal cooldown AND team-wide tiki-taka rhythm spacer
+      if ((nD < 118 || Math.random() < 0.015) && p.aiP <= 0 && this.M.tPass[p.tm] <= 0) {
+        let bt = -1; let bv = -999;
+        const b = p.tm * TS;
+        for (let k = 1; k < TS; k++) {
+          const id = b + k;
+          if (id === p.id || this.pl[id].off) continue;
+          const tm = this.pl[id];
+          const d = Math.hypot(tm.x - p.x, tm.y - p.y);
+          if (d < 90 || d > 620) continue;
+          const v = (tm.x - p.x) * dir - d * 0.14 + Math.random() * 36;
+          if (v > bv) { bv = v; bt = id; }
+        }
+        if (bt >= 0 && (bv > 28 || nD < 96)) {
+          p.aiWT = bt;
+          p.aiWK = Math.random() < 0.34 ? 'T' : 'G';
+          const windupBase = nD < 105 ? timings.windupUnderPressure : timings.windupOpen;
+          p.aiW = windupBase * (0.9 + Math.random() * 0.24);
+          return;
+        }
+      }
+      this.stepMove(p, cDx, cDy, dG > 250 && nD < 190, true, dt);
+      return;
+    } else {
+      p.aiW = 0;
+      p.aiWT = -1;
+      p.aiHold = 0;
+    }
+
+    // Active pass receiver smoothly attacks the predicted intercept point so passes are caught crisply!
+    const isRec = this.M.pL.a && this.M.pL.rec === p.id && this.bl.ow < 0;
+    if (isRec) {
+      const tx = this.bl.x + this.bl.vx * 0.12;
+      const ty = this.bl.y + this.bl.vy * 0.12;
+      const dx = tx - p.x; const dy = ty - p.y; const d = Math.hypot(dx, dy) || 1;
+      this.stepMove(p, dx / d, dy / d, d > 36, false, dt);
+      p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
+      return;
+    }
+
+    const free = this.bl.dt !== p.id;
+    let cId = -1; let cD = 1e9;
+    const px = this.bl.x + this.bl.vx * 0.24;
+    const py = this.bl.y + this.bl.vy * 0.24;
+    const b = p.tm * TS;
+    for (let k = 1; k < TS; k++) {
+      const q = this.pl[b + k];
+      if (q.off || this.bl.dt === b + k) continue;
+      const d = Math.hypot(px - q.x, py - q.y);
+      if (d < cD) { cD = d; cId = b + k; }
+    }
+
+    const assist = isHumTm
+      ? AI_ASSIST_PRESETS[this.cfg.aiAssist]
+      : this.cfg.diff === 'Hard'
+        ? AI_ASSIST_PRESETS.Pro
+        : this.cfg.diff === 'Medium'
+          ? AI_ASSIST_PRESETS.Balanced
+          : AI_ASSIST_PRESETS.Low;
+
+    if (free && this.bl.ow < 0 && cId === p.id && (!isHumTm || assist.enabled || dB < 180)) {
+      p.aiR -= dt;
+      if (p.aiR <= 0) { p.aiR = isHumTm ? assist.reactDelay : reactDelay; p.tX = px; p.tY = py; }
+      const dx = p.tX - p.x; const dy = p.tY - p.y; const d = Math.hypot(dx, dy) || 1;
+      this.stepMove(p, dx / d, dy / d, d > 38 && p.st > 16, false, dt);
+      p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
+      if (dB < 46 && this.bl.z >= 18 && this.bl.z <= 52 && this.bl.pCd <= 0 && p.noT <= 0 && Math.abs(oGX - p.x) < shootRange) {
+        this.fireShot(p, 0, 0, 0.65, true, -1);
+      }
+      return;
+    }
+
+    // Coordinated AI Assist decision for all uncontrolled players (CB press/cover pair, MID lane screening, FWD pockets)
+    if (!tmHas && this.bl.ow >= 0 && this.pl[this.bl.ow].tm !== p.tm) {
+      const car = this.pl[this.bl.ow];
+      if (car.ix !== 0) {
+        p.aiR -= dt;
+        const f = F231[p.ix];
+        const dec = computeTeammateTacticalDecision(p, this.pl, this.bl, dir, mGX, this.M.t, assist, false, f.rx, f.ry);
+        if (p.aiR <= 0) {
+          p.aiR = (isHumTm ? assist.reactDelay : reactDelay) * (0.85 + Math.random() * 0.3);
+          p.tX = dec.targetX;
+          p.tY = dec.targetY;
+          if (dec.shouldTackle && p.tCd <= 0 && this.M.tTck[p.tm] <= 0 && Math.random() < assist.tackleChance) {
+            this.M.tTck[p.tm] = isHumTm && this.cfg.aiAssist === 'Pro' ? 1.5 : this.cfg.diff === 'Hard' ? 2.1 : 2.8;
+            this.slide(p, dec.tackleDirX, dec.tackleDirY, Math.hypot(car.x - p.x, car.y - p.y) > 54);
+            return;
+          }
+        }
+        // If closest presser on a non-human team or when AI Assist says press, track smoothly toward live target
+        const tx = dec.roleMode === 'PRESS' || dec.roleMode === 'COVER' || cId === p.id ? dec.targetX : p.tX;
+        const ty = dec.roleMode === 'PRESS' || dec.roleMode === 'COVER' || cId === p.id ? dec.targetY : p.tY;
+        const dx = tx - p.x; const dy = ty - p.y; const d = Math.hypot(dx, dy);
+        if (d > 10) {
+          const sp = (dec.shouldSprint || (cId === p.id && d > 48)) && p.st > 16;
+          this.stepMove(p, dx / d, dy / d, sp, false, dt);
+        } else {
+          this.stepMove(p, 0, 0, false, false, dt);
+          p.fac = Math.atan2(car.y - p.y, car.x - p.x);
+        }
+        return;
+      }
+    }
+
+    p.aiR -= dt;
+    if (p.aiR <= 0) {
+      p.aiR = (isHumTm ? assist.reactDelay : reactDelay) * (0.9 + Math.random() * 0.45);
+      const f = F231[p.ix];
+      const dec = computeTeammateTacticalDecision(p, this.pl, this.bl, dir, mGX, this.M.t, assist, tmHas, f.rx, f.ry);
+      p.tX = dec.targetX;
+      p.tY = dec.targetY;
+    }
+    const dx = p.tX - p.x; const dy = p.tY - p.y; const d = Math.hypot(dx, dy);
+    if (d > 14) this.stepMove(p, dx / d, dy / d, d > 105 && p.st > 18 && assist.sprintBoost, false, dt);
+    else this.stepMove(p, 0, 0, false, false, dt);
+  }
+
+  private gkAI(gk: PlayerEnt, dt: number): void {
+    if (gk.state !== SN) return;
+    const isHumTm = this.hasHum(gk.tm);
+    const prof = computeGKProfile(this.cfg.diff, isHumTm, gk.def);
+    const d = this.aDir(gk.tm);
+    const gx = this.gXOf(gk.tm);
+
+    if (this.bl.ow === gk.id) {
+      gk.aiP += dt;
+      for (let s = 0; s < 4; s++) {
+        if (this.M.sHm[s] && this.M.sTm[s] === gk.tm) {
+          const i = this.sInp[s];
+          const c = i.cC !== i.lc;
+          const g = i.pC !== i.lp;
+          if (c || g) {
+            i.lc = i.cC; i.lp = i.pC; i.bufP = 0; i.bufC = 0; gk.aiP = 0;
+            if (s === 0) this.mapCam(i.mx, i.my, gk.tm); else { this.cInX = i.mx; this.cInY = i.my; }
+            this.firePass(gk, this.cInX, this.cInY, c ? 'C' : 'G', s, null);
+            return;
+          }
+        }
+      }
+      const gkHold = this.cfg.diff === 'Hard' ? 1.15 : this.cfg.diff === 'Medium' ? 1.4 : 1.65;
+      if (gk.aiP > (isHumTm ? 2.1 : gkHold)) {
+        gk.aiP = 0;
+        const mate = this.pl[gk.tm * TS + (Math.random() < 0.5 ? 1 : 2)];
+        if (mate && !mate.off) this.firePass(gk, mate.x - gk.x, mate.y - gk.y, 'G', -1, null);
+        else this.firePass(gk, d, 0, 'C', -1, null);
+      }
+      this.stepMove(gk, d * 0.25, 0, false, true, dt);
+      return;
+    }
+
+    gk.aiP = 0;
+    const plan = predictGKIntercept(
+      gk.x, gk.y, gx, d, this.bl, prof,
+      this.bl.ow >= 0 ? this.pl[this.bl.ow].tm : -1,
+      gk.tm,
+    );
+    if (plan.shouldDive) {
+      gk.gkR += dt;
+      if (gk.gkR >= prof.reactDelay) {
+        gk.gkR = 0;
+        this.gkDive(gk, plan.diveDeltaY, prof.diveSpeed);
+        return;
+      }
+    } else {
+      gk.gkR = Math.max(0, gk.gkR - dt * 0.5);
+    }
+
+    const dx = plan.targetX - gk.x;
+    const dy = plan.targetY - gk.y;
+    const ds = Math.hypot(dx, dy);
+    if (ds > 2.5) {
+      const rushBoost = plan.shouldRush ? 1.24 : isHumTm ? 1.08 : 1.0;
+      const spd = prof.moveSpeed * rushBoost * Math.min(1, ds / 16);
+      gk.vx = (dx / ds) * spd;
+      gk.vy = (dy / ds) * spd;
+      gk.str += (spd / 24) * dt;
+    } else {
+      gk.vx *= 0.72;
+      gk.vy *= 0.72;
+    }
+    gk.fac = Math.atan2(this.bl.y - gk.y, this.bl.x - gk.x);
+  }
+
+  private stepSpr(p: PlayerEnt, dt: number): void {
+    const ax = (p.vx - p.pvx) / Math.max(0.001, dt);
+    const ay = (p.vy - p.pvy) / Math.max(0.001, dt);
+    p.pvx = p.vx; p.pvy = p.vy;
+    const fx = Math.cos(p.fac); const fy = Math.sin(p.fac);
+    const st = C.pl.wobK * 240;
+    const spd = Math.hypot(p.vx, p.vy);
+    const tP = clamp((ax * fx + ay * fy) * 0.00046 + (p.state === SN ? spd * 0.001 : 0), -0.52, 0.52);
+    const tR = clamp(-(-ax * fy + ay * fx) * 0.00052, -0.54, 0.54);
+    p.hVP += ((tP - p.hP) * st - p.hVP * 7.4) * dt;
+    p.hVR += ((tR - p.hR) * st - p.hVR * 7.4) * dt;
+    p.hP = clamp(p.hP + p.hVP * dt, -0.7, 0.7);
+    p.hR = clamp(p.hR + p.hVR * dt, -0.7, 0.7);
+    p.hdVP += ((-p.hP * 0.42 - p.hdP) * st * 0.85 - p.hdVP * 7.2) * dt;
+    p.hdVR += ((-p.hR * 0.5 - p.hdR) * st * 0.85 - p.hdVR * 7.2) * dt;
+    p.hdP = clamp(p.hdP + p.hdVP * dt, -0.6, 0.6);
+    p.hdR = clamp(p.hdR + p.hdVR * dt, -0.6, 0.6);
+    p.kdT += ((p.state === SKN ? 1.57 : p.state === SSL ? -1.3 : 0) - p.kdT) * Math.min(1, 13 * dt);
+    if (p.kA > 0) p.kA -= dt;
+    if (p.heelT > 0) p.heelT -= dt;
+    if (p.feintT > 0) p.feintT -= dt;
+    if (p.noT > 0) p.noT -= dt;
+    if (p.parT > 0) p.parT -= dt;
+    if (p.bicT > 0) p.bicT -= dt;
+    if (p.celT > 0) p.celT -= dt;
+    if (p.z > 0 || p.vz !== 0) { p.vz -= 680 * dt; p.z += p.vz * dt; if (p.z <= 0) { p.z = 0; p.vz = 0; } }
+  }
+
+  private stepPlOnly(dt: number): void {
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) continue;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.9; p.vy *= 0.9;
+      this.stepSpr(p, dt);
+    }
+  }
+
+  private stepPlCol(dt: number): void {
+    const r = 16;
+    const fD = C.ref.foulR + r * 0.2;
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) continue;
+      p.tCd = Math.max(0, p.tCd - dt);
+      if (p.state === SSL) {
+        p.sT -= dt; p.vx *= Math.pow(0.955, dt * 60); p.vy *= Math.pow(0.955, dt * 60);
+        if (p.sT <= 0) p.state = SN;
+      } else if (p.state === SDV) {
+        p.sT -= dt; p.vx *= 0.92; p.vy *= 0.95;
+        if (p.sT <= 0) p.state = SN;
+      } else if (p.state === SKN) {
+        p.sT -= dt; p.vx *= 0.88; p.vy *= 0.88;
+        if (p.sT <= 0) { p.state = SN; p.hVP = -10; }
+      }
+      p.x = clamp(p.x + p.vx * dt, -42, FW + 42);
+      p.y = clamp(p.y + p.vy * dt, -40, FH + 40);
+      this.stepSpr(p, dt);
+    }
+    for (let i = 0; i < TP; i++) {
+      const a = this.pl[i]; if (a.off) continue;
+      for (let j = i + 1; j < TP; j++) {
+        const b = this.pl[j]; if (b.off || Math.abs(a.z - b.z) > 48) continue;
+        const dx = b.x - a.x; const dy = b.y - a.y; const d = Math.hypot(dx, dy);
+        if (d > 0.001 && d < r * 2) {
+          const nx = dx / d; const ny = dy / d; const ov = (r * 2 - d) * 0.52;
+          a.x -= nx * ov; a.y -= ny * ov; b.x += nx * ov; b.y += ny * ov;
+          const rl = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+          if (rl < 0) {
+            const mA = computePlayerMass(a.phy);
+            const mB = computePlayerMass(b.phy);
+            const tp = mA + mB;
+            const im = -rl * 0.92;
+            a.vx -= nx * im * (mB / tp); a.vy -= ny * im * (mB / tp);
+            b.vx += nx * im * (mA / tp); b.vy += ny * im * (mA / tp);
+            if (im > 125) {
+              a.hVR -= 9 * (mB / tp);
+              b.hVR += 9 * (mA / tp);
+              SFX.bump();
+            }
+          }
+        }
+        // Only register tackle impacts during active slide motion (never trailing grazes!)
+        if (a.tm !== b.tm) {
+          if (a.state === SSL && a.sT > 0.08 && b.state !== SKN && (Math.hypot(b.x - (a.x + Math.cos(a.fac) * 14), b.y - (a.y + Math.sin(a.fac) * 14)) < fD || d < fD)) this.slHit(a, b);
+          else if (b.state === SSL && b.sT > 0.08 && a.state !== SKN && (Math.hypot(a.x - (b.x + Math.cos(b.fac) * 14), a.y - (b.y + Math.sin(b.fac) * 14)) < fD || d < fD)) this.slHit(b, a);
+        }
+      }
+    }
+  }
+
+  private slHit(tk: PlayerEnt, vc: PlayerEnt): void {
+    vc.state = SKN; vc.sT = C.pl.kdDur * 0.85; vc.isCh = false; vc.chT = 0;
+    vc.vx = tk.vx * 0.5; vc.vy = tk.vy * 0.5; vc.hVP = -13; vc.hdVP = 16;
+    if (this.bl.ow === vc.id) { this.bl.ow = -1; this.bl.vx = tk.vx * 0.6; this.bl.vy = tk.vy * 0.6; this.bl.vz = 68; this.bl.pCd = 0.25; }
+    this.addSh(3.5);
+
+    // Prevent phantom fouls! Clean contest if:
+    // 1) ball was touched first (or within generous grace window),
+    // 2) ball is right at the point of tackle (< 48px),
+    // 3) DEMO mode, OR
+    // 4) tackle came from an uncontrolled AI Assist teammate on the player's own team!
+    const distToBall = Math.hypot(this.bl.x - tk.x, this.bl.y - tk.y);
+    const isHumanControlledTackler = this.M.act.some((id, s) => this.M.sHm[s] && id === tk.id);
+    const isAutoAssistMate = this.hasHum(tk.tm) && !isHumanControlledTackler;
+    if (
+      tk.tBF ||
+      (this.M.t - tk.tHT >= 0 && this.M.t - tk.tHT <= C.ref.grace) ||
+      distToBall < 48 ||
+      this.M.mode === 'DEMO' ||
+      isAutoAssistMate
+    ) {
+      if (tk.tBF || distToBall < 48) this.pop(tk.x, tk.y, 28, 'CLEAN!', '#34d399');
+      return;
+    }
+
+    // Also avoid calling fouls far from the play off-ball unless blatantly reckless
+    if (distToBall > 140) return;
+
+    this.M.st.fl[tk.tm]++;
+    const rl = Math.random();
+    const sv = rl < C.ref.rc ? 2 : rl < C.ref.rc + C.ref.yc ? 1 : 0;
+    if (this.bl.ow >= 0 && this.pl[this.bl.ow].tm === vc.tm && !this.M.adv.a) {
+      this.M.adv = { a: true, tm: vc.tm, t: 2, fx: vc.x, fy: vc.y, oi: tk.id, sv };
+      this.ban('ADVANTAGE', 1.2);
+    } else {
+      this.callFoul(vc.tm, vc.x, vc.y, tk.id, sv);
+    }
+  }
+
+  private callFoul(at: number, fx: number, fy: number, oi: number, sv: number): void {
+    SFX.whistle('s');
+    const o = this.pl[oi];
+    if (o && !o.off && sv) {
+      if (sv === 1) {
+        o.yl++; this.M.st.y[o.tm]++;
+        if (o.yl >= 2) { o.off = true; this.M.st.r[o.tm]++; this.ban(`RED — ${o.name}`, 2.0); }
+        else this.ban(`YELLOW — ${o.name}`, 1.5);
+      } else {
+        o.off = true; this.M.st.r[o.tm]++; this.ban(`RED — ${o.name}`, 2.2);
+      }
+    }
+    const dg = this.gXOf(1 - at);
+    const inB = (dg === 0 ? fx < PBW : fx > FW - PBW) && fy > PBT && fy < PBB;
+    this.M.ph = 'SET_PIECE';
+    this.M.sp = {
+      tp: inB ? 'PENALTY' : 'FREE_KICK', tm: at,
+      x: inB ? (dg === 0 ? PSPOT : FW - PSPOT) : clamp(fx, 40, FW - 40),
+      y: inB ? HH : clamp(fy, 40, FH - 40),
+      tk: -1, tmr: 1.0, ang: this.aDir(at) === 1 ? 0 : Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true,
+    };
+    this.ban(inB ? `PENALTY — ${this.teamO(at).code}` : `FREE KICK — ${this.teamO(at).code}`, 1.6);
+    this.posSP();
+  }
+
+  private stepBall(dt: number, ap: boolean): void {
+    if (this.bl.pCd > 0) this.bl.pCd = Math.max(0, this.bl.pCd - dt);
+    if (this.bl.ow >= 0) {
+      const o = this.pl[this.bl.ow];
+      if (o.off || o.state === SKN || o.state === SSL) this.bl.ow = -1;
+      else {
+        const k = Math.min(1, 22 * pSt(o.dri) * dt);
+        this.bl.x += (o.x + Math.cos(o.fac) * 18 - this.bl.x) * k;
+        this.bl.y += (o.y + Math.sin(o.fac) * 18 - this.bl.y) * k;
+        this.bl.vx = o.vx; this.bl.vy = o.vy;
+        this.bl.z *= Math.max(0, 1 - 16 * dt); this.bl.vz = 0; this.bl.spin *= 0.85;
+        this.bl.rp += Math.hypot(o.vx, o.vy) * dt * 0.14;
+        this.bl.ra = o.fac; this.bl.ltT = o.tm; this.bl.ltI = o.id;
+        this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy), 0x34d399);
+        if (ap) this.ballCol3D();
+        return;
+      }
+    }
+    if (this.bl.cvT > 0) this.bl.cvT -= dt;
+    if (this.bl.sh > 0) this.bl.sh -= dt;
+    const s2 = Math.hypot(this.bl.vx, this.bl.vy);
+    if (s2 < 8 && this.bl.z < 1 && this.bl.vz === 0) { this.bl.vx = 0; this.bl.vy = 0; }
+    ballPhys(this.bl, dt);
+
+    // Goalposts & crossbar cylinders
+    for (let i = 0; i < GCYL.length; i += 7) {
+      const x1 = GCYL[i]; const y1 = GCYL[i + 1]; const z1 = GCYL[i + 2];
+      const x2 = GCYL[i + 3]; const y2 = GCYL[i + 4]; const z2 = GCYL[i + 5]; const b = GCYL[i + 6];
+      const ax = x2 - x1; const ay = y2 - y1; const az = z2 - z1;
+      const ab2 = ax * ax + ay * ay + az * az;
+      const t = clamp(ab2 ? ((this.bl.x - x1) * ax + (this.bl.y - y1) * ay + (this.bl.z - z1) * az) / ab2 : 0, 0, 1);
+      const cx = x1 + ax * t; const cy = y1 + ay * t; const cz = z1 + az * t;
+      const dx = this.bl.x - cx; const dy = this.bl.y - cy; const dz = this.bl.z - cz;
+      const d = Math.hypot(dx, dy, dz); const mD = 9 + PR;
+      if (d > 0.001 && d < mD) {
+        const nx = dx / d; const ny = dy / d; const nz = dz / d;
+        this.bl.x = cx + nx * mD; this.bl.y = cy + ny * mD; this.bl.z = Math.max(0, cz + nz * mD);
+        const vn = this.bl.vx * nx + this.bl.vy * ny + this.bl.vz * nz;
+        if (vn < 0) {
+          this.bl.vx -= 1.78 * vn * nx; this.bl.vy -= 1.78 * vn * ny; this.bl.vz -= 1.78 * vn * nz;
+          SFX.clang(); this.hitstop = 0.04; this.addSh(b ? 7.5 : 6.5);
+          this.triggerShock(cx, cy, cz, 0xfacc15, 2.1);
+          this.burst(cx, cy, cz, 14, 175, 120, 0.36, 3.6, 0xfef08a, 2);
+          this.pop(cx, cy, cz + 14, b ? 'CROSSBAR!' : 'POST!', '#facc15');
+        }
+      }
+    }
+    if (this.bl.x < 0 && this.bl.y > GT - 8 && this.bl.y < GB + 8 && this.bl.z < GH + 6) {
+      if (this.bl.x < -GD + 9) { this.bl.x = -GD + 9; this.bl.vx = Math.abs(this.bl.vx) * 0.25; this.nRL = 1; }
+      if (this.bl.y < GT + 9) this.bl.y = GT + 9; if (this.bl.y > GB - 9) this.bl.y = GB - 9;
+    }
+    if (this.bl.x > FW && this.bl.y > GT - 8 && this.bl.y < GB + 8 && this.bl.z < GH + 6) {
+      if (this.bl.x > FW + GD - 9) { this.bl.x = FW + GD - 9; this.bl.vx = -Math.abs(this.bl.vx) * 0.25; this.nRR = 1; }
+      if (this.bl.y < GT + 9) this.bl.y = GT + 9; if (this.bl.y > GB - 9) this.bl.y = GB - 9;
+    }
+    this.bl.rp += Math.hypot(this.bl.vx, this.bl.vy) * dt * 0.14;
+    if (s2 > 20) this.bl.ra = Math.atan2(this.bl.vy, this.bl.vx);
+    this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy), this.bl.trCol);
+    if (ap) this.ballCol3D();
+  }
+
+  private onReceiveBall(p: PlayerEnt): void {
+    const wasPass = this.M.pL.a && this.M.pL.tm === p.tm;
+    if (wasPass) {
+      this.M.st.passOk[p.tm]++;
+      if (p.ix !== 0 && this.M.pL.sl >= 0 && this.M.sHm[this.M.pL.sl] && !this.taken(p.id, this.M.pL.sl)) {
+        this.M.act[this.M.pL.sl] = p.id;
+      }
+    }
+    this.bl.ow = p.id; this.bl.pCd = 0.11; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+    this.bl.dt = -1; this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.sh = 0;
+    // Realistic first-touch settle & scan pause before AI can fire its next pass (never instant 1-frame pinball!)
+    const timings = computeAIPassTimings(this.cfg.diff);
+    p.aiHold = 0;
+    p.aiW = 0;
+    p.aiWT = -1;
+    if (p.ix === 0) {
+      p.aiP = 0;
+    } else {
+      p.aiP = Math.max(p.aiP, timings.receiveSettleMin + Math.random() * (timings.receiveSettleMax - timings.receiveSettleMin));
+    }
+    this.clrPL();
+    SFX.trap();
+  }
+
+  private gkSave(p: PlayerEnt): void {
+    const prof = computeGKProfile(this.cfg.diff, this.hasHum(p.tm), p.def);
+    const spd = Math.hypot(this.bl.vx, this.bl.vy);
+    const gx = this.ownGX(p.tm);
+    const d = gx === 0 ? 1 : -1;
+    const oppShot = this.bl.ltT !== p.tm;
+    this.clrPL(); this.bl.dt = -1; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+    this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.sh = 0;
+
+    if (spd < 630 || !oppShot) {
+      this.bl.ow = p.id; this.bl.pCd = 0.1; this.bl.vz = 0;
+      if (oppShot && spd > 220) {
+        this.M.st.sv[p.tm]++;
+        this.pop(p.x, p.y, 44, 'SAVED!', '#34d399');
+        SFX.trap();
+      }
+      return;
+    }
+
+    const rv = spd * 0.62;
+    const side = this.bl.y - p.y >= 0 ? 1 : -1;
+    const postY = side > 0 ? GB : GT;
+    const smart = Math.random() < prof.parrySmartness;
+    this.bl.ow = -1;
+    if (smart && this.bl.z > 30 && Math.random() < 0.5) {
+      this.bl.vx = -d * rv * 0.4; this.bl.vy *= 0.25; this.bl.vz = 335;
+      this.pop(p.x, p.y, 54, 'TIPPED OVER!', '#38bdf8');
+    } else if (smart && Math.abs(this.bl.y - HH) > GW * 0.2) {
+      const ax = gx - this.bl.x; const ay = postY + side * 80 - this.bl.y; const l = Math.hypot(ax, ay) || 1;
+      this.bl.vx = (ax / l) * rv; this.bl.vy = (ay / l) * rv; this.bl.vz = 115;
+      this.pop(p.x, p.y, 50, 'PUSHED WIDE!', '#38bdf8');
+    } else {
+      const ny = clamp((this.bl.y - p.y) / 34, -1, 1) + side * 0.4;
+      const nx = d * (0.55 + Math.random() * 0.35);
+      const l = Math.hypot(nx, ny) || 1;
+      this.bl.vx = (nx / l) * rv; this.bl.vy = (ny / l) * rv; this.bl.vz = 110 + Math.random() * 110;
+      this.pop(p.x, p.y, 46, 'PARRY!', '#38bdf8');
+    }
+    p.parT = 0.5; p.gkD = side; this.bl.pCd = 0.22; p.noT = 0.3;
+    this.M.st.sv[p.tm]++;
+    SFX.kick(0.85, true);
+    this.hitstop = 0.035;
+    this.addSh(6);
+    this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0x38bdf8, 1.9);
+    this.burst(this.bl.x, this.bl.y, this.bl.z + 4, 14, 175, 120, 0.36, 3.6, 0x38bdf8, 2);
+  }
+
+  private gkBeaten(p: PlayerEnt, d: number): boolean {
+    if (this.bl.beat === p.id) return true;
+    const spd = Math.hypot(this.bl.vx, this.bl.vy);
+    if (this.bl.beat !== -1 || d < 14 || spd < 310 || this.bl.ltT === p.tm || this.bl.ltI < 0) return false;
+    const isHum = this.hasHum(p.tm);
+    const prof = computeGKProfile(this.cfg.diff, isHum, p.def);
+    const ch = clamp(
+      prof.baseStopChance - Math.max(0, spd - 580) / 1450 - Math.abs(this.bl.spin) * 0.055 - (this.pl[this.bl.ltI].sho - 78) * 0.0035,
+      isHum ? 0.45 : 0.34,
+      0.98,
+    );
+    this.bl.beat = Math.random() < ch ? -2 : p.id;
+    return this.bl.beat === p.id;
+  }
+
+  private ballCol3D(): void {
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off || p.state === SKN || p.noT > 0) continue;
+      const dx = this.bl.x - p.x; const dy = this.bl.y - p.y;
+      const d = Math.hypot(dx, dy);
+      const rM = (this.bl.z - p.z) * WS;
+      if (rM < -0.25 || rM > 2.25) continue;
+
+      if (this.bl.dt === p.id) {
+        // Clear stale double-touch marker safely on kickoff bounces so players never trigger surprise resets
+        if (this.M.sp.tp === 'KICKOFF' || Math.hypot(this.bl.x - this.M.sp.x, this.bl.y - this.M.sp.y) > 95) {
+          this.bl.dt = -1;
+        } else if (d <= C.bl.dCtrl && this.bl.pCd <= 0 && this.bl.ow < 0 && this.hasHum(p.tm)) {
+          this.callIndirect(p); return;
+        } else {
+          continue;
+        }
+      }
+
+      if (p.ix === 0) {
+        const prof = computeGKProfile(this.cfg.diff, this.hasHum(p.tm), p.def);
+        const rc = (p.state === SDV ? 34 : 25) * prof.reachMult;
+        const inBox = Math.abs(this.bl.x - this.gXOf(p.tm)) < PBW + 10 && this.bl.y > PBT - 8 && this.bl.y < PBB + 8;
+        if (inBox && Math.hypot(d, Math.max(0, this.bl.z - p.z - 30) * 0.85) < rc && this.bl.z < GH + 10 && this.bl.ow !== p.id && (this.bl.ltT !== p.tm || this.bl.pCd <= 0) && (this.bl.ow < 0 || d < 28)) {
+          if (this.gkBeaten(p, d)) continue;
+          this.gkSave(p); return;
+        }
+      }
+
+      if (p.state === SSL && rM <= 0.9 && d < 48) {
+        if (!p.tBF) { p.tBF = true; p.tHT = this.M.t; }
+        if (this.bl.ow !== p.id && this.bl.pCd <= 0) {
+          this.clrPL(); this.bl.ow = -1; this.bl.dt = -1; this.bl.spin = 0;
+          this.bl.vx = p.vx * 1.15; this.bl.vy = p.vy * 1.15; this.bl.vz = 55;
+          this.bl.pCd = 0.18; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+          SFX.kick(0.5);
+        }
+        continue;
+      }
+
+      if (p.wall && this.bl.ow < 0 && this.bl.sh > 0 && this.bl.ltT !== p.tm && d < 24 && rM <= 1.9 && this.bl.pCd <= 0) {
+        const s = Math.hypot(this.bl.vx, this.bl.vy);
+        const nx = dx / (d || 1); const ny = dy / (d || 1);
+        this.bl.vx = nx * s * 0.4; this.bl.vy = ny * s * 0.4; this.bl.vz = 120;
+        this.bl.spin = 0; this.bl.sh = 0; this.bl.dt = -1; this.bl.pCd = 0.2;
+        this.bl.ltT = p.tm; this.bl.ltI = p.id;
+        SFX.bump(); this.pop(p.x, p.y, 46, 'BLOCKED!', '#f59e0b');
+        return;
+      }
+
+      // Silky First-Touch Trap for incoming teammate passes (even fast driven passes!)
+      const trapR = C.ct.ftR * (0.94 + pSt(p.dri) * 0.12);
+      if (this.bl.ow < 0 && this.bl.ltT === p.tm && this.bl.ltI !== p.id && this.bl.pCd <= 0 && d < trapR && rM <= 1.48) {
+        this.onReceiveBall(p);
+        return;
+      }
+
+      if (d > C.bl.dCtrl) continue;
+      const bs = Math.hypot(this.bl.vx, this.bl.vy);
+      if (rM >= -0.1 && rM < 0.65 && this.bl.pCd <= 0) {
+        if (this.bl.ow < 0) { this.onReceiveBall(p); return; }
+        else if (this.bl.ow !== p.id && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 && this.pl[this.bl.ow].feintT <= 0 && d < 19 && Math.random() < 0.08 * pSt(p.def)) {
+          this.onReceiveBall(p); return;
+        }
+      } else if (rM >= 0.65 && rM < 1.35 && this.bl.ow < 0 && this.bl.pCd <= 0) {
+        const nx = d > 0.1 ? dx / d : Math.cos(p.fac);
+        const ny = d > 0.1 ? dy / d : Math.sin(p.fac);
+        if (bs > 360 && this.bl.ltT !== p.tm) {
+          this.bl.vx = nx * bs * 0.55; this.bl.vy = ny * bs * 0.55; this.bl.vz = 95;
+          this.bl.pCd = 0.2; this.bl.spin = 0; this.bl.dt = -1; p.hVP -= 11;
+          SFX.bump(); this.bl.ltT = p.tm; this.bl.ltI = p.id;
+        } else {
+          this.onReceiveBall(p);
+        }
+        return;
+      } else if (rM >= 1.35 && rM <= 2.15 && this.bl.ow < 0 && this.bl.pCd <= 0 && this.bl.ltI !== p.id) {
+        const nx = d > 0.1 ? dx / d : Math.cos(p.fac);
+        const ny = d > 0.1 ? dy / d : Math.sin(p.fac);
+        this.bl.vx = nx * Math.max(250, bs * 0.72); this.bl.vy = ny * Math.max(250, bs * 0.72); this.bl.vz = 85;
+        this.bl.pCd = 0.22; this.bl.spin = 0; this.bl.dt = -1; p.hdVP -= 14;
+        SFX.kick(0.45); this.bl.ltT = p.tm; this.bl.ltI = p.id;
+        return;
+      }
+    }
+  }
+
+  private chkGoals(): void {
+    const inG = this.bl.y > GT + 2 && this.bl.y < GB - 2;
+    if (this.bl.x < -4.5 && this.bl.px >= -4.5 && inG && this.bl.z < GH + 2) {
+      this.onGoal(this.aDir(0) === -1 ? 0 : 1, true); return;
+    }
+    if (this.bl.x > FW + 4.5 && this.bl.px <= FW + 4.5 && inG && this.bl.z < GH + 2) {
+      this.onGoal(this.aDir(0) === 1 ? 0 : 1, false); return;
+    }
+    if (this.M.mode === 'DEMO') {
+      if (this.bl.x < 9) { this.bl.x = 9; this.bl.vx = Math.abs(this.bl.vx) * 0.7; }
+      if (this.bl.x > FW - 9) { this.bl.x = FW - 9; this.bl.vx = -Math.abs(this.bl.vx) * 0.7; }
+      if (this.bl.y < 9) { this.bl.y = 9; this.bl.vy = Math.abs(this.bl.vy) * 0.7; }
+      if (this.bl.y > FH - 9) { this.bl.y = FH - 9; this.bl.vy = -Math.abs(this.bl.vy) * 0.7; }
+      return;
+    }
+    if (this.bl.y < -6 || this.bl.y > FH + 6) {
+      const aw = this.bl.ltT >= 0 ? 1 - this.bl.ltT : 0;
+      this.M.ph = 'SET_PIECE';
+      this.M.sp = { tp: 'THROW_IN', tm: aw, x: clamp(this.bl.x, 40, FW - 40), y: this.bl.y < 0 ? 14 : FH - 14, tk: -1, tmr: 1.0, ang: this.bl.y < 0 ? 1.57 : -1.57, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true };
+      SFX.whistle('s'); this.ban(`THROW-IN — ${this.teamO(aw).code}`, 1.4); this.posSP(); return;
+    }
+    if (this.bl.x < -6 || this.bl.x > FW + 6) {
+      const isL = this.bl.x < 0;
+      const dT = (this.gXOf(0) === 0) === isL ? 0 : 1;
+      const aT = 1 - dT;
+      this.M.ph = 'SET_PIECE';
+      SFX.whistle('s');
+      if (this.bl.ltT === dT) {
+        this.M.sp = { tp: 'CORNER', tm: aT, x: isL ? 18 : FW - 18, y: this.bl.y < HH ? 18 : FH - 18, tk: -1, tmr: 1.0, ang: this.bl.y < HH ? 1.3 : -1.3, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true };
+        this.ban(`CORNER — ${this.teamO(aT).code}`, 1.5);
+      } else {
+        this.M.sp = { tp: 'GOAL_KICK', tm: dT, x: isL ? 78 : FW - 78, y: HH + (this.bl.y < HH ? -40 : 40), tk: -1, tmr: 1.0, ang: isL ? 0 : Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true };
+        this.ban(`GOAL KICK — ${this.teamO(dT).code}`, 1.5);
+      }
+      this.posSP();
+    }
+  }
+
+  private posSP(): void {
+    const sp = this.M.sp;
+    this.clrPL();
+    this.bl.ow = -1; this.bl.vx = 0; this.bl.vy = 0; this.bl.vz = 0; this.bl.z = 0;
+    this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.dt = -1; this.bl.sh = 0;
+    sp.cur = 0; sp.ch = 0; sp.rs = 0; sp.aY = 0; sp.aZ = 24; sp.hold = true;
+    for (let i = 0; i < TP; i++) { const q = this.pl[i]; q.wall = false; q.isCh = false; q.chT = 0; q.noT = 0; q.frz = 0; }
+    this.bl.x = sp.x; this.bl.y = sp.y; this.clrTr();
+    const b = sp.tm * TS;
+    let tk = b + (sp.tp === 'GOAL_KICK' ? 0 : sp.tp === 'PENALTY' ? 6 : 4);
+    if (sp.tp === 'THROW_IN' || sp.tp === 'CORNER' || sp.tp === 'FREE_KICK') {
+      let bd = 1e9;
+      for (let k = 1; k < TS; k++) {
+        const q = this.pl[b + k]; if (q.off) continue;
+        const d = Math.hypot(q.x - sp.x, q.y - sp.y);
+        if (d < bd) { bd = d; tk = b + k; }
+      }
+    }
+    sp.tk = tk;
+    const pt = this.pl[tk];
+    pt.state = SN; pt.vx = 0; pt.vy = 0; pt.z = 0;
+    pt.x = sp.x - this.aDir(sp.tm) * (sp.tp === 'THROW_IN' ? 0 : 20);
+    pt.y = sp.tp === 'THROW_IN' ? (sp.y < HH ? -10 : FH + 10) : sp.y;
+    pt.fac = sp.ang;
+    for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.sTm[s] === sp.tm) { this.M.act[s] = tk; break; }
+    const md = sp.tp === 'PENALTY' ? 210 : 125;
+    for (let i = 0; i < TP; i++) {
+      const q = this.pl[i]; if (q.off || q.id === tk) continue;
+      q.state = SN; q.vx = 0; q.vy = 0; q.isCh = false; q.chT = 0;
+      if (sp.tp === 'PENALTY') {
+        const dt = 1 - sp.tm; const gX = this.gXOf(dt);
+        if (q.tm === dt && q.ix === 0) { q.x = gX + (gX === 0 ? 14 : -14); q.y = HH; q.fac = gX === 0 ? 0 : Math.PI; }
+        else { q.x = gX === 0 ? PBW + 30 + q.ix * 22 : FW - PBW - 30 - q.ix * 22; q.y = HH + (q.ix - 3) * 58; }
+        continue;
+      }
+      const dx = q.x - sp.x; const dy = q.y - sp.y; const d = Math.hypot(dx, dy);
+      if (q.tm !== sp.tm && d < md) {
+        const a = d > 1 ? Math.atan2(dy, dx) : (this.aDir(sp.tm) === 1 ? 0 : Math.PI);
+        q.x = clamp(sp.x + Math.cos(a) * md, 24, FW - 24);
+        q.y = clamp(sp.y + Math.sin(a) * md, 24, FH - 24);
+      }
+    }
+    if (sp.tp === 'PENALTY') sp.ang = this.aDir(sp.tm) === 1 ? 0 : Math.PI;
+    if (sp.tp === 'FREE_KICK') {
+      const gx = FW - this.gXOf(sp.tm);
+      const dx = gx - sp.x; const dy = HH - sp.y; const d = Math.hypot(dx, dy) || 1;
+      sp.ang = Math.atan2(dy, dx); pt.fac = sp.ang;
+      if (d < 560) {
+        let n = 0;
+        for (let k = 1; k < TS && n < 3; k++) {
+          const q = this.pl[(1 - sp.tm) * TS + k]; if (q.off) continue;
+          const off = (n - 1) * 30;
+          q.x = clamp(sp.x + (dx / d) * 125 - (dy / d) * off, 16, FW - 16);
+          q.y = clamp(sp.y + (dy / d) * 125 + (dx / d) * off, 16, FH - 16);
+          q.fac = Math.atan2(-dy, -dx); q.wall = true; n++;
+        }
+      }
+    }
+    for (let i = 0; i < TP; i++) { const q = this.pl[i]; q.px = q.x; q.py = q.y; }
+    this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
+    this.syncEdges();
+  }
+
+  private fkLaunch(sp: { ang: number; cur: number }, pw: number) {
+    const f = 370 + pw * 560;
+    return { vx: Math.cos(sp.ang) * f, vy: Math.sin(sp.ang) * f, vz: 30 + pw * pw * 300 + Math.abs(sp.cur) * 25 };
+  }
+
+  private strikePen(tk: PlayerEnt, aY: number, aZ: number, pw: number, type: number): void {
+    const gx = this.M.mode === 'PENALTY' ? FW : FW - this.gXOf(tk.tm);
+    const shoN = clamp((tk.sho - 50) / 49, 0, 1);
+    const over = Math.max(0, pw - 0.78) / 0.22;
+    let tY = HH + aY; let tH = aZ; let force = 490 + pw * 440; let spin = 0; let dip = 0;
+    if (type === 1) { force = 350; dip = 0.1; tH = clamp(aZ, 12, 40); }
+    else if (type === 2) { force = 570; spin = (aY >= 0 ? -1 : 1) * 1.1 * (gx > this.bl.x ? 1 : -1); }
+    const spr = (3 + over * over * (60 - shoN * 26)) * (1.25 - shoN * 0.5);
+    tY += (Math.random() * 2 - 1) * spr; tH = Math.max(2, tH + (Math.random() * 1.5 - 0.4) * spr);
+    this.clrPL(); this.bl.ow = -1;
+    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, force, spin, dip, 0, 0, 0);
+    this.bl.vx = sol.vx; this.bl.vy = sol.vy; this.bl.vz = sol.vz;
+    this.bl.spin = spin; this.bl.dip = dip; this.bl.knk = 0;
+    this.bl.cvT = spin ? 1 : 0.4; this.bl.cvS = -1; this.bl.pCd = 0.12;
+    this.bl.ltT = tk.tm; this.bl.ltI = tk.id; this.bl.hdr = false; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
+    tk.kA = 0.34; tk.noT = 0.35; tk.fac = Math.atan2(sol.vy, sol.vx);
+    this.M.st.sh[tk.tm]++;
+    SFX.kick(type === 1 ? 0.4 : 0.95, type === 0);
+    this.addSh(3 + pw * 3);
+    if (type === 1) this.pop(tk.x, tk.y, 44, 'PANENKA!', '#e879f9');
+    else this.pop(tk.x, tk.y, 68, `${Math.round(Math.hypot(this.bl.vx, this.bl.vy) * 0.105)} km/h`, '#f8fafc');
+    if (pw > 0.8) this.fovKick = 6;
+  }
+
+  private keeperGuess(gk: PlayerEnt): void {
+    const prof = computeGKProfile(this.cfg.diff, this.hasHum(gk.tm), gk.def);
+    const ty = this.bl.y + this.bl.vy * (Math.abs(this.ownGX(gk.tm) - this.bl.x) / Math.max(100, Math.abs(this.bl.vx)));
+    const read = Math.random() < (this.hasHum(gk.tm) ? 0.62 : this.cfg.diff === 'Hard' ? 0.64 : this.cfg.diff === 'Medium' ? 0.48 : 0.3);
+    const g = read ? ty - HH : (Math.random() - 0.5) * 170;
+    if (Math.abs(g) > 22) this.gkDive(gk, g, prof.diveSpeed);
+  }
+
+  private takeSP(type: string, hs: number): void {
+    const sp = this.M.sp; const tk = this.pl[sp.tk]; const pw = Math.max(0.26, sp.ch);
+    this.M.ph = 'PLAYING'; this.syncEdges(); tk.isCh = false; tk.chT = 0; if (hs >= 0) tk.chB = true;
+    const dbl = sp.tp !== 'KICKOFF';
+    if (sp.tp === 'PENALTY') {
+      this.strikePen(tk, sp.aY, sp.aZ, type === 'S' ? pw : 0.62, type === 'C' ? 1 : type === 'G' || type === 'T' ? 2 : 0);
+      this.keeperGuess(this.pl[(1 - sp.tm) * TS]);
+    } else if (type === 'S' && sp.tp !== 'THROW_IN') {
+      const f = this.fkLaunch(sp, pw);
+      const shoN = clamp((tk.sho - 50) / 49, 0, 1);
+      const e = (Math.random() - 0.5) * (0.05 - shoN * 0.035 + Math.max(0, pw - 0.85) * 0.28);
+      const c = Math.cos(e); const s = Math.sin(e);
+      this.clrPL(); this.bl.ow = -1;
+      this.bl.vx = f.vx * c - f.vy * s; this.bl.vy = f.vx * s + f.vy * c; this.bl.vz = f.vz;
+      this.bl.spin = sp.cur; this.bl.dip = Math.abs(sp.cur) * 0.25; this.bl.knk = 0;
+      this.bl.cvT = 1.1; this.bl.cvS = hs; this.bl.pCd = 0.14; this.bl.ltT = tk.tm; this.bl.ltI = tk.id;
+      this.bl.sX = this.bl.x; this.bl.sh = 1.6; this.bl.beat = -1;
+      tk.kA = 0.34; tk.noT = 0.35; this.M.st.sh[tk.tm]++;
+      SFX.kick(Math.max(0.5, pw), true); this.addSh(2 + pw * 4);
+      for (let i = 0; i < TP; i++) if (this.pl[i].wall && this.pl[i].z <= 0) this.pl[i].vz = 165;
+    } else {
+      const kind: PassKind = sp.tp === 'THROW_IN' ? 'TH' : type === 'C' || (sp.tp === 'CORNER' && type !== 'G' && type !== 'T') ? 'C' : type === 'T' ? 'T' : 'G';
+      this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), kind, hs, sp.ang);
+      if (sp.cur && kind !== 'TH') { this.bl.spin = sp.cur * (kind === 'C' ? 0.75 : 0.4); this.bl.cvT = 1; }
+    }
+    if (dbl) this.bl.dt = sp.tk;
+  }
+
+  private stepSP(dt: number): void {
+    const sp = this.M.sp; sp.tmr -= dt;
+    for (let i = 0; i < TP; i++) if (!this.pl[i].off) this.stepSpr(this.pl[i], dt);
+    if (this.M.ph === 'KICKOFF') { if (sp.tmr <= 0) { this.M.ph = 'PLAYING'; SFX.whistle('s'); } return; }
+    let hs = -1;
+    for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === sp.tk) hs = s;
+    const tk = this.pl[sp.tk];
+    if (hs >= 0) {
+      const inp = this.sInp[hs];
+      const fine = inp.sp ? 0.35 : 1;
+      if (sp.hold && !inp.sh) { sp.hold = false; inp.lsr = inp.sRC; }
+      if (sp.tp === 'PENALTY') {
+        const d = this.aDir(sp.tm);
+        sp.aY = clamp(sp.aY + inp.mx * d * 210 * fine * dt, -PEN_Y, PEN_Y);
+        sp.aZ = clamp(sp.aZ - inp.my * 110 * fine * dt, 4, PEN_Z);
+      } else {
+        if (Math.abs(inp.my) > 0.2) { if (!sp.rs) sp.rs = Math.cos(sp.ang) >= 0 ? 1 : -1; sp.ang += inp.my * sp.rs * 1.7 * fine * dt; } else sp.rs = 0;
+        if (Math.abs(inp.mx) > 0.2 && sp.tp !== 'THROW_IN') sp.cur = clamp(sp.cur + inp.mx * (Math.cos(sp.ang) >= 0 ? 1 : -1) * 1.9 * fine * dt, -2, 2);
+        tk.fac = sp.ang;
+      }
+      if (!sp.hold && inp.sh) { sp.ch = Math.min(1, sp.ch + 0.95 * dt); tk.isCh = true; tk.chT = sp.ch; }
+      if (sp.tmr < 0.7) {
+        const shot = !sp.hold && inp.sRC !== inp.lsr;
+        const g = inp.pC !== inp.lp; const t = inp.tC !== inp.lt; const c = inp.cC !== inp.lc;
+        if (shot) this.takeSP('S', hs); else if (c) this.takeSP('C', hs); else if (t) this.takeSP('T', hs); else if (g) this.takeSP('G', hs);
+        else if (sp.tmr < -12) { sp.ch = 0.6; this.takeSP(sp.tp === 'PENALTY' ? 'S' : 'G', hs); }
+      }
+    } else if (sp.tmr <= 0) {
+      const d = this.aDir(sp.tm);
+      if (sp.tp === 'PENALTY') { sp.aY = (Math.random() < 0.5 ? -1 : 1) * (30 + Math.random() * 44); sp.aZ = 10 + Math.random() * 30; sp.ch = 0.58 + Math.random() * 0.24; this.takeSP('S', -1); return; }
+      this.M.ph = 'PLAYING'; tk.noT = 0.3;
+      if (sp.tp === 'THROW_IN') this.firePass(tk, d * 0.45, sp.y < HH ? 0.9 : -0.9, 'TH', -1, null);
+      else if (sp.tp === 'CORNER') this.firePass(tk, d * -0.15, sp.y < HH ? 0.98 : -0.98, 'C', -1, null);
+      else if (sp.tp === 'FREE_KICK' && Math.abs(FW - this.gXOf(sp.tm) - sp.x) < 520) this.fireShot(tk, 0, (Math.random() - 0.5) * 1.35, 0.64, false, -1);
+      else this.firePass(tk, d, (HH - sp.y) / 600, 'G', -1, null);
+      this.bl.dt = sp.tk;
+    }
+  }
+
+  private callIndirect(p: PlayerEnt): void {
+    const at = 1 - p.tm;
+    SFX.whistle('s'); this.bl.dt = -1; this.M.ph = 'SET_PIECE';
+    this.M.sp = { tp: 'FREE_KICK', tm: at, x: clamp(p.x, 40, FW - 40), y: clamp(p.y, 40, FH - 40), tk: -1, tmr: 1.0, ang: this.aDir(at) === 1 ? 0 : Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true };
+    this.ban(`DOUBLE TOUCH — ${this.teamO(at).code}`, 1.7);
+    this.posSP();
+  }
+
+  private onGoal(st: number, hl: boolean): void {
+    if (this.M.ph === 'GOAL_CELEB') return;
+    this.clrPL();
+    this.M.sc[st]++; this.M.gT = st;
+    if (hl) this.nRL = 1; else this.nRR = 1;
+    this.chT = 3.2; this.fovKick = 8.5; this.addSh(11);
+    SFX.whistle('l'); SFX.roar(2.6);
+    this.burst(this.bl.x, this.bl.y, 24, 34, 240, 260, 1.3, 5.2, 0x34d399, 4);
+    this.triggerShock(this.bl.x, this.bl.y, 10, 0x34d399, 3.2);
+    for (let i = 0; i < TP; i++) if (this.pl[i].tm === st) this.pl[i].celT = 1.8;
+    this.M.gb = `GOAL! ${this.teamO(st).code}`;
+    this.M.gs = this.bl.hdr ? 'BULLET HEADER!' : Math.abs(this.bl.sX - this.bl.x) > 540 ? 'SCREAMER!' : C.banners[Math.floor(Math.random() * C.banners.length)];
+    this.M.ph = 'GOAL_CELEB';
+    this.M.phT = this.M.mode === 'DEMO' ? 1.4 : 1.75;
+    this.M.rpP = this.M.mode !== 'DEMO';
+    this.pushHud();
+  }
+
+  private kickAfter(): void {
+    const kt = 1 - this.M.gT;
+    this.M.ph = this.M.mode === 'DEMO' ? 'PLAYING' : 'KICKOFF';
+    this.M.sp = { tp: 'KICKOFF', tm: kt, x: HW, y: HH, tk: -1, tmr: this.M.mode === 'DEMO' ? 0 : 0.9, ang: this.aDir(kt) === 1 ? 0 : Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true };
+    this.rstKick(kt); this.syncEdges(); this.rW = 0; this.rC = 0; this.rCur = 0;
+    this.pushHud();
+  }
+
+  private endHalf(): void {
+    SFX.whistle('t');
+    if (this.M.hf === 1) {
+      this.M.hf = 2; this.M.clk = 0; this.M.ijA = false; this.M.swp = true; this.M.ph = 'HALFTIME';
+      this.pushHud();
+      this.callbacks.onHalfTime();
+    } else {
+      this.M.ph = 'FULLTIME';
+      document.body.dataset.state = 'gameover';
+      this.pushHud();
+      this.callbacks.onFullTime();
+    }
+  }
+
+  private stepPen(dt: number): void {
+    const p = this.M.pen; const isH = p.tm === 0;
+    const tk = this.pl[p.tm * TS + 6]; const gk = this.pl[(1 - p.tm) * TS]; const i = this.lInp[0];
+    this.stepSpr(tk, dt);
+    if (p.ph === 'AIM') {
+      let go = 0; let type = 0; let pw = 0.62;
+      if (isH) {
+        const fine = i.sp ? 0.35 : 1;
+        p.aY = clamp(p.aY + i.mx * 210 * fine * dt, -PEN_Y, PEN_Y);
+        p.aZ = clamp(p.aZ - i.my * 110 * fine * dt, 4, PEN_Z);
+        if (p.hold && !i.sh) { p.hold = false; i.lsr = i.sRC; }
+        if (!p.hold) {
+          if (i.sh) p.ch = Math.min(1, p.ch + 0.95 * dt);
+          if (i.sRC !== i.lsr) { go = 1; pw = Math.max(0.26, p.ch); }
+          else if (i.cC !== i.lc) { go = 1; type = 1; }
+          else if (i.pC !== i.lp) { go = 1; type = 2; }
+        }
+        tk.isCh = p.ch > 0 && !go; tk.chT = p.ch;
+        i.lsr = i.sRC; i.lc = i.cC; i.lp = i.pC;
+      } else {
+        p.t += dt;
+        if (p.t >= 1.3) { go = 1; pw = 0.52 + Math.random() * 0.3; p.aY = (Math.random() < 0.5 ? -1 : 1) * (24 + Math.random() * 52); p.aZ = 10 + Math.random() * 34; if (Math.random() < 0.08) { type = 1; p.aY = 0; } }
+      }
+      if (go) { p.ph = 'TR'; p.t = 0; tk.isCh = false; tk.chT = 0; this.strikePen(tk, p.aY, p.aZ, pw, type); }
+    } else if (p.ph === 'TR') {
+      p.t += dt;
+      if (!p.kC && p.t >= 0.05) { p.kC = true; this.keeperGuess(gk); }
+      this.stepPlOnly(dt); this.stepBall(dt, false);
+      if (p.kC !== 2 && Math.hypot(this.bl.x - gk.x, this.bl.y - gk.y) < (gk.state === SDV ? 42 : 32) && this.bl.z < (gk.state === SDV ? GH + 6 : 46) && this.bl.x < FW + 4 && !this.gkBeaten(gk, Math.hypot(this.bl.x - gk.x, this.bl.y - gk.y))) {
+        p.kC = 2; this.gkSave(gk);
+        if (this.bl.ow >= 0) { this.bl.vx = 0; this.bl.vy = 0; this.finPen(0, 'SAVED!'); }
+        else this.finPen(0, 'PARRIED!');
+        return;
+      }
+      if (this.bl.x > FW + 10) {
+        if (this.bl.y > GT + 6 && this.bl.y < GB - 6 && this.bl.z < GH) { this.nRR = 1; SFX.roar(1.8); this.addSh(7); this.finPen(1, 'GOAL!'); }
+        else this.finPen(0, this.bl.z >= GH ? 'OVER THE BAR!' : 'WIDE!');
+        return;
+      }
+      if (this.bl.vx < 0 && this.bl.x < FW - 30) { this.finPen(0, 'OFF THE POST!'); return; }
+      if (p.t > 2.2) this.finPen(0, 'NO GOAL!');
+    } else {
+      p.t -= dt; this.stepPlOnly(dt); this.stepBall(dt, false);
+      if (p.t <= 0) {
+        const k0 = p.kk[0]; const k1 = p.kk[1]; const s0 = this.M.sc[0]; const s1 = this.M.sc[1];
+        if ((k0 <= 5 && k1 <= 5 && (s0 > s1 + (5 - k1) || s1 > s0 + (5 - k0))) || (k0 >= 5 && k1 >= 5 && k0 === k1 && s0 !== s1)) {
+          this.M.ph = 'FULLTIME'; document.body.dataset.state = 'gameover'; this.pushHud(); this.callbacks.onFullTime(); return;
+        }
+        p.tm = 1 - p.tm; this.setPen(); this.pushHud();
+      }
+    }
+  }
+
+  private finPen(sc: number, lb: string): void {
+    const p = this.M.pen; p.ph = 'RS'; p.t = 1.25; p.kk[p.tm]++; p.rs[p.tm].push(sc);
+    if (sc) this.M.sc[p.tm]++;
+    this.ban(lb, 1.2);
+    this.pushHud();
+  }
+
+  private handleGuestInput(m: { slot: number; seq: number; mx: number; my: number; sh: number; sp: number; c: number[] }): void {
+    if (m.seq <= this.lAk[m.slot]) return;
+    const i = this.sInp[m.slot];
+    if (!i) return;
+    i.mx = clamp(m.mx || 0, -1, 1); i.my = clamp(m.my || 0, -1, 1);
+    i.sh = Boolean(m.sh); i.sp = Boolean(m.sp);
+    if (m.c) {
+      i.pC = m.c[0] | 0; i.tC = m.c[1] | 0; i.cC = m.c[2] | 0;
+      i.wC = m.c[3] | 0; i.sRC = m.c[4] | 0; i.mC = m.c[5] | 0; i.sPC = m.c[6] | 0;
+    }
+    this.lAk[m.slot] = m.seq | 0;
+  }
+
+  private sendSnap30(): void {
+    if (this.M.mode !== 'ONLINE' || this.net.state.role !== 'host') return;
+    this.sTk++; if (this.sTk & 1) return;
+    const pArr: number[] = [];
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      pArr.push(
+        Math.round(p.x * 10) * 0.1,
+        Math.round(p.y * 10) * 0.1,
+        Math.round(p.z * 10) * 0.1,
+        Math.round(p.vx * 10) * 0.1,
+        Math.round(p.vy * 10) * 0.1,
+        (p.state & 7) | (p.off ? 16 : 0) | (p.yl << 5) | (p.isCh ? 128 : 0) | (p.heelT > 0 ? 256 : 0) | (p.feintT > 0 ? 512 : 0) | (p.parT > 0 ? 1024 : 0) | (p.gkD > 0 ? 2048 : 0) | (p.kA > 0 ? 4096 : 0),
+        Math.round(p.fac * 10) * 0.1,
+        Math.round(p.chT * 10) * 0.1,
+      );
+    }
+    const S = this.M.sp;
+    this.net.sendSnapshot({
+      n: this.sTk, ph: this.M.ph, hf: this.M.hf, sw: this.M.swp ? 1 : 0,
+      cl: Math.round(this.M.clk * 10) * 0.1, ij: this.M.ijA ? this.M.ijT : 0,
+      sc: [this.M.sc[0], this.M.sc[1]],
+      bn: this.M.bnT > 0 ? this.M.bn : '',
+      gb: this.M.ph === 'GOAL_CELEB' ? this.M.gb : '',
+      gs: this.M.ph === 'GOAL_CELEB' ? this.M.gs : '',
+      b: [this.bl.x, this.bl.y, this.bl.z, this.bl.vx, this.bl.vy, this.bl.vz, this.bl.spin, this.bl.cvT].map((v) => Math.round(v * 10) * 0.1),
+      ow: this.bl.ow, p: pArr, act: [...this.M.act], ak: [...this.lAk],
+      nr: [Math.round(this.nRL * 10) * 0.1, Math.round(this.nRR * 10) * 0.1],
+      sp: [S.tp, S.tm, S.tk, S.ang, S.cur, S.ch, S.aY, S.aZ, S.x, S.y],
+    });
+  }
+
+  private handleNetSnap(m: Record<string, unknown>): void {
+    if (this.M.mode !== 'ONLINE') return;
+    const seq = Number(m.n || 0);
+    if (seq <= this.netSeq) return;
+    this.netSeq = seq;
+    const s = this.sBuf[this.sH];
+    const b = m.b as number[];
+    const pArr = m.p as number[];
+    s.v = 1; s.t = performance.now();
+    s.bx = b[0]; s.by = b[1]; s.bz = b[2]; s.bvx = b[3]; s.bvy = b[4]; s.bvz = b[5];
+    this.bl.spin = b[6]; this.bl.cvT = b[7];
+    for (let i = 0; i < TP; i++) {
+      const o = i * 8; const f = pArr[o + 5] | 0; const p = this.pl[i]; const was = this.prevF[i]; this.prevF[i] = f;
+      s.px[i] = pArr[o]; s.py[i] = pArr[o + 1]; s.pz[i] = pArr[o + 2]; s.pvx[i] = pArr[o + 3]; s.pvy[i] = pArr[o + 4];
+      s.pst[i] = f & 7; s.pf[i] = pArr[o + 6];
+      p.off = Boolean(f & 16); p.yl = (f >> 5) & 3; p.isCh = Boolean(f & 128); p.gkD = f & 2048 ? 1 : -1;
+      if (f & 256 && !(was & 256)) p.heelT = 0.38;
+      if (f & 512 && !(was & 512)) p.feintT = 0.34;
+      if (f & 1024 && !(was & 1024)) p.parT = 0.5;
+      if (f & 4096 && !(was & 4096)) p.kA = 0.3;
+      p.chT = pArr[o + 7];
+    }
+    this.sH = (this.sH + 1) % this.IN;
+    if (this.sC < this.IN) this.sC++;
+    const pp = this.M.ph;
+    this.M.ph = m.ph as GamePhase;
+    this.M.hf = Number(m.hf || 1);
+    this.M.swp = Boolean(m.sw);
+    this.M.clk = Number(m.cl || 0);
+    const ij = Number(m.ij || 0);
+    this.M.ijA = ij > 0; this.M.ijT = ij;
+    const sc = m.sc as [number, number];
+    this.M.sc = [sc[0], sc[1]];
+    this.bl.ow = Number(m.ow);
+    const q = m.sp as (string | number)[];
+    if (q) {
+      this.M.sp.tp = String(q[0]); this.M.sp.tm = Number(q[1]); this.M.sp.tk = Number(q[2]);
+      this.M.sp.ang = Number(q[3]); this.M.sp.cur = Number(q[4]); this.M.sp.ch = Number(q[5]);
+      this.M.sp.aY = Number(q[6]); this.M.sp.aZ = Number(q[7]); this.M.sp.x = Number(q[8]); this.M.sp.y = Number(q[9]);
+    }
+    const nr = m.nr as number[];
+    if (nr) { this.nRL = Math.max(this.nRL, nr[0]); this.nRR = Math.max(this.nRR, nr[1]); }
+    if (m.bn) { this.M.bn = String(m.bn); this.M.bnT = 0.6; }
+    if (m.gb) { this.M.gb = String(m.gb); this.M.gs = String(m.gs || ''); }
+    const act = m.act as number[];
+    if (act) { for (let k = 0; k < 4; k++) this.M.act[k] = act[k]; this.gAct = act[this.net.state.mySlot]; }
+    if (this.M.ph !== pp) {
+      if (this.M.ph === 'GOAL_CELEB') { this.chT = 3.2; this.fovKick = 8; this.addSh(11); SFX.roar(2.2); }
+      if (this.M.ph === 'REPLAY') this.rCur = 0;
+      if (pp === 'REPLAY') { this.rW = 0; this.rC = 0; this.rCur = 0; }
+      if (this.M.ph === 'HALFTIME') this.callbacks.onHalfTime();
+      if (this.M.ph === 'FULLTIME') this.callbacks.onFullTime();
+    }
+    const ak = m.ak as number[];
+    if (this.gAct >= 0 && ak) {
+      const p = this.pl[this.gAct];
+      const ax = pArr[this.gAct * 8]; const ay = pArr[this.gAct * 8 + 1];
+      const ack = ak[this.net.state.mySlot] | 0;
+      let px = p.x; let py = p.y;
+      for (let i = 0; i < this.PN; i++) if (this.pBuf[i].s === ack) { px = this.pBuf[i].x; py = this.pBuf[i].y; break; }
+      const e = Math.hypot(ax - px, ay - py);
+      if (e > 120 || this.M.ph !== 'PLAYING') { p.x = ax; p.y = ay; }
+      else if (e > 12) { p.x += (ax - px) * 0.35; p.y += (ay - py) * 0.35; }
+    }
+  }
+
+  private stepGuest(dt: number): void {
+    const i = this.lInp[0]; this.pSeq++;
+    this.mapCam(i.mx, i.my, this.net.state.slots[this.net.state.mySlot]?.team ?? 1);
+    this.net.sendGuestInput(this.pSeq, i.mx, i.my, i.sh, i.sp, [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC]);
+    const pS = this.gAct >= 0 && this.M.ph === 'PLAYING' && this.pl[this.gAct].ix !== 0;
+    if (pS) {
+      const p = this.pl[this.gAct];
+      if (p.state === SN) {
+        if (i.sh && this.bl.ow === p.id) { p.vx *= 0.935; p.vy *= 0.935; }
+        else this.stepMove(p, this.cInX, this.cInY, i.sp, this.bl.ow === p.id, dt);
+        p.x = clamp(p.x + p.vx * dt, -42, FW + 42);
+        p.y = clamp(p.y + p.vy * dt, -40, FH + 40);
+        this.stepSpr(p, dt);
+      }
+      this.pBuf[this.pSeq % this.PN].s = this.pSeq;
+      this.pBuf[this.pSeq % this.PN].x = p.x;
+      this.pBuf[this.pSeq % this.PN].y = p.y;
+    }
+    if (this.sC < 2) return;
+    const rT = performance.now() - this.IM;
+    let a = null; let b = null;
+    for (let n = 0; n < this.sC - 1; n++) {
+      const i0 = (this.sH - this.sC + n + this.IN) % this.IN;
+      const i1 = (i0 + 1) % this.IN;
+      if (this.sBuf[i0].v && this.sBuf[i1].v && this.sBuf[i0].t <= rT && this.sBuf[i1].t >= rT) { a = this.sBuf[i0]; b = this.sBuf[i1]; break; }
+    }
+    if (!a || !b) {
+      const L = this.sBuf[(this.sH - 1 + this.IN) % this.IN];
+      if (!L.v) return;
+      const ex = clamp((rT - L.t) / 1000, 0, 0.05);
+      this.bl.x = L.bx + L.bvx * ex; this.bl.y = L.by + L.bvy * ex; this.bl.z = Math.max(0, L.bz + L.bvz * ex);
+      for (let k = 0; k < TP; k++) {
+        const p = this.pl[k];
+        if (pS && k === this.gAct) { p.state = L.pst[k]; continue; }
+        p.x = L.px[k] + L.pvx[k] * ex; p.y = L.py[k] + L.pvy[k] * ex; p.z = L.pz[k];
+        p.vx = L.pvx[k]; p.vy = L.pvy[k]; p.fac = L.pf[k]; p.state = L.pst[k];
+        this.stepSpr(p, dt);
+      }
+      return;
+    }
+    const t = clamp((rT - a.t) / Math.max(1, b.t - a.t), 0, 1);
+    this.bl.x = a.bx + (b.bx - a.bx) * t; this.bl.y = a.by + (b.by - a.by) * t; this.bl.z = a.bz + (b.bz - a.bz) * t;
+    this.bl.vx = a.bvx + (b.bvx - a.bvx) * t; this.bl.vy = a.bvy + (b.bvy - a.bvy) * t;
+    this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy));
+    for (let k = 0; k < TP; k++) {
+      const p = this.pl[k];
+      if (pS && k === this.gAct) { p.state = b.pst[k]; continue; }
+      p.x = a.px[k] + (b.px[k] - a.px[k]) * t; p.y = a.py[k] + (b.py[k] - a.py[k]) * t; p.z = a.pz[k] + (b.pz[k] - a.pz[k]) * t;
+      p.vx = a.pvx[k] + (b.pvx[k] - a.pvx[k]) * t; p.vy = a.pvy[k] + (b.pvy[k] - a.pvy[k]) * t;
+      let df = b.pf[k] - a.pf[k]; while (df > Math.PI) df -= 6.283; while (df < -Math.PI) df += 6.283;
+      p.fac = a.pf[k] + df * t; p.state = b.pst[k];
+      if (Math.hypot(p.vx, p.vy) > 12) p.str += (Math.hypot(p.vx, p.vy) * dt) / 28;
+      this.stepSpr(p, dt);
+    }
+  }
+
+  private recR(): void {
+    let o = this.rW * this.RFSTR;
+    this.rBuf[o++] = this.bl.x; this.rBuf[o++] = this.bl.y; this.rBuf[o++] = this.bl.z;
+    this.rBuf[o++] = this.cam.x; this.rBuf[o++] = this.cam.y; this.rBuf[o++] = this.cam.z;
+    this.rBuf[o++] = this.nRL; this.rBuf[o++] = this.nRR;
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      this.rBuf[o++] = p.x; this.rBuf[o++] = p.y; this.rBuf[o++] = p.z;
+      this.rBuf[o++] = p.fac; this.rBuf[o++] = p.state + (p.off ? 100 : 0);
+      this.rBuf[o++] = p.hP; this.rBuf[o++] = p.hR; this.rBuf[o++] = p.hdR;
+      this.rBuf[o++] = p.str; this.rBuf[o++] = p.bicT; this.rBuf[o++] = p.heelT;
+      this.rBuf[o++] = p.parT; this.rBuf[o++] = Math.hypot(p.vx, p.vy);
+      this.rBuf[o++] = p.kA; this.rBuf[o++] = p.celT; this.rBuf[o++] = p.gkD;
+      this.rBuf[o++] = p.kdT; this.rBuf[o++] = p.feintT;
+    }
+    this.rW = (this.rW + 1) % this.RMAX;
+    if (this.rC < this.RMAX) this.rC++;
+  }
+
+  private updCam(dt: number): void {
+    const damp = 1 - Math.exp(-this.cfg.lerp * 60 * dt);
+    let cx = 0; let cy = 0; let cz = 0; let lx = 0; let ly = 0.7; let lz = 0;
+
+    if (this.M.mode === 'DEMO') {
+      // Sweeping atmospheric stadium tour behind the Title Screen
+      const a = this.M.t * 0.16;
+      cx = Math.sin(a) * 30;
+      cy = 18.5 + Math.sin(a * 0.7) * 3;
+      cz = Math.cos(a) * 32 + 6;
+      lx = wx(this.bl.x) * 0.4;
+      ly = 0.8;
+      lz = wz(this.bl.y) * 0.35;
+    } else if (this.M.ph === 'PEN_SHOOT') {
+      cx = wx(FW - PSPOT - 255); cy = 7.4; cz = 0.4; lx = wx(FW); ly = 1.25;
+    } else {
+      const tX = this.bl.x + this.bl.vx * 0.16;
+      const tY = this.bl.y + this.bl.vy * 0.12;
+      const e2e = Boolean(C.camPresets[this.cfg.camP]?.e2e);
+      const px = 1 - Math.min(1, Math.min(this.bl.x, FW - this.bl.x) / (FW * 0.48));
+      const dB = 46 * this.cfg.zoom * (1 - px * (this.cfg.camP === 'Dynamic Tele' ? 0.18 : 0.1));
+      const pr = this.cfg.pitch * 0.017453;
+      if (e2e) {
+        const d = this.aDir(this.myCT());
+        lx = wx(clamp(tX, 260, FW - 260)); lz = wz(clamp(tY, 220, FH - 220));
+        cx = lx - d * Math.cos(pr) * dB * 0.78; cy = Math.max(8, Math.sin(pr) * dB * 0.72); cz = lz; lx += d * 6.5;
+      } else {
+        lx = wx(clamp(tX, 300, FW - 300)); lz = wz(clamp(tY, 220, FH - 220));
+        cx = lx; cy = Math.max(10, Math.sin(pr) * dB); cz = lz + Math.cos(pr) * dB;
+      }
+      this.cam.x = tX; this.cam.y = tY; this.cam.z = this.cfg.zoom;
+    }
+
+    this.cam.wx += (cx - this.cam.wx) * damp;
+    this.cam.wy += (cy - this.cam.wy) * damp;
+    this.cam.wz += (cz - this.cam.wz) * damp;
+    this.cam.lx += (lx - this.cam.lx) * damp;
+    this.cam.ly += (ly - this.cam.ly) * damp;
+    this.cam.lz += (lz - this.cam.lz) * damp;
+  }
+
+  private stepFX(dt: number): void {
+    if (this.cam.sh > 0.01) {
+      this.cam.sx = (Math.random() - 0.5) * 2 * this.cam.sh;
+      this.cam.sy = (Math.random() - 0.5) * 2 * this.cam.sh;
+      this.cam.sz = (Math.random() - 0.5) * 2 * this.cam.sh;
+      this.cam.sh *= Math.pow(0.84, dt * 60);
+    } else {
+      this.cam.sh = 0; this.cam.sx = 0; this.cam.sy = 0; this.cam.sz = 0;
+    }
+    this.fovKick *= Math.pow(0.9, dt * 60);
+    this.nRL = Math.max(0, this.nRL - dt * 2.2);
+    this.nRR = Math.max(0, this.nRR - dt * 2.2);
+    if (this.chT > 0) this.chT = Math.max(0, this.chT - dt);
+    if (this.shock.a) {
+      this.shock.l -= dt;
+      if (this.shock.l <= 0) this.shock.a = 0;
+    }
+    for (let i = 0; i < this.MAXP; i++) {
+      const p = this.parts[i]; if (!p.a) continue;
+      p.l -= dt; if (p.l <= 0) { p.a = 0; continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      p.vz -= (p.k === 4 ? 185 : 420) * dt;
+      if (p.z < 0) { p.z = 0; p.vz = -p.vz * 0.35; p.vx *= 0.6; p.vy *= 0.6; }
+      p.r += p.vr * dt;
+    }
+    for (let i = 0; i < this.pops.length; i++) {
+      const f = this.pops[i]; if (!f.a) continue;
+      f.l -= dt; f.z += 26 * dt;
+      if (f.l <= 0) { f.a = 0; f.el.style.display = 'none'; }
+    }
+  }
+
+  private updateNet(si: number, rp: number): void {
+    const m = this.stadium.netMeshes[si];
+    const b = this.stadium.netBasePos[si];
+    const ps = m.geometry.attributes.position as THREE.BufferAttribute;
+    const a = ps.array as Float32Array;
+    const w = Math.sin(this.M.t * 30) * rp * 0.56 * (si ? 1 : -1);
+    for (let i = 0; i < a.length; i += 3) {
+      a[i] = b[i] + w * Math.max(0, 1 - Math.abs(a[i + 2]) / 3.2) * Math.max(0, 1 - Math.abs(a[i + 1]) / 2.2);
+    }
+    ps.needsUpdate = true;
+  }
+
+  private animateCharacterRig(
+    rig: PlayerVisualRig,
+    p: PlayerEnt,
+    st: number,
+    str: number,
+    speed: number,
+    hp: number,
+    hr: number,
+    hdR: number,
+    bk: number,
+    heel: number,
+    par: number,
+    isReplay: boolean,
+    idx: number,
+    kA: number,
+    celT: number,
+    feintT: number,
+    ballX: number,
+    ballY: number,
+    animT: number,
+    posX: number,
+    posY: number,
+    facAng: number,
+  ): void {
+    const spNorm = clamp(speed / 260, 0, 1.35);
+    const breath = Math.sin(animT * 2.8 + idx * 0.9) * 0.018;
+
+    // Grounded hip height: cleats stay solidly planted on y=0.00 during stance (never floating!)
+    const strideSink = st === SN ? Math.abs(Math.sin(str)) * 0.022 * Math.min(1, spNorm) : 0;
+    rig.hipPivot.position.y = 0.835 - strideSink + breath * 0.25;
+    rig.hipPivot.rotation.set(hr * 0.36, 0, -hp * 0.32);
+
+    // Expressive torso twist & breathing lean
+    const twist = st === SN ? Math.sin(str) * 0.16 * Math.min(1, spNorm) : 0;
+    const kickTwist = kA > 0 ? Math.sin((kA / 0.34) * Math.PI) * 0.48 : 0;
+    const crouch = !isReplay && p.isCh ? -0.18 : p.ix === 0 && st === SN && speed < 40 ? -0.12 : 0;
+    rig.torsoPivot.rotation.set(hr * 0.72, twist + kickTwist, -hp * 0.82 + crouch);
+    rig.torsoPivot.scale.set(1 + breath * 0.5, 1 + breath * 0.35, 1 + breath * 0.5);
+
+    // Natural head tracking toward ball (alive even in slow-mo Replay!)
+    let headYaw = 0;
+    if (st === SN) {
+      let angToBall = Math.atan2(ballY - posY, ballX - posX) - facAng;
+      while (angToBall > Math.PI) angToBall -= Math.PI * 2;
+      while (angToBall < -Math.PI) angToBall += Math.PI * 2;
+      headYaw = clamp(-angToBall, -0.68, 0.68) * 0.55;
+    }
+    rig.neckPivot.rotation.set(hdR, headYaw, -(isReplay ? hp * 0.42 : p.hdP * 0.7));
+
+    // Two-segment running leg gait (hip swing + dynamic knee bend + planted stance boot!)
+    if (st === SKN) {
+      rig.hipL.rotation.z = -0.3; rig.kneeL.rotation.z = -0.7;
+      rig.hipR.rotation.z = 0.4; rig.kneeR.rotation.z = -0.9;
+    } else if (st === SSL) {
+      rig.hipL.rotation.z = 1.1; rig.kneeL.rotation.z = -0.15;
+      rig.hipR.rotation.z = -0.25; rig.kneeR.rotation.z = -1.25;
+    } else if (st === SDV) {
+      rig.hipL.rotation.z = -0.15; rig.kneeL.rotation.z = -0.3;
+      rig.hipR.rotation.z = 0.15; rig.kneeR.rotation.z = -0.35;
+    } else if (heel > 0) {
+      const k = Math.sin((1 - heel / 0.36) * Math.PI);
+      rig.hipR.rotation.z = -k * 1.15; rig.kneeR.rotation.z = -k * 0.65;
+      rig.hipL.rotation.z = 0.22 * k; rig.kneeL.rotation.z = -0.25 * k;
+    } else if (kA > 0) {
+      const k = Math.sin((kA / 0.34) * Math.PI);
+      rig.hipR.rotation.z = k * 1.28; rig.kneeR.rotation.z = -0.16 - (1 - k) * 0.45;
+      rig.hipL.rotation.z = -0.34 * k; rig.kneeL.rotation.z = -0.32 * k;
+    } else if (bk > 0) {
+      rig.hipR.rotation.z = 1.1; rig.kneeR.rotation.z = -0.2;
+      rig.hipL.rotation.z = -0.6; rig.kneeL.rotation.z = -0.9;
+    } else if (spNorm > 0.08) {
+      const sL = Math.sin(str);
+      const sR = Math.sin(str + Math.PI);
+      const amp = 0.68 * Math.min(1.12, spNorm);
+      rig.hipL.rotation.z = sL * amp;
+      rig.hipR.rotation.z = sR * amp;
+      // Bend knee mostly during recovery (rear/mid swing) while stance leg stays grounded & straight
+      rig.kneeL.rotation.z = -Math.max(0.04, Math.cos(str) * 0.78 * Math.min(1, spNorm) + 0.08);
+      rig.kneeR.rotation.z = -Math.max(0.04, Math.cos(str + Math.PI) * 0.78 * Math.min(1, spNorm) + 0.08);
+      rig.bootL.rotation.z = -sL * 0.22;
+      rig.bootR.rotation.z = -sR * 0.22;
+    } else {
+      // Grounded athletic idle stance with subtle knee flex & living weight shift
+      const shift = Math.sin(animT * 1.8 + idx * 1.3) * 0.04;
+      rig.hipL.rotation.z = 0.05 + shift; rig.kneeL.rotation.z = -0.1;
+      rig.hipR.rotation.z = -0.05 - shift; rig.kneeR.rotation.z = -0.1;
+      rig.bootL.rotation.z = 0; rig.bootR.rotation.z = 0;
+    }
+
+    // Two-segment arm swing & celebration / GK poses
+    if (celT > 0 && st === SN) {
+      const pump = Math.sin(animT * 14 + idx) * 0.28;
+      rig.shoulderL.rotation.set(-0.28, 0, 2.55 + pump);
+      rig.shoulderR.rotation.set(0.28, 0, 2.55 - pump);
+      rig.elbowL.rotation.z = 0.4; rig.elbowR.rotation.z = 0.4;
+    } else if (st === SKN) {
+      rig.shoulderL.rotation.set(-0.3, 0, 1.85 + Math.sin(animT * 14 + idx) * 0.45);
+      rig.shoulderR.rotation.set(0.3, 0, 1.85 - Math.sin(animT * 14 + idx) * 0.45);
+      rig.elbowL.rotation.z = 0.5; rig.elbowR.rotation.z = 0.5;
+    } else if (st === SDV || par > 0) {
+      rig.shoulderL.rotation.set(-0.4, 0, 2.75);
+      rig.shoulderR.rotation.set(0.4, 0, 2.75);
+      rig.elbowL.rotation.z = 0.12; rig.elbowR.rotation.z = 0.12;
+    } else if (p.ix === 0 && st === SN && speed < 50) {
+      rig.shoulderL.rotation.set(-0.48, 0, 0.72);
+      rig.shoulderR.rotation.set(0.48, 0, 0.72);
+      rig.elbowL.rotation.z = 0.65; rig.elbowR.rotation.z = 0.65;
+    } else {
+      const armAmp = 0.88 * Math.min(1.12, spNorm);
+      const flare = 0.12 + spNorm * 0.14;
+      rig.shoulderL.rotation.set(-flare, 0, -Math.sin(str) * armAmp);
+      rig.shoulderR.rotation.set(flare, 0, Math.sin(str) * armAmp);
+      rig.elbowL.rotation.z = 0.35 + Math.max(0, -Math.sin(str)) * 0.45 * Math.min(1, spNorm);
+      rig.elbowR.rotation.z = 0.35 + Math.max(0, Math.sin(str)) * 0.45 * Math.min(1, spNorm);
+    }
+
+    if (feintT > 0) {
+      const k = Math.sin((feintT / 0.34) * Math.PI * 2);
+      rig.torsoPivot.rotation.x += k * 0.42;
+      rig.hipPivot.rotation.x += k * 0.22;
+    }
+  }
+
+  private render3D(al: number): void {
+    let bx = this.bl.px + (this.bl.x - this.bl.px) * al;
+    let by = this.bl.py + (this.bl.y - this.bl.py) * al;
+    let bz = this.bl.pz + (this.bl.z - this.bl.pz) * al;
+    let rL = this.nRL; let rR = this.nRR; let isR = false; let rB = 0; let rB2 = 0; let rFr = 0;
+
+    if (this.M.ph === 'REPLAY' && this.rC > 0) {
+      isR = true;
+      const maxIdx = Math.max(0, this.rC - 1);
+      const fIdx = Math.min(maxIdx, Math.floor(this.rCur));
+      const fIdx2 = Math.min(maxIdx, fIdx + 1);
+      rFr = fIdx2 > fIdx ? this.rCur - Math.floor(this.rCur) : 0;
+      const baseOff = (this.rW - this.rC + this.RMAX) % this.RMAX;
+      rB = ((baseOff + fIdx) % this.RMAX) * this.RFSTR;
+      rB2 = ((baseOff + fIdx2) % this.RMAX) * this.RFSTR;
+      bx = this.rBuf[rB] + (this.rBuf[rB2] - this.rBuf[rB]) * rFr;
+      by = this.rBuf[rB + 1] + (this.rBuf[rB2 + 1] - this.rBuf[rB + 1]) * rFr;
+      bz = this.rBuf[rB + 2] + (this.rBuf[rB2 + 2] - this.rBuf[rB + 2]) * rFr;
+      rL = this.rBuf[rB + 6] + (this.rBuf[rB2 + 6] - this.rBuf[rB + 6]) * rFr;
+      rR = this.rBuf[rB + 7] + (this.rBuf[rB2 + 7] - this.rBuf[rB + 7]) * rFr;
+      const tx = wx(bx); const tz = wz(by);
+      this.cam3D.position.set(tx + this.cam.sx, 15.8 + this.cam.sy, tz + 18.8 + this.cam.sz);
+      this.cam3D.lookAt(tx, 0.9 + wy(bz) * 0.3, tz);
+    } else {
+      this.cam3D.position.set(this.cam.wx + this.cam.sx, this.cam.wy + this.cam.sy, this.cam.wz + this.cam.sz);
+      this.cam3D.lookAt(this.cam.lx, this.cam.ly, this.cam.lz);
+    }
+
+    const fov = 42 - this.fovKick * 0.65;
+    if (Math.abs(this.cam3D.fov - fov) > 0.02) {
+      this.cam3D.fov = fov;
+      this.cam3D.updateProjectionMatrix();
+    }
+    if (!this.isSoftwareGl && this.cfg.shd) {
+      const fx = Math.round(wx(bx) * 4) / 4;
+      const fz = Math.round(wz(by) * 4) / 4;
+      this.stadium.sun.target.position.set(fx, 0, fz);
+      this.stadium.sun.position.set(fx + 18, 44, fz + 24);
+    }
+    if (rL > 0.005 || this.pNL > 0.005) { this.updateNet(0, rL); this.pNL = rL; }
+    if (rR > 0.005 || this.pNR > 0.005) { this.updateNet(1, rR); this.pNR = rR; }
+    this.stadium.updateOcclusion(this.cam3D.position.x, this.cam3D.position.y, this.cam3D.position.z, this.cam.lx, this.cam.lz, this.cfg.camP);
+    this.stadium.updateAtmosphere(this.M.t, this.chT);
+
+    // Ball & shadow
+    this.blMesh.position.set(wx(bx), wy(bz) + 0.36, wz(by));
+    this.blMesh.rotation.set(this.bl.rp * Math.sin(this.bl.ra), -this.bl.ra, -this.bl.rp * Math.cos(this.bl.ra));
+    {
+      const h = Math.min(1, bz / 180);
+      const sc = 0.5 + h * 0.55;
+      this.blShd.position.set(wx(bx), 0.03, wz(by));
+      this.blShd.scale.set(sc, 1, sc);
+      (this.blShd.material as THREE.MeshBasicMaterial).opacity = 1 - h * 0.7;
+    }
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let bSh = false;
+
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      const rg = this.rigs[i];
+      const np = this.nps[i];
+      let px: number; let py: number; let pz: number; let fc: number; let st: number;
+      let hp: number; let hr: number; let hdR: number; let str: number; let bk: number; let heel: number; let par: number; let spd: number;
+      let kA: number; let celT: number; let gkD: number; let kdT: number; let feintT: number;
+      if (isR) {
+        const o1 = rB + 8 + i * this.RSTR;
+        const o2 = rB2 + 8 + i * this.RSTR;
+        const sr = this.rBuf[o1 + 4];
+        if (sr >= 100) { rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = rg.chevMesh.visible = false; np.el.style.display = 'none'; continue; }
+        px = this.rBuf[o1] + (this.rBuf[o2] - this.rBuf[o1]) * rFr;
+        py = this.rBuf[o1 + 1] + (this.rBuf[o2 + 1] - this.rBuf[o1 + 1]) * rFr;
+        pz = this.rBuf[o1 + 2] + (this.rBuf[o2 + 2] - this.rBuf[o1 + 2]) * rFr;
+        let df = this.rBuf[o2 + 3] - this.rBuf[o1 + 3];
+        while (df > Math.PI) df -= Math.PI * 2;
+        while (df < -Math.PI) df += Math.PI * 2;
+        fc = this.rBuf[o1 + 3] + df * rFr;
+        st = sr | 0;
+        hp = this.rBuf[o1 + 5] + (this.rBuf[o2 + 5] - this.rBuf[o1 + 5]) * rFr;
+        hr = this.rBuf[o1 + 6] + (this.rBuf[o2 + 6] - this.rBuf[o1 + 6]) * rFr;
+        hdR = this.rBuf[o1 + 7] + (this.rBuf[o2 + 7] - this.rBuf[o1 + 7]) * rFr;
+        str = this.rBuf[o1 + 8] + (this.rBuf[o2 + 8] - this.rBuf[o1 + 8]) * rFr;
+        bk = this.rBuf[o1 + 9];
+        heel = this.rBuf[o1 + 10];
+        par = this.rBuf[o1 + 11];
+        spd = this.rBuf[o1 + 12] + (this.rBuf[o2 + 12] - this.rBuf[o1 + 12]) * rFr;
+        kA = this.rBuf[o1 + 13];
+        celT = this.rBuf[o1 + 14];
+        gkD = this.rBuf[o1 + 15];
+        kdT = this.rBuf[o1 + 16] + (this.rBuf[o2 + 16] - this.rBuf[o1 + 16]) * rFr;
+        feintT = this.rBuf[o1 + 17];
+      } else {
+        if (p.off) { rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = rg.chevMesh.visible = false; np.el.style.display = 'none'; continue; }
+        px = p.px + (p.x - p.px) * al; py = p.py + (p.y - p.py) * al; pz = p.pz + (p.z - p.pz) * al;
+        fc = p.fac; st = p.state; hp = p.hP; hr = p.hR; hdR = p.hdR;
+        str = p.str; bk = p.bicT; heel = p.heelT; par = p.parT; spd = Math.hypot(p.vx, p.vy);
+        kA = p.kA; celT = p.celT; gkD = p.gkD; kdT = p.kdT; feintT = p.feintT;
+      }
+
+      rg.root.visible = true;
+      const rx = wx(px); const rz = wz(py); const ry = wy(pz);
+      let rX = 0; let rY = -fc; let rZ = 0; let yO = 0;
+      if (st === SKN) { rX = kdT; yO = 0.25; }
+      else if (st === SSL) { rZ = 1.25; yO = 0.2; }
+      else if (st === SDV) { rX = (gkD >= 0 ? 1 : -1) * 1.28; yO = 0.45; }
+      else if (bk > 0) { rZ = (1 - bk / 0.48) * 6.283; yO = 0.65; }
+      rg.root.position.set(rx, ry + yO, rz);
+      rg.root.rotation.set(rX, rY, rZ, 'YXZ');
+
+      const animT = isR ? this.rCur * 0.025 : this.M.t;
+      this.animateCharacterRig(rg, p, st, str, spd, hp, hr, hdR, bk, heel, par, isR, i, kA, celT, feintT, bx, by, animT, px, py, fc);
+      rg.cardMesh.visible = !isR && p.yl > 0;
+
+      rg.shadowMesh.visible = true;
+      const shS = Math.max(0.45, 1 - pz / 130) * (this.cfg.shd && !this.isSoftwareGl ? 0.72 : 1.0);
+      rg.shadowMesh.position.set(rx, 0.025, rz);
+      rg.shadowMesh.scale.set(st === SKN || st === SSL ? 1.25 : shS, 1, shS);
+
+      let cS = -1;
+      if (!isR) for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === p.id) { cS = s; break; }
+      const showRing = cS >= 0 && this.cfg.ring;
+      rg.ringMesh.visible = rg.chevMesh.visible = showRing;
+      if (showRing) {
+        rg.ringMat.color.setHex(SLOT_COLORS_HEX[cS]);
+        rg.ringMesh.position.set(rx, 0.04, rz);
+        rg.chevMat.color.setHex(SLOT_COLORS_HEX[cS]);
+        rg.chevMesh.position.set(rx, ry + 2.55 + Math.sin(this.M.t * 6) * 0.1, rz);
+      }
+
+      if (this.M.mode !== 'DEMO' && !isR && (cS >= 0 || this.cfg.allN)) {
+        this._v.set(rx, ry + 3.0, rz).project(this.cam3D);
+        if (this._v.z >= -1 && this._v.z <= 1) {
+          if (np.lt !== p.name) { np.lt = p.name; np.n.textContent = p.name; }
+          if (np.lo !== p.ovr) { np.lo = p.ovr; np.o.textContent = `${p.ovr}`; }
+          np.el.classList.toggle('is-active', cS >= 0);
+          np.el.style.display = 'block';
+          np.el.style.left = `${(this._v.x * 0.5 + 0.5) * vw}px`;
+          np.el.style.top = `${(-this._v.y * 0.5 + 0.5) * vh}px`;
+        } else np.el.style.display = 'none';
+      } else np.el.style.display = 'none';
+
+      if (!isR && p.isCh && cS >= 0 && !bSh) {
+        bSh = true;
+        this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
+        this.shBar.style.display = 'block';
+        this.shBar.style.left = `${(this._v.x * 0.5 + 0.5) * vw}px`;
+        this.shBar.style.top = `${(-this._v.y * 0.5 + 0.5) * vh + 18}px`;
+        this.shFill.style.width = `${Math.round(p.chT * 100)}%`;
+        this.shFill.style.background = p.chT > 0.78 ? '#ef4444' : p.chT > 0.45 ? '#f59e0b' : '#34d399';
+      }
+    }
+    if (!bSh) this.shBar.style.display = 'none';
+
+    // Incoming pass landing ring
+    this.passRing.visible = !isR && this.M.pL.a && this.bl.ow < 0;
+    if (this.passRing.visible) {
+      this.passRing.position.set(wx(this.M.pL.tx), 0.06, wz(this.M.pL.ty));
+      const s = 0.92 + Math.sin(this.M.t * 14) * 0.14;
+      this.passRing.scale.set(s, s, 1);
+    }
+
+    // Shot-aim arc & target ring (ONLY visible while actively aiming/charging a kick!)
+    const pg = this.pGuideTarget;
+    const pgShow = !isR && pg.active;
+    this.targetRing.visible = pgShow;
+    if (pgShow) {
+      const aimColor = pg.charge > 0.78 ? 0xef4444 : pg.charge > 0.45 ? 0xf59e0b : 0x34d399;
+      this.targetRing.position.set(wx(pg.x), 0.08, wz(pg.y));
+      (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
+      (this.passArcDots.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
+      for (let i = 0; i < 12; i++) {
+        const pt = pg.pts[i];
+        this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.14), wz(pt.y));
+        this._q.identity();
+        const sc = (0.78 + pg.charge * 0.28) * (i === 11 ? 1.25 : 0.82 + (i / 11) * 0.24);
+        this._sc.set(sc, sc, sc);
+        this._m4.compose(this._v, this._q, this._sc);
+        this.passArcDots.setMatrixAt(i, this._m4);
+      }
+      this.passArcDots.instanceMatrix.needsUpdate = true;
+      this._lastPgActive = true;
+    } else if (this._lastPgActive) {
+      this._m4.makeScale(0, 0, 0);
+      for (let i = 0; i < 12; i++) this.passArcDots.setMatrixAt(i, this._m4);
+      this.passArcDots.instanceMatrix.needsUpdate = true;
+      this._lastPgActive = false;
+    }
+
+    // Impact shockwave ring
+    this.shockMesh.visible = Boolean(this.shock.a);
+    if (this.shock.a) {
+      const k = 1 - this.shock.l / this.shock.ml;
+      this.shockMesh.position.set(wx(this.shock.x), Math.max(0.08, wy(this.shock.z)), wz(this.shock.y));
+      const s = 0.6 + k * this.shock.s * 2.2;
+      this.shockMesh.scale.set(s, s, 1);
+      this.shockMat.color.setHex(this.shock.c);
+      this.shockMat.opacity = Math.max(0, (1 - k) * 0.85);
+    }
+
+    // Set-piece arc preview (dirty-guarded so idle frames upload 0 GPU bytes)
+    let spH = false;
+    if (!isR && this.M.ph === 'SET_PIECE' && this.M.sp.tp !== 'PENALTY') {
+      for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === this.M.sp.tk) spH = true;
+    }
+    if (spH) {
+      const simObj = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, dip: 0, knk: 0, kt: 0 };
+      const S = this.M.sp;
+      if (S.tp === 'THROW_IN') { simObj.vx = Math.cos(S.ang) * 420; simObj.vy = Math.sin(S.ang) * 420; simObj.vz = 220; }
+      else if (S.tp === 'CORNER') { simObj.vx = Math.cos(S.ang) * 430; simObj.vy = Math.sin(S.ang) * 430; simObj.vz = C.ct.chZ; }
+      else { const f = this.fkLaunch(S, Math.max(0.26, S.ch || 0.55)); simObj.vx = f.vx; simObj.vy = f.vy; simObj.vz = f.vz; }
+      simObj.x = S.x; simObj.y = S.y; simObj.z = 0; simObj.spin = S.tp === 'THROW_IN' ? 0 : S.cur * (S.tp === 'CORNER' ? 0.75 : 1);
+      simObj.dip = S.tp === 'FREE_KICK' ? Math.abs(S.cur) * 0.25 : 0;
+      for (let i = 0; i < 22; i++) {
+        for (let k = 0; k < 3; k++) ballPhys(simObj, FDT);
+        this._v.set(wx(simObj.x), wy(simObj.z) + 0.2, wz(simObj.y));
+        this._q.identity();
+        const sc = 1 - (i / 22) * 0.6;
+        this._sc.set(sc, sc, sc);
+        this._m4.compose(this._v, this._q, this._sc);
+        this.spDots.setMatrixAt(i, this._m4);
+      }
+      this.spDots.instanceMatrix.needsUpdate = true;
+      this._lastSpActive = true;
+    } else if (this._lastSpActive) {
+      this._m4.makeScale(0, 0, 0);
+      for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, this._m4);
+      this.spDots.instanceMatrix.needsUpdate = true;
+      this._lastSpActive = false;
+    }
+
+    // Penalty aim reticle
+    const penSP = this.M.ph === 'SET_PIECE' && this.M.sp.tp === 'PENALTY';
+    this.penRet.visible = !isR && (penSP || (this.M.ph === 'PEN_SHOOT' && this.M.pen.ph === 'AIM' && this.M.pen.tm === 0));
+    if (this.penRet.visible) {
+      const aY = penSP ? this.M.sp.aY : this.M.pen.aY;
+      const aZ = penSP ? this.M.sp.aZ : this.M.pen.aZ;
+      const d = penSP ? this.aDir(this.M.sp.tm) : 1;
+      this.penRet.position.set(wx(d === 1 ? FW : 0) - 0.15 * d, wy(aZ), wz(HH + aY));
+      const s = 1 + Math.sin(this.M.t * 8) * 0.1;
+      this.penRet.scale.set(s, s, 1);
+    }
+
+    // Particles (dirty-guarded for silky zero-stutter 60+ FPS)
+    let anyPart = false;
+    for (let i = 0; i < this.MAXP; i++) if (this.parts[i].a) { anyPart = true; break; }
+    if (anyPart) {
+      for (let i = 0; i < this.MAXP; i++) {
+        const p = this.parts[i];
+        if (!p.a) { this._m4.makeScale(0, 0, 0); this.ptMesh.setMatrixAt(i, this._m4); continue; }
+        const s = p.s * Math.max(0.1, p.l / p.ml);
+        this._eu.set(p.r, p.r * 0.7, p.r * 0.5); this._q.setFromEuler(this._eu);
+        this._v.set(wx(p.x), wy(p.z) + 0.06, wz(p.y)); this._sc.set(s, s, s);
+        this._m4.compose(this._v, this._q, this._sc);
+        this.ptMesh.setMatrixAt(i, this._m4);
+        this.ptMesh.setColorAt(i, this._cl.setHex(p.c));
+      }
+      this.ptMesh.instanceMatrix.needsUpdate = true;
+      if (this.ptMesh.instanceColor) this.ptMesh.instanceColor.needsUpdate = true;
+      this._lastPartsAny = true;
+    } else if (this._lastPartsAny) {
+      this._m4.makeScale(0, 0, 0);
+      for (let i = 0; i < this.MAXP; i++) this.ptMesh.setMatrixAt(i, this._m4);
+      this.ptMesh.instanceMatrix.needsUpdate = true;
+      this._lastPartsAny = false;
+    }
+
+    // Flight trail (dirty-guarded)
+    let anyTr = false;
+    if (this.cfg.trl && !isR) {
+      for (let i = 0; i < this.MAXT; i++) {
+        if (this.trail[i].a && this.trail[i].sp >= 230) { anyTr = true; break; }
+      }
+    }
+    if (anyTr) {
+      for (let i = 0; i < this.MAXT; i++) {
+        const n = this.trail[i];
+        if (!n.a || n.sp < 230) { this._m4.makeScale(0, 0, 0); this.trMesh.setMatrixAt(i, this._m4); continue; }
+        const ag = ((this.tH - 1 - i + this.MAXT) % this.MAXT) / this.MAXT;
+        const s = (1 - ag) * 1.18;
+        this._v.set(wx(n.x), wy(n.z) + 0.36, wz(n.y)); this._q.identity(); this._sc.set(s, s, s);
+        this._m4.compose(this._v, this._q, this._sc);
+        this.trMesh.setMatrixAt(i, this._m4);
+        this.trMesh.setColorAt(i, this._cl.setHex(n.c));
+      }
+      this.trMesh.instanceMatrix.needsUpdate = true;
+      if (this.trMesh.instanceColor) this.trMesh.instanceColor.needsUpdate = true;
+      this._lastTrailAny = true;
+    } else if (this._lastTrailAny) {
+      this._m4.makeScale(0, 0, 0);
+      for (let i = 0; i < this.MAXT; i++) this.trMesh.setMatrixAt(i, this._m4);
+      this.trMesh.instanceMatrix.needsUpdate = true;
+      this._lastTrailAny = false;
+    }
+
+    // Projected floating callouts
+    for (let i = 0; i < this.pops.length; i++) {
+      const f = this.pops[i]; if (!f.a) continue;
+      this._v.set(wx(f.x), wy(f.z), wz(f.y)).project(this.cam3D);
+      if (this._v.z < -1 || this._v.z > 1) { f.el.style.display = 'none'; continue; }
+      f.el.style.display = 'block';
+      f.el.style.left = `${(this._v.x * 0.5 + 0.5) * vw}px`;
+      f.el.style.top = `${(-this._v.y * 0.5 + 0.5) * vh}px`;
+      f.el.style.opacity = Math.max(0, f.l / f.ml).toFixed(2);
+    }
+
+    this.renderer.render(this.scene, this.cam3D);
+  }
+
+  private pushHud(): void {
+    const h = this.teamO(0);
+    const a = this.teamO(1);
+    const gTeam = this.M.gT >= 0 ? this.teamO(this.M.gT) : h;
+    this.callbacks.onHudUpdate({
+      mode: this.M.mode,
+      phase: this.M.ph,
+      homeCode: h.code,
+      awayCode: a.code,
+      homePrimary: h.primary,
+      awayPrimary: a.primary,
+      homeScore: this.M.sc[0],
+      awayScore: this.M.sc[1],
+      half: this.M.hf,
+      clockSec: this.M.clk,
+      injurySec: this.M.ijT,
+      injuryActive: this.M.ijA,
+      homeYellow: this.M.st.y[0],
+      homeRed: this.M.st.r[0],
+      awayYellow: this.M.st.y[1],
+      awayRed: this.M.st.r[1],
+      fps: this.fps,
+      ping: this.net.state.ping,
+      banner: this.M.bnT > 0 ? this.M.bn : '',
+      goalBig: this.M.ph === 'GOAL_CELEB' ? this.M.gb : '',
+      goalSub: this.M.ph === 'GOAL_CELEB' ? this.M.gs : '',
+      goalTeamColor: gTeam.primary,
+      isReplay: this.M.ph === 'REPLAY',
+      isSetPiece: this.M.ph === 'SET_PIECE',
+      setPieceType: this.M.sp.tp,
+      camPreset: this.cfg.camP,
+      mood: this.cfg.mood,
+      stats: {
+        sh: [...this.M.st.sh] as [number, number],
+        sv: [...this.M.st.sv] as [number, number],
+        fl: [...this.M.st.fl] as [number, number],
+        y: [...this.M.st.y] as [number, number],
+        r: [...this.M.st.r] as [number, number],
+        passOk: [...this.M.st.passOk] as [number, number],
+      },
+      pen: {
+        homeResults: [...this.M.pen.rs[0]],
+        awayResults: [...this.M.pen.rs[1]],
+        round: Math.min(this.M.pen.kk[0], this.M.pen.kk[1]) + 1,
+      },
+      possessionTeam: this.bl.ow >= 0 ? this.pl[this.bl.ow].tm : this.bl.ltT,
+    });
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || !gl.fenceSync) {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private scheduleNext(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = () => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTime) * 0.001;
+    this.lastTime = now;
+    const dt = clamp(rawDt, 0, MAXDT);
+
+    this.pollInputs();
+    this.acc += dt;
+    let steps = 0;
+    while (this.acc >= FDT && steps < 5) {
+      this.stepSim(FDT);
+      if (this.M.mode === 'ONLINE' && this.net.state.role === 'host') this.sendSnap30();
+      this.acc -= FDT;
+      steps++;
+    }
+
+    this.render3D(clamp(this.acc / FDT, 0, 1));
+
+    this.fpsFrames++;
+    this.fpsTimer += dt;
+    if (this.fpsTimer >= 0.4) {
+      this.fps = Math.round(this.fpsFrames / this.fpsTimer);
+      this.fpsFrames = 0;
+      this.fpsTimer = 0;
+    }
+    this.hudTimer += dt;
+    if (this.hudTimer >= 0.12) {
+      this.hudTimer = 0;
+      this.pushHud();
+    }
+
+    this.scheduleNext();
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    this.net.disconnect(false);
+    this.charAssets.dispose();
+    this.renderer.dispose();
+  }
+}

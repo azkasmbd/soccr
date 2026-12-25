@@ -1,0 +1,265 @@
+import { Camera, FastForward, Pause, SunMedium, Volume2, VolumeX } from 'lucide-react';
+import { formatKey, type HudSnapshot, type KeyBindings } from '../game/types';
+
+interface MatchHudProps {
+  hud: HudSnapshot;
+  muted: boolean;
+  p1Keys: KeyBindings;
+  onCycleCam: () => void;
+  onCycleMood: () => void;
+  onToggleMute: () => void;
+  onTogglePause: () => void;
+  onSkipReplay: () => void;
+}
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}:${ss.toString().padStart(2, '0')}`;
+}
+
+export function MatchHud({
+  hud,
+  muted,
+  p1Keys,
+  onCycleCam,
+  onCycleMood,
+  onToggleMute,
+  onTogglePause,
+  onSkipReplay,
+}: MatchHudProps) {
+  const showPen = hud.phase === 'PEN_SHOOT' || hud.mode === 'PENALTY';
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-5 select-none">
+      {/* Top Row: Broadcast Scorebug + Quick Icon Controls */}
+      <div className="flex items-start justify-between gap-2">
+        {/* Top-Left Broadcast Scorebug */}
+        <div className="flex flex-col gap-1.5 min-w-0">
+          <div className="clip-broadcast flex items-stretch bg-[#060c15]/92 border border-white/18 shadow-[0_10px_30px_rgba(0,0,0,0.58)] overflow-hidden">
+            {/* Home Strip */}
+            <div className="w-1.5 shrink-0" style={{ backgroundColor: hud.homePrimary }} />
+            <div
+              className="relative flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5"
+              style={{
+                borderBottom: hud.possessionTeam === 0 ? `2px solid ${hud.homePrimary}` : '2px solid transparent',
+              }}
+            >
+              <div className="flex flex-col items-start">
+                <span className="font-display font-extrabold text-base sm:text-xl leading-none tracking-wider text-white">
+                  {hud.homeCode}
+                </span>
+                {(hud.homeYellow > 0 || hud.homeRed > 0) && (
+                  <div className="flex gap-1 mt-0.5">
+                    {hud.homeYellow > 0 && <span className="w-1.5 h-2.5 bg-amber-400" />}
+                    {hud.homeRed > 0 && <span className="w-1.5 h-2.5 bg-red-500" />}
+                  </div>
+                )}
+              </div>
+              <span className="font-display font-extrabold text-xl sm:text-3xl leading-none text-white tabular-nums min-w-[16px] sm:min-w-[20px] text-center">
+                {hud.homeScore}
+              </span>
+            </div>
+
+            {/* Divider */}
+            <div className="w-px bg-white/15 self-stretch my-1.5" />
+
+            {/* Away Score */}
+            <div
+              className="relative flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5"
+              style={{
+                borderBottom: hud.possessionTeam === 1 ? `2px solid ${hud.awayPrimary}` : '2px solid transparent',
+              }}
+            >
+              <span className="font-display font-extrabold text-xl sm:text-3xl leading-none text-white tabular-nums min-w-[16px] sm:min-w-[20px] text-center">
+                {hud.awayScore}
+              </span>
+              <div className="flex flex-col items-end">
+                <span className="font-display font-extrabold text-base sm:text-xl leading-none tracking-wider text-white">
+                  {hud.awayCode}
+                </span>
+                {(hud.awayYellow > 0 || hud.awayRed > 0) && (
+                  <div className="flex gap-1 mt-0.5">
+                    {hud.awayYellow > 0 && <span className="w-1.5 h-2.5 bg-amber-400" />}
+                    {hud.awayRed > 0 && <span className="w-1.5 h-2.5 bg-red-500" />}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="w-1.5 shrink-0" style={{ backgroundColor: hud.awayPrimary }} />
+
+            {/* Match Clock */}
+            <div className="flex items-center gap-1 sm:gap-1.5 bg-[#0f1a2b] px-2 sm:px-3 py-1 sm:py-1.5 border-l border-white/15">
+              {hud.mode === 'PENALTY' ? (
+                <span className="font-display font-bold text-sm sm:text-base tracking-wider text-amber-300 uppercase">
+                  PEN
+                </span>
+              ) : (
+                <>
+                  <span className="font-display font-bold text-xs sm:text-sm tracking-wider text-emerald-400">
+                    {hud.half === 1 ? '1H' : '2H'}
+                  </span>
+                  <span className="font-display font-bold text-base sm:text-xl leading-none text-white tabular-nums">
+                    {fmtClock(hud.clockSec)}
+                  </span>
+                  {hud.injuryActive && hud.injurySec > 0 && (
+                    <span className="font-display font-bold text-xs sm:text-sm text-amber-300 tabular-nums">
+                      +{Math.ceil(hud.injurySec)}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Penalty Shootout Pip Bar */}
+          {showPen && (
+            <div className="clip-tag inline-flex items-center gap-4 bg-[#070d16]/88 border border-white/15 px-3 py-1 self-start">
+              <div className="flex items-center gap-1">
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const v = hud.pen.homeResults[i];
+                  return (
+                    <span
+                      key={i}
+                      className={`w-2.5 h-2.5 rounded-full border ${
+                        v === 1
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : v === -1
+                            ? 'bg-rose-500 border-rose-300'
+                            : 'bg-white/10 border-white/25'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span className="font-display text-xs font-bold tracking-widest text-slate-400">
+                R{hud.pen.round + 1}
+              </span>
+              <div className="flex items-center gap-1">
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const v = hud.pen.awayResults[i];
+                  return (
+                    <span
+                      key={i}
+                      className={`w-2.5 h-2.5 rounded-full border ${
+                        v === 1
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : v === -1
+                            ? 'bg-rose-500 border-rose-300'
+                            : 'bg-white/10 border-white/25'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Set-piece context tag */}
+          {hud.isSetPiece && hud.setPieceType && (
+            <div className="clip-tag inline-flex items-center bg-amber-500/95 text-[#0a0f18] px-3 py-0.5 text-xs font-display font-extrabold tracking-widest uppercase self-start">
+              {hud.setPieceType}
+            </div>
+          )}
+        </div>
+
+        {/* Top-Right Compact Controls (+ Real RTT only in ONLINE mode) */}
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {hud.mode === 'ONLINE' && (
+            <div className="clip-tag bg-[#070d16]/88 border border-emerald-400/40 px-2 sm:px-2.5 py-1.5 font-display text-xs sm:text-sm font-bold text-emerald-300 tabular-nums">
+              {hud.ping > 0 ? `${hud.ping}ms` : 'SYNC'}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onCycleCam}
+            title={`Camera: ${hud.camPreset} (C)`}
+            className="clip-tag flex items-center gap-1 bg-[#070d16]/86 hover:bg-white/15 border border-white/15 px-2 sm:px-2.5 py-1.5 text-xs font-bold text-slate-100 cursor-pointer transition-colors"
+          >
+            <Camera className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden md:inline font-display uppercase tracking-wider text-sm leading-none">
+              {hud.camPreset.split(' ')[0]}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onCycleMood}
+            title={`Lighting: ${hud.mood}`}
+            className="hidden sm:flex clip-tag items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-2 text-slate-100 cursor-pointer transition-colors"
+          >
+            <SunMedium className="w-3.5 h-3.5 text-amber-300" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={muted ? 'Unmute' : 'Mute'}
+            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-slate-100" />}
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePause}
+            title="Pause (Esc)"
+            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+          >
+            <Pause className="w-3.5 h-3.5 text-slate-100" />
+          </button>
+        </div>
+      </div>
+
+      {/* Center Broadcast Banners */}
+      <div className="flex flex-col items-center justify-center gap-2">
+        {hud.goalBig && (
+          <div className="animate-goal-slam flex flex-col items-center">
+            <div
+              className="font-display italic font-extrabold text-6xl sm:text-8xl leading-none tracking-wide text-white drop-shadow-[0_6px_0_rgba(7,13,22,0.95)]"
+              style={{ textShadow: `0 6px 0 rgba(7,13,22,0.96), 0 0 36px ${hud.goalTeamColor}aa` }}
+            >
+              {hud.goalBig}
+            </div>
+            {hud.goalSub && (
+              <div
+                className="clip-tag mt-2 px-5 py-1 text-sm sm:text-base font-display font-bold uppercase tracking-[0.18em] text-[#05100c]"
+                style={{ backgroundColor: hud.goalTeamColor || '#34d399' }}
+              >
+                {hud.goalSub}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!hud.goalBig && hud.banner && (
+          <div className="clip-tag -translate-y-36 sm:-translate-y-44 bg-[#070d16]/90 border-l-4 border-emerald-400 px-6 py-2 font-display italic font-extrabold text-2xl sm:text-3xl tracking-widest text-white uppercase shadow-[0_10px_28px_rgba(0,0,0,0.5)]">
+            {hud.banner}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Edge: Replay Bar or Quiet Key Hint */}
+      <div className="flex items-end justify-between gap-2">
+        {hud.isReplay ? (
+          <div className="pointer-events-auto flex items-center gap-3 w-full justify-between">
+            <div className="clip-tag bg-rose-600/95 px-3.5 py-1 font-display font-extrabold text-sm tracking-[0.2em] text-white uppercase">
+              REPLAY
+            </div>
+            <button
+              type="button"
+              onClick={onSkipReplay}
+              className="clip-tag flex items-center gap-1.5 bg-[#070d16]/90 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/20 px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              <FastForward className="w-3.5 h-3.5" />
+              Skip
+            </button>
+          </div>
+        ) : (
+          <div className="text-[11px] font-medium tracking-wider text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+            {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
+            {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

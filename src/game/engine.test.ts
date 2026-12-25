@@ -1,0 +1,264 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  AI_ASSIST_PRESETS,
+  computeAIPassTimings,
+  computeGKProfile,
+  computeMaxSpeed,
+  computePlayerMass,
+  computeShotAimPreview,
+  computeShotBaseForce,
+  computeTeammateTacticalDecision,
+  FW,
+  FH,
+  HH,
+  ovrOf,
+  planSmartPass,
+  predictGKIntercept,
+  simToLine,
+  stepWeightedVelocity,
+  teamOvrSummary,
+  type SimpleActor,
+  type TacticalPlayerLite,
+} from './physics';
+import { DEFAULT_TEAMS } from './types';
+
+function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
+  return {
+    id: 0,
+    tm: 0,
+    ix: 1,
+    x: 400,
+    y: 500,
+    vx: 0,
+    vy: 0,
+    fac: 0,
+    pas: 84,
+    sho: 84,
+    dri: 84,
+    pac: 84,
+    def: 80,
+    off: false,
+    ...overrides,
+  };
+}
+
+test('off-ball running speed matches dribbling speed identically', () => {
+  const jogOffBall = computeMaxSpeed(82, 80, false, false);
+  const jogDribble = computeMaxSpeed(82, 80, false, true);
+  assert.equal(jogOffBall, jogDribble);
+
+  const sprintOffBall = computeMaxSpeed(90, 72, true, false);
+  const sprintDribble = computeMaxSpeed(90, 72, true, true);
+  assert.equal(sprintOffBall, sprintDribble);
+});
+
+test('smart passing never kicks straight out of bounds when facing the sideline', () => {
+  const passer = makeActor({
+    id: 6,
+    tm: 0,
+    ix: 6,
+    x: 700,
+    y: 55, // very close to top touchline
+    fac: -Math.PI / 2, // facing straight out of bounds!
+  });
+  const mateForward = makeActor({
+    id: 5,
+    tm: 0,
+    ix: 5,
+    x: 960,
+    y: 260,
+    vx: 180,
+    vy: 20,
+    fac: 0,
+  });
+  const mateCenter = makeActor({
+    id: 4,
+    tm: 0,
+    ix: 4,
+    x: 740,
+    y: 440,
+    vx: 120,
+    vy: -10,
+    fac: 0,
+  });
+  const opp = makeActor({ id: 8, tm: 1, ix: 1, x: 1120, y: 500, fac: Math.PI });
+
+  // No directional key held, facing straight up out of bounds
+  const plan = planSmartPass(passer, passer.x, passer.y, 0, 0, 'G', 1, [passer, mateForward, mateCenter, opp], null, 0);
+  assert.ok(plan.targetId === 5 || plan.targetId === 4, 'Should select a valid in-bounds teammate');
+  assert.ok(plan.vy > 0, 'Ball must travel inward toward the pitch, not straight out of bounds');
+  assert.ok(plan.predY > 100 && plan.predY < FH - 40, 'Predicted intercept must stay comfortably in bounds');
+
+  // Even holding UP toward the touchline near the sideline must snap to an open teammate inside
+  const planUp = planSmartPass(passer, passer.x, passer.y, 0, -1, 'G', 1, [passer, mateForward, mateCenter, opp], null, 0);
+  assert.ok(planUp.targetId === 5 || planUp.targetId === 4);
+  assert.ok(planUp.predY > 100);
+});
+
+test('predictive lead aiming anticipates sprinting teammate velocity', () => {
+  const passer = makeActor({ id: 4, tm: 0, ix: 4, x: 500, y: 500, fac: 0, pas: 88 });
+  const runnerStatic = makeActor({ id: 6, tm: 0, ix: 6, x: 850, y: 500, vx: 0, vy: 0, fac: 0 });
+  const runnerMoving = makeActor({ id: 6, tm: 0, ix: 6, x: 850, y: 500, vx: 260, vy: -90, fac: -0.3 });
+
+  const staticPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, runnerStatic], null, 0);
+  const movingPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, runnerMoving], null, 0);
+
+  assert.ok(movingPlan.predX > staticPlan.predX + 60, 'Moving runner should be led well ahead along X');
+  assert.ok(movingPlan.predY < staticPlan.predY - 20, 'Moving runner should be led along negative Y');
+});
+
+test('gap analysis accelerates passes when a defender closes the lane or presses', () => {
+  const passer = makeActor({ id: 4, tm: 0, ix: 4, x: 500, y: 500, fac: 0, pas: 86 });
+  const mate = makeActor({ id: 6, tm: 0, ix: 6, x: 820, y: 500, fac: 0 });
+  const farOpp = makeActor({ id: 9, tm: 1, ix: 2, x: 1300, y: 850 });
+  const closeOpp = makeActor({ id: 9, tm: 1, ix: 2, x: 540, y: 515 }); // pressing close!
+  const laneOpp = makeActor({ id: 10, tm: 1, ix: 3, x: 660, y: 536 }); // near lane!
+
+  const openPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, mate, farOpp], null, 0);
+  const tightPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, mate, closeOpp, laneOpp], null, 0);
+
+  assert.ok(
+    tightPlan.speed > openPlan.speed + 80,
+    `Expected tight-gap pass (${tightPlan.speed.toFixed(1)}) to be faster than open pass (${openPlan.speed.toFixed(1)})`,
+  );
+  assert.equal(tightPlan.driven, true);
+});
+
+test('shooting ability scales purely with individual OVR SHO stat', () => {
+  const weakShooter = computeShotBaseForce(55, 0.75, 420, false);
+  const eliteShooter = computeShotBaseForce(95, 0.75, 420, false);
+  assert.ok(eliteShooter > weakShooter * 1.25, 'Elite SHO stat should produce noticeably harder shots');
+
+  const sampleTeam = DEFAULT_TEAMS[0];
+  const summary = teamOvrSummary(sampleTeam);
+  assert.ok(summary.ovr >= 70 && summary.ovr <= 95);
+  assert.equal(
+    ovrOf({ pac: 90, sho: 95, pas: 80, dri: 90, def: 40, phy: 75 }, 'FWD') >
+      ovrOf({ pac: 90, sho: 55, pas: 80, dri: 90, def: 40, phy: 75 }, 'FWD'),
+    true,
+  );
+});
+
+test('adaptive goalkeeper profiles make player GK strong and predict curved shots', () => {
+  const ourGK = computeGKProfile('Hard', true, 84);
+  const oppMediumGK = computeGKProfile('Medium', false, 84);
+  const oppHardGK = computeGKProfile('Hard', false, 84);
+
+  assert.ok(ourGK.reactDelay < 0.08, 'Player team GK should react crisply');
+  assert.ok(ourGK.moveSpeed >= 200, 'Player team GK should cover the goal swiftly');
+  assert.ok(oppHardGK.baseStopChance > oppMediumGK.baseStopChance, 'Opponent GK scales strongly');
+
+  // Incoming curving shot toward top corner of right goal (x = FW)
+  const sim = simToLine(FW - 380, HH - 30, 12, 820, -140, 140, 0.8, 0.1, 0, FW);
+  assert.equal(sim.hit, true);
+
+  const plan = predictGKIntercept(
+    FW - 26,
+    HH,
+    FW,
+    -1,
+    { x: FW - 380, y: HH - 30, z: 12, vx: 820, vy: -140, vz: 140, spin: 0.8, dip: 0.1, knk: 0, ow: -1 },
+    ourGK,
+    0,
+    1,
+  );
+  assert.ok(plan.shouldDive || Math.abs(plan.targetY - HH) > 20, 'GK should track the curved shot');
+});
+
+test('dual center-backs coordinate into PRESS and COVER roles goal-side', () => {
+  const cb1: TacticalPlayerLite = { id: 1, ix: 1, tm: 0, rI: 1, x: 340, y: 420, vx: 0, vy: 0, off: false };
+  const cb2: TacticalPlayerLite = { id: 2, ix: 2, tm: 0, rI: 1, x: 260, y: 610, vx: 0, vy: 0, off: false };
+  const carrier: TacticalPlayerLite = { id: 9, ix: 5, tm: 1, rI: 3, x: 430, y: 430, vx: -140, vy: 10, off: false };
+  const runner: TacticalPlayerLite = { id: 10, ix: 6, tm: 1, rI: 3, x: 360, y: 660, vx: -120, vy: -10, off: false };
+  const all = [cb1, cb2, carrier, runner];
+  const ball = { x: carrier.x, y: carrier.y, vx: -120, vy: 0, ow: carrier.id };
+
+  const d1 = computeTeammateTacticalDecision(cb1, all, ball, 1, 0, 10, AI_ASSIST_PRESETS.Pro, false, 0.24, 0.34);
+  const d2 = computeTeammateTacticalDecision(cb2, all, ball, 1, 0, 10, AI_ASSIST_PRESETS.Pro, false, 0.24, 0.66);
+
+  assert.equal(d1.roleMode, 'PRESS', 'Closer CB should press the ball carrier');
+  assert.ok(d1.targetX < carrier.x, 'Pressing CB must stay goal-side of the carrier');
+  assert.equal(d2.roleMode, 'COVER', 'Second CB should drop into cover/track the box runner');
+  assert.ok(d2.targetX < runner.x, 'Covering CB must stay goal-side of the free runner');
+});
+
+test('AI Assist presets scale strictly from Off to Pro', () => {
+  const off = AI_ASSIST_PRESETS.Off;
+  const low = AI_ASSIST_PRESETS.Low;
+  const bal = AI_ASSIST_PRESETS.Balanced;
+  const pro = AI_ASSIST_PRESETS.Pro;
+
+  assert.equal(off.enabled, false);
+  assert.equal(off.tackleChance, 0);
+  assert.ok(off.pressRange < low.pressRange && low.pressRange < bal.pressRange && bal.pressRange < pro.pressRange);
+  assert.ok(off.tackleChance < low.tackleChance && low.tackleChance < bal.tackleChance && bal.tackleChance < pro.tackleChance);
+  assert.ok(
+    off.lineCompactness < low.lineCompactness &&
+      low.lineCompactness < bal.lineCompactness &&
+      bal.lineCompactness < pro.lineCompactness,
+  );
+});
+
+test('AI passing timings prevent instant tiki-taka chaining with weighted hip-turn pacing', () => {
+  const hard = computeAIPassTimings('Hard');
+  const med = computeAIPassTimings('Medium');
+  const easy = computeAIPassTimings('Easy');
+
+  // Even Hard must carry/settle smoothly and space team passes to prevent robotic pinball tiki-taka
+  assert.ok(hard.receiveSettleMin >= 0.3, 'Hard AI must take a fluid first-touch carry settle');
+  assert.ok(hard.windupUnderPressure >= 0.22, 'Hard AI must pivot hips before releasing even under pressure');
+  assert.ok(hard.teamTikiTakaCooldown >= 0.6, 'Hard AI must space consecutive team passes realistically');
+  assert.ok(hard.passCooldown >= 1.0, 'Hard AI should avoid robotic pinball pass cadence');
+  assert.ok(hard.passTurnRate > med.passTurnRate && med.passTurnRate > easy.passTurnRate);
+  assert.ok(hard.teamTikiTakaCooldown < med.teamTikiTakaCooldown && med.teamTikiTakaCooldown < easy.teamTikiTakaCooldown);
+  assert.ok(hard.windupOpen < med.windupOpen && med.windupOpen < easy.windupOpen);
+});
+
+test('player weight and inertia scale physically with PHY and prevent instant snap reversals', () => {
+  const lightMass = computePlayerMass(55);
+  const heavyMass = computePlayerMass(95);
+  assert.ok(heavyMass > lightMass + 0.15, 'High-PHY player should carry noticeably more body mass');
+
+  // From standstill, a single 1/60s frame should NOT teleport near top speed
+  const start = stepWeightedVelocity(0, 0, 0, 1, 0, 260, 82, 82, 1 / 60);
+  assert.ok(start.speed > 5 && start.speed < 45, `Expected weighty first-step acceleration, got ${start.speed}`);
+
+  // Reversing at full sprint must carry forward momentum instead of snapping instantly backwards
+  const rev = stepWeightedVelocity(260, 0, 0, -1, 0, 260, 82, 92, 1 / 60);
+  assert.ok(rev.vx > 150, `Expected forward inertia during reversal, got ${rev.vx}`);
+
+  // Releasing movement input should glide smoothly rather than halting instantly
+  const lightGlide = stepWeightedVelocity(260, 0, 0, 0, 0, 260, 82, 55, 1 / 60);
+  const heavyGlide = stepWeightedVelocity(260, 0, 0, 0, 0, 260, 82, 95, 1 / 60);
+  assert.ok(heavyGlide.vx > lightGlide.vx, 'Heavier player should carry slightly more stopping momentum');
+  assert.ok(lightGlide.vx > 200 && lightGlide.vx < 258, 'Stopping should glide realistically');
+});
+
+test('planted-stud lateral grip kills sideways drifting on sharp 90-degree cuts', () => {
+  // Running full speed straight right (+X = 260), then suddenly cutting UP (-Y)
+  let vx = 260;
+  let vy = 0;
+  let fac = 0;
+  for (let i = 0; i < 6; i++) {
+    const step = stepWeightedVelocity(vx, vy, fac, 0, -1, 260, 84, 82, 1 / 60);
+    vx = step.vx;
+    vy = step.vy;
+    fac = step.fac;
+  }
+  // After 0.1s (6 frames), sideways drift (+X) must drop sharply instead of ice-skating!
+  assert.ok(vx < 65, `Expected crisp lateral grip killing sideways drift, got vx=${vx.toFixed(1)}`);
+  assert.ok(vy < -100, `Expected firm acceleration into the new cut direction, got vy=${vy.toFixed(1)}`);
+});
+
+test('shot aim preview matches actual curved ball trajectory to goal line', () => {
+  const aim = computeShotAimPreview(1120, 420, 0, 1110, 420, 80, 0, 86, 84, 0.72, -1, FW);
+  // Aiming up (stick = -1) targets upper goal corner (< HH)
+  assert.ok(aim.targetY < HH - 40, 'Aiming up must target upper goal corner');
+  const sim = simToLine(1120, 420, 0, aim.vx, aim.vy, aim.vz, aim.spin, aim.dip, aim.knk, FW);
+  assert.equal(sim.hit, true);
+  assert.ok(Math.abs(aim.landY - sim.y) < 1, 'Preview reticle must land identically on the real curved shot crossing');
+});
+
+
+

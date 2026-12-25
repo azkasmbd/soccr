@@ -1,0 +1,446 @@
+export type PlayerRole = 'GK' | 'DEF' | 'MID' | 'FWD';
+export type Difficulty = 'Easy' | 'Medium' | 'Hard';
+export type AIAssistLevel = 'Off' | 'Low' | 'Balanced' | 'Pro';
+export type CameraPreset = 'Broadcast' | 'Dynamic Tele' | 'End-to-End' | 'Top-Down Classic';
+export type StadiumMood = 'Night' | 'Dusk' | 'Day';
+export type KitPattern = 'stripe' | 'sash' | 'split' | 'solid';
+export type GameMode = 'DEMO' | 'SOLO' | 'LOCAL2P' | 'CUP' | 'PENALTY' | 'ONLINE';
+export type GamePhase =
+  | 'PLAYING'
+  | 'KICKOFF'
+  | 'SET_PIECE'
+  | 'GOAL_CELEB'
+  | 'REPLAY'
+  | 'HALFTIME'
+  | 'FULLTIME'
+  | 'PAUSED'
+  | 'PEN_SHOOT';
+
+export interface PlayerRosterEntry {
+  name: string;
+  role: PlayerRole;
+  num: number;
+  pac: number;
+  sho: number;
+  pas: number;
+  dri: number;
+  def: number;
+  phy: number;
+  hairStyle?: number;
+}
+
+export interface TeamDef {
+  id: number;
+  code: string;
+  name: string;
+  primary: string;
+  secondary: string;
+  gk: string;
+  shorts: string;
+  socks: string;
+  pattern: KitPattern;
+  roster: PlayerRosterEntry[];
+}
+
+export interface KeyBindings {
+  up: string;
+  down: string;
+  left: string;
+  right: string;
+  shoot: string;
+  pass: string;
+  through: string;
+  chip: string;
+  sprint: string;
+  sw: string;
+}
+
+export interface GameConfig {
+  halfDur: number;
+  qual: 'Low' | 'Medium' | 'High';
+  shd: boolean;
+  prt: boolean;
+  trl: boolean;
+  ring: boolean;
+  allN: boolean;
+  passGuide: boolean;
+  vol: number;
+  mute: boolean;
+  hId: number;
+  aId: number;
+  camP: CameraPreset;
+  pitch: number;
+  zoom: number;
+  lerp: number;
+  diff: Difficulty;
+  aiAssist: AIAssistLevel;
+  mood: StadiumMood;
+}
+
+export interface HudSnapshot {
+  mode: GameMode;
+  phase: GamePhase;
+  homeCode: string;
+  awayCode: string;
+  homePrimary: string;
+  awayPrimary: string;
+  homeScore: number;
+  awayScore: number;
+  half: number;
+  clockSec: number;
+  injurySec: number;
+  injuryActive: boolean;
+  homeYellow: number;
+  homeRed: number;
+  awayYellow: number;
+  awayRed: number;
+  fps: number;
+  ping: number;
+  banner: string;
+  goalBig: string;
+  goalSub: string;
+  goalTeamColor: string;
+  isReplay: boolean;
+  isSetPiece: boolean;
+  setPieceType: string;
+  camPreset: CameraPreset;
+  mood: StadiumMood;
+  stats: {
+    sh: [number, number];
+    sv: [number, number];
+    fl: [number, number];
+    y: [number, number];
+    r: [number, number];
+    passOk: [number, number];
+  };
+  pen: {
+    homeResults: number[];
+    awayResults: number[];
+    round: number;
+  };
+  possessionTeam: number;
+}
+
+export interface LobbySlot {
+  slot: number;
+  connected: boolean;
+  label: string;
+  team: 0 | 1;
+}
+
+export interface OpenRoomInfo {
+  code: string;
+  format: '1v1' | '2v2';
+  players: number;
+  maxPlayers: number;
+  hostTeamId: number;
+  awayTeamId: number;
+}
+
+export interface NetState {
+  status: 'idle' | 'connecting' | 'waiting' | 'connected' | 'error';
+  message: string;
+  role: 'none' | 'host' | 'guest';
+  code: string;
+  format: '1v1' | '2v2';
+  mySlot: number;
+  ping: number;
+  slots: LobbySlot[];
+}
+
+export interface CupMatch {
+  t0: number | null;
+  t1: number | null;
+  s0: number | null;
+  s1: number | null;
+  w: number | null;
+}
+
+export interface CupState {
+  playerTeamId: number;
+  round: number; // 0 QF, 1 SF, 2 F
+  champion: number | null;
+  eliminated: boolean;
+  inShootout: boolean;
+  qf: CupMatch[];
+  sf: CupMatch[];
+  f: CupMatch[];
+}
+
+export const C = {
+  match: { teamSize: 7, halves: [60, 180], defHalf: 180, injMax: 15, replaySec: 4.5 },
+  field: { w: 1600, h: 1000, gw: 168, gh: 58, gd: 52, pbw: 245, pbh: 448, ccr: 110 },
+  pl: {
+    r: 16,
+    spd: 246,
+    sprint: 1.48,
+    acc: 1660,
+    revMult: 1.68,
+    damp: 0.882,
+    turn: 12.2,
+    wobK: 0.2,
+    stMax: 100,
+    stDrain: 24,
+    stReg: 24,
+    minSp: 14,
+    tckSpd: 445,
+    tckSp: 1.48,
+    tckDur: 0.42,
+    tckCd: 1.05,
+    kdDur: 1.25,
+    mash: 0.25,
+  },
+  bl: { r: 9, gFric: 0.985, aDrag: 0.994, grav: 680, rGnd: 0.62, rPost: 0.78, magnus: 245, dOff: 18, dCtrl: 28 },
+  ct: {
+    chRate: 1.7,
+    minF: 360,
+    maxF: 830,
+    vMin: 18,
+    vMax: 54,
+    cone: 0.62,
+    leadExtra: 30,
+    chZ: 345,
+    ftR: 46,
+    swInt: 0.08,
+    swHyst: 16,
+    bufDur: 0.16,
+    momInh: 0.22,
+  },
+  ref: { foulR: 16, grace: 0.48, yc: 0.16, rc: 0.02, adv: 2.0 },
+  ai: { react: 0.14, mark: 62, passCd: 1.05, gkDive: 520 },
+  camPresets: {
+    Broadcast: { p: 54, z: 0.98, l: 0.09, e2e: 0 },
+    'Dynamic Tele': { p: 38, z: 0.82, l: 0.14, e2e: 0 },
+    'End-to-End': { p: 46, z: 0.94, l: 0.12, e2e: 1 },
+    'Top-Down Classic': { p: 78, z: 1.06, l: 0.14, e2e: 0 },
+  } as Record<CameraPreset, { p: number; z: number; l: number; e2e: number }>,
+  defaultKeys: {
+    p1: {
+      up: 'KeyW',
+      down: 'KeyS',
+      left: 'KeyA',
+      right: 'KeyD',
+      shoot: 'KeyJ',
+      pass: 'KeyM',
+      through: 'KeyI',
+      chip: 'KeyL',
+      sprint: 'KeyP',
+      sw: 'KeyQ',
+    } as KeyBindings,
+    p2: {
+      up: 'ArrowUp',
+      down: 'ArrowDown',
+      left: 'ArrowLeft',
+      right: 'ArrowRight',
+      shoot: 'Numpad1',
+      pass: 'Numpad2',
+      through: 'Numpad5',
+      chip: 'Numpad3',
+      sprint: 'ShiftRight',
+      sw: 'Enter',
+    } as KeyBindings,
+  },
+  banners: ['WONDERGOAL!', 'TOP BINS!', 'BULLET FINISH!', 'PURE CLASS!', 'WORLDIE!'],
+};
+
+export const ROLES: PlayerRole[] = ['GK', 'DEF', 'DEF', 'MID', 'MID', 'MID', 'FWD'];
+export const PRESET_NAMES: CameraPreset[] = ['Broadcast', 'Dynamic Tele', 'End-to-End', 'Top-Down Classic'];
+export const MOOD_NAMES: StadiumMood[] = ['Night', 'Dusk', 'Day'];
+export const F231 = [
+  { rx: 0.045, ry: 0.5, r: 0 },
+  { rx: 0.22, ry: 0.29, r: 1 },
+  { rx: 0.22, ry: 0.71, r: 1 },
+  { rx: 0.44, ry: 0.18, r: 2 },
+  { rx: 0.39, ry: 0.5, r: 2 },
+  { rx: 0.44, ry: 0.82, r: 2 },
+  { rx: 0.63, ry: 0.5, r: 3 },
+];
+
+export const SLOT_COLORS_HEX = [0x34d399, 0xfb923c, 0x38bdf8, 0xe879f9];
+export const SLOT_COLORS_CSS = ['#34d399', '#fb923c', '#38bdf8', '#e879f9'];
+export const SKIN_TONES = [0xf5d0b5, 0xe8b48e, 0xc98b5b, 0x8d5524, 0xf8dcc6, 0xd29567];
+export const HAIR_COLORS = [0x1c1917, 0x3b2314, 0x6e4621, 0xb8860b, 0x26201c, 0x4a2e19];
+
+function makeRoster(names: string[], base: number): PlayerRosterEntry[] {
+  return names.map((name, i) => {
+    const role = ROLES[i];
+    const stat = (off: number) => Math.max(50, Math.min(99, Math.round(base + off)));
+    const st =
+      role === 'GK'
+        ? { pac: stat(-8), sho: stat(-26), pas: stat(-4), dri: stat(-12), def: stat(10), phy: stat(6) }
+        : role === 'DEF'
+          ? { pac: stat(-2), sho: stat(-16), pas: stat(-2), dri: stat(-6), def: stat(8), phy: stat(6) }
+          : role === 'MID'
+            ? { pac: stat(2), sho: stat(-1), pas: stat(7), dri: stat(6), def: stat(-4), phy: stat(0) }
+            : { pac: stat(7), sho: stat(9), pas: stat(-1), dri: stat(7), def: stat(-20), phy: stat(2) };
+    return {
+      name,
+      role,
+      ...st,
+      num: i ? i * 2 + 1 : 1,
+      hairStyle: (i * 3 + names[0].length) % 4,
+    };
+  });
+}
+
+export const DEFAULT_TEAMS: TeamDef[] = [
+  {
+    id: 0,
+    code: 'BRA',
+    name: 'Brazil',
+    primary: '#facc15',
+    secondary: '#15803d',
+    gk: '#0f766e',
+    shorts: '#1d4ed8',
+    socks: '#f8fafc',
+    pattern: 'solid',
+    roster: makeRoster(['Alisson', 'Marquinhos', 'Militao', 'Paqueta', 'Guimaraes', 'Raphinha', 'Vinicius'], 84),
+  },
+  {
+    id: 1,
+    code: 'ARG',
+    name: 'Argentina',
+    primary: '#38bdf8',
+    secondary: '#f8fafc',
+    gk: '#16a34a',
+    shorts: '#0f172a',
+    socks: '#f8fafc',
+    pattern: 'stripe',
+    roster: makeRoster(['Martinez', 'Romero', 'Tagliafico', 'MacAllister', 'DePaul', 'Fernandez', 'Lautaro'], 84),
+  },
+  {
+    id: 2,
+    code: 'FRA',
+    name: 'France',
+    primary: '#1e3a8a',
+    secondary: '#ef4444',
+    gk: '#eab308',
+    shorts: '#f8fafc',
+    socks: '#dc2626',
+    pattern: 'split',
+    roster: makeRoster(['Maignan', 'Saliba', 'Upamecano', 'Tchouameni', 'Camavinga', 'Griezmann', 'Mbappe'], 85),
+  },
+  {
+    id: 3,
+    code: 'ENG',
+    name: 'England',
+    primary: '#f8fafc',
+    secondary: '#dc2626',
+    gk: '#22c55e',
+    shorts: '#1e3a8a',
+    socks: '#f8fafc',
+    pattern: 'sash',
+    roster: makeRoster(['Pickford', 'Stones', 'Guehi', 'Rice', 'Bellingham', 'Saka', 'Kane'], 83),
+  },
+  {
+    id: 4,
+    code: 'GER',
+    name: 'Germany',
+    primary: '#e2e8f0',
+    secondary: '#111827',
+    gk: '#0284c7',
+    shorts: '#111827',
+    socks: '#e2e8f0',
+    pattern: 'stripe',
+    roster: makeRoster(['TerStegen', 'Rudiger', 'Tah', 'Kimmich', 'Kroos', 'Musiala', 'Havertz'], 83),
+  },
+  {
+    id: 5,
+    code: 'ESP',
+    name: 'Spain',
+    primary: '#dc2626',
+    secondary: '#facc15',
+    gk: '#38bdf8',
+    shorts: '#1e3a8a',
+    socks: '#dc2626',
+    pattern: 'solid',
+    roster: makeRoster(['UnaiSimon', 'Laporte', 'Carvajal', 'Rodri', 'Pedri', 'Yamal', 'Morata'], 83),
+  },
+  {
+    id: 6,
+    code: 'NED',
+    name: 'Netherlands',
+    primary: '#f97316',
+    secondary: '#0f172a',
+    gk: '#0d9488',
+    shorts: '#f8fafc',
+    socks: '#f97316',
+    pattern: 'solid',
+    roster: makeRoster(['Verbruggen', 'VanDijk', 'DeLigt', 'DeJong', 'Reijnders', 'Simons', 'Gakpo'], 81),
+  },
+  {
+    id: 7,
+    code: 'JPN',
+    name: 'Japan',
+    primary: '#2563eb',
+    secondary: '#f8fafc',
+    gk: '#ec4899',
+    shorts: '#0f172a',
+    socks: '#2563eb',
+    pattern: 'sash',
+    roster: makeRoster(['Suzuki', 'Tomiyasu', 'Itakura', 'Endo', 'Morita', 'Kubo', 'Mitoma'], 79),
+  },
+  {
+    id: 8,
+    code: 'IDN',
+    name: 'Indonesia',
+    primary: '#ef4444',
+    secondary: '#f8fafc',
+    gk: '#84cc16',
+    shorts: '#f8fafc',
+    socks: '#ef4444',
+    pattern: 'solid',
+    roster: makeRoster(['Paes', 'Idzes', 'Hubner', 'Haye', 'Jenner', 'Marselino', 'Romeny'], 79),
+  },
+  {
+    id: 9,
+    code: 'POR',
+    name: 'Portugal',
+    primary: '#b91c1c',
+    secondary: '#15803d',
+    gk: '#f59e0b',
+    shorts: '#166534',
+    socks: '#b91c1c',
+    pattern: 'split',
+    roster: makeRoster(['Costa', 'Dias', 'Mendes', 'Vitinha', 'Bruno', 'Leao', 'Ronaldo'], 84),
+  },
+];
+
+export const DEFAULT_CONFIG: GameConfig = {
+  halfDur: 180,
+  qual: 'High',
+  shd: true,
+  prt: true,
+  trl: true,
+  ring: true,
+  allN: false,
+  passGuide: true,
+  vol: 0.55,
+  mute: false,
+  hId: 8, // IDN vs BRA default for instant personal flavor!
+  aId: 0,
+  camP: 'Broadcast',
+  pitch: 54,
+  zoom: 0.98,
+  lerp: 0.09,
+  diff: 'Hard',
+  aiAssist: 'Pro',
+  mood: 'Night',
+};
+
+export function cloneTeam(t: TeamDef): TeamDef {
+  return { ...t, roster: t.roster.map((r) => ({ ...r })) };
+}
+
+export function formatKey(code: string): string {
+  if (!code) return '?';
+  if (code === 'ArrowUp') return '↑';
+  if (code === 'ArrowDown') return '↓';
+  if (code === 'ArrowLeft') return '←';
+  if (code === 'ArrowRight') return '→';
+  if (code === 'ShiftRight') return 'RShift';
+  if (code === 'ShiftLeft') return 'LShift';
+  if (code === 'Space') return 'Space';
+  if (code === 'Enter') return 'Enter';
+  return code.replace(/^Key/, '').replace(/^Numpad/, 'N');
+}

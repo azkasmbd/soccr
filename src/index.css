@@ -1,0 +1,194 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: 'Barlow Condensed', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --surface-0: #070d16;
+  --surface-1: rgba(11, 19, 31, 0.92);
+  --surface-2: rgba(16, 26, 42, 0.94);
+  --hairline: rgba(248, 250, 252, 0.12);
+  --accent: #10b981;
+  --accent-bright: #34d399;
+  --gold: #f59e0b;
+  --danger: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--surface-0);
+  color: #f8fafc;
+  font-family: var(--font-sans);
+  touch-action: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-sans {
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sharp broadcast angled corner chamfer */
+.clip-broadcast {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+
+.clip-tag {
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+}
+
+/* Crisp custom scrollbars for modals */
+.modal-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.modal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.modal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+.modal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(52, 211, 153, 0.45);
+}
+
+/* Dynamic goal celebration slam animation (compositor-only) */
+@keyframes goalSlam {
+  0% {
+    transform: scale(1.9) skewX(-6deg);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(0.96) skewX(-6deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) skewX(-6deg);
+    opacity: 1;
+  }
+}
+
+.animate-goal-slam {
+  animation: goalSlam 380ms cubic-bezier(0.16, 1.32, 0.36, 1) forwards;
+}
+
+@keyframes modalIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-modal-in {
+  animation: modalIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle range slider styling */
+input[type="range"].pitch-slider {
+  accent-color: #10b981;
+  cursor: pointer;
+}
+
+/* Allow text selection inside form inputs */
+input[type="text"],
+input[type="number"],
+textarea,
+select {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Projected 3D overlays (positioned directly via refs, zero React re-renders) */
+.proj-nameplate {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  display: none;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  background: rgba(7, 13, 22, 0.84);
+  border: 1px solid rgba(248, 250, 252, 0.16);
+  color: #e2e8f0;
+  white-space: nowrap;
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+}
+.proj-nameplate.is-active {
+  border-color: rgba(52, 211, 153, 0.85);
+  background: rgba(7, 13, 22, 0.94);
+  color: #ffffff;
+  font-size: 11px;
+  z-index: 3;
+}
+.proj-nameplate .np-ovr {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: #34d399;
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.proj-pop {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: none;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-style: italic;
+  font-size: 26px;
+  letter-spacing: 0.04em;
+  text-shadow: 0 2px 0 rgba(7, 13, 22, 0.96), 0 0 14px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+  z-index: 6;
+}
+
+.proj-shotbar {
+  position: absolute;
+  transform: translate(-50%, 0);
+  pointer-events: none;
+  display: none;
+  width: 60px;
+  height: 7px;
+  background: rgba(7, 13, 22, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  overflow: hidden;
+  z-index: 5;
+  transform-origin: center;
+  clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
+}
+.proj-shotbar .fill {
+  height: 100%;
+  width: 0%;
+  background: #34d399;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-goal-slam,
+  .animate-modal-in {
+    animation: none;
+  }
+}
