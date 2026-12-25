@@ -8,6 +8,7 @@ import {
   formatKey,
   MOOD_NAMES,
   normalizeAudioConfig,
+  normalizeBallConfig,
   normalizeBetaPosture,
   normalizeBetaRealisticShooting,
   normalizeGraphicsConfig,
@@ -57,6 +58,7 @@ export function SettingsModal({
   const gfx = normalizeGraphicsConfig(cfg);
   const betaProPosture = normalizeBetaPosture(cfg);
   const betaRealisticShooting = normalizeBetaRealisticShooting(cfg);
+  const ballCfg = normalizeBallConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
@@ -246,6 +248,54 @@ export function SettingsModal({
                 </div>
                 <p className="text-[11px] text-slate-300/85 leading-snug">
                   1-button shooting (0.05–0.85s hold, double-tap &lt;0.25s Chip, 0.35s First-Time buffer, Pass fake shot): Inside Foot (Finesse ±82°), Instep Power/Knuckle (-48°), Trivela, Toe Poke, Backheel, Aerials, -11.2 m/s² 3D Magnus/drag, 0.62 skid bounce, 1.85 m/s² rolling friction, 0.80 post &amp; 92% net damping.
+                </p>
+              </div>
+
+              {/* Ball Speed & Gravity Tuning */}
+              <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
+                <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
+                  Ball Speed &amp; Gravity
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex flex-col gap-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300 font-semibold">Ball Speed</span>
+                      <span className="font-display font-bold text-sky-300 tabular-nums">
+                        {ballCfg.ballSpeed.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Ball Speed"
+                      min={0.75}
+                      max={1.65}
+                      step={0.02}
+                      value={ballCfg.ballSpeed}
+                      onChange={(e) => onUpdateConfig({ ballSpeed: Number(e.target.value) })}
+                      className="pitch-slider"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300 font-semibold">Ball Gravity</span>
+                      <span className="font-display font-bold text-sky-300 tabular-nums">
+                        {ballCfg.ballGravity.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Ball Gravity"
+                      min={0.75}
+                      max={1.65}
+                      step={0.02}
+                      value={ballCfg.ballGravity}
+                      onChange={(e) => onUpdateConfig({ ballGravity: Number(e.target.value) })}
+                      className="pitch-slider"
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Higher speed makes power shots &amp; passes zip sharper. Higher gravity drops airborne balls faster to the grass.
                 </p>
               </div>
 
