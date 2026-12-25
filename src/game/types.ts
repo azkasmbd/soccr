@@ -104,6 +104,8 @@ export interface GameConfig {
   diff: Difficulty;
   aiAssist: AIAssistLevel;
   weight: number;
+  ballSpeed: number;
+  ballGravity: number;
   mood: StadiumMood;
   touchControls: 'auto' | 'on' | 'off';
   betaProPosture: boolean;
@@ -321,123 +323,43 @@ function makeRoster(names: string[], base: number): PlayerRosterEntry[] {
 
 export const DEFAULT_TEAMS: TeamDef[] = [
   {
-    id: 0,
-    code: 'BRA',
-    name: 'Brazil',
-    primary: '#facc15',
-    secondary: '#15803d',
-    gk: '#0f766e',
-    shorts: '#1d4ed8',
-    socks: '#f8fafc',
-    pattern: 'solid',
+    id: 0, code: 'BRA', name: 'Brazil', primary: '#facc15', secondary: '#15803d', gk: '#0f766e', shorts: '#1d4ed8', socks: '#f8fafc', pattern: 'solid',
     roster: makeRoster(['Alisson', 'Marquinhos', 'Militao', 'Paqueta', 'Guimaraes', 'Raphinha', 'Vinicius'], 84),
   },
   {
-    id: 1,
-    code: 'ARG',
-    name: 'Argentina',
-    primary: '#38bdf8',
-    secondary: '#f8fafc',
-    gk: '#16a34a',
-    shorts: '#0f172a',
-    socks: '#f8fafc',
-    pattern: 'stripe',
+    id: 1, code: 'ARG', name: 'Argentina', primary: '#38bdf8', secondary: '#f8fafc', gk: '#16a34a', shorts: '#0f172a', socks: '#f8fafc', pattern: 'stripe',
     roster: makeRoster(['Martinez', 'Romero', 'Tagliafico', 'MacAllister', 'DePaul', 'Fernandez', 'Lautaro'], 84),
   },
   {
-    id: 2,
-    code: 'FRA',
-    name: 'France',
-    primary: '#1e3a8a',
-    secondary: '#ef4444',
-    gk: '#eab308',
-    shorts: '#f8fafc',
-    socks: '#dc2626',
-    pattern: 'split',
+    id: 2, code: 'FRA', name: 'France', primary: '#1e3a8a', secondary: '#ef4444', gk: '#eab308', shorts: '#f8fafc', socks: '#dc2626', pattern: 'split',
     roster: makeRoster(['Maignan', 'Saliba', 'Upamecano', 'Tchouameni', 'Camavinga', 'Griezmann', 'Mbappe'], 85),
   },
   {
-    id: 3,
-    code: 'ENG',
-    name: 'England',
-    primary: '#f8fafc',
-    secondary: '#dc2626',
-    gk: '#22c55e',
-    shorts: '#1e3a8a',
-    socks: '#f8fafc',
-    pattern: 'sash',
+    id: 3, code: 'ENG', name: 'England', primary: '#f8fafc', secondary: '#dc2626', gk: '#22c55e', shorts: '#1e3a8a', socks: '#f8fafc', pattern: 'sash',
     roster: makeRoster(['Pickford', 'Stones', 'Guehi', 'Rice', 'Bellingham', 'Saka', 'Kane'], 83),
   },
   {
-    id: 4,
-    code: 'GER',
-    name: 'Germany',
-    primary: '#e2e8f0',
-    secondary: '#111827',
-    gk: '#0284c7',
-    shorts: '#111827',
-    socks: '#e2e8f0',
-    pattern: 'stripe',
+    id: 4, code: 'GER', name: 'Germany', primary: '#e2e8f0', secondary: '#111827', gk: '#0284c7', shorts: '#111827', socks: '#e2e8f0', pattern: 'stripe',
     roster: makeRoster(['TerStegen', 'Rudiger', 'Tah', 'Kimmich', 'Kroos', 'Musiala', 'Havertz'], 83),
   },
   {
-    id: 5,
-    code: 'ESP',
-    name: 'Spain',
-    primary: '#dc2626',
-    secondary: '#facc15',
-    gk: '#38bdf8',
-    shorts: '#1e3a8a',
-    socks: '#dc2626',
-    pattern: 'solid',
+    id: 5, code: 'ESP', name: 'Spain', primary: '#dc2626', secondary: '#facc15', gk: '#38bdf8', shorts: '#1e3a8a', socks: '#dc2626', pattern: 'solid',
     roster: makeRoster(['UnaiSimon', 'Laporte', 'Carvajal', 'Rodri', 'Pedri', 'Yamal', 'Morata'], 83),
   },
   {
-    id: 6,
-    code: 'NED',
-    name: 'Netherlands',
-    primary: '#f97316',
-    secondary: '#0f172a',
-    gk: '#0d9488',
-    shorts: '#f8fafc',
-    socks: '#f97316',
-    pattern: 'solid',
+    id: 6, code: 'NED', name: 'Netherlands', primary: '#f97316', secondary: '#0f172a', gk: '#0d9488', shorts: '#f8fafc', socks: '#f97316', pattern: 'solid',
     roster: makeRoster(['Verbruggen', 'VanDijk', 'DeLigt', 'DeJong', 'Reijnders', 'Simons', 'Gakpo'], 81),
   },
   {
-    id: 7,
-    code: 'JPN',
-    name: 'Japan',
-    primary: '#2563eb',
-    secondary: '#f8fafc',
-    gk: '#ec4899',
-    shorts: '#0f172a',
-    socks: '#2563eb',
-    pattern: 'sash',
+    id: 7, code: 'JPN', name: 'Japan', primary: '#2563eb', secondary: '#f8fafc', gk: '#ec4899', shorts: '#0f172a', socks: '#2563eb', pattern: 'sash',
     roster: makeRoster(['Suzuki', 'Tomiyasu', 'Itakura', 'Endo', 'Morita', 'Kubo', 'Mitoma'], 79),
   },
   {
-    id: 8,
-    code: 'IDN',
-    name: 'Indonesia',
-    primary: '#ef4444',
-    secondary: '#f8fafc',
-    gk: '#84cc16',
-    shorts: '#f8fafc',
-    socks: '#ef4444',
-    pattern: 'solid',
+    id: 8, code: 'IDN', name: 'Indonesia', primary: '#ef4444', secondary: '#f8fafc', gk: '#84cc16', shorts: '#f8fafc', socks: '#ef4444', pattern: 'solid',
     roster: makeRoster(['Paes', 'Idzes', 'Hubner', 'Haye', 'Jenner', 'Marselino', 'Romeny'], 79),
   },
   {
-    id: 9,
-    code: 'POR',
-    name: 'Portugal',
-    primary: '#b91c1c',
-    secondary: '#15803d',
-    gk: '#f59e0b',
-    shorts: '#166534',
-    socks: '#b91c1c',
-    pattern: 'split',
+    id: 9, code: 'POR', name: 'Portugal', primary: '#b91c1c', secondary: '#15803d', gk: '#f59e0b', shorts: '#166534', socks: '#b91c1c', pattern: 'split',
     roster: makeRoster(['Costa', 'Dias', 'Mendes', 'Vitinha', 'Bruno', 'Leao', 'Ronaldo'], 84),
   },
 ];
@@ -474,11 +396,24 @@ export const DEFAULT_CONFIG: GameConfig = {
   diff: 'Hard',
   aiAssist: 'Pro',
   weight: 1.15,
+  ballSpeed: 1.24,
+  ballGravity: 1.15,
   mood: 'Night',
   touchControls: 'auto',
   betaProPosture: true,
   betaRealisticShooting: true,
 };
+
+export function normalizeBallConfig(
+  cfg: Partial<GameConfig>,
+): Pick<GameConfig, 'ballSpeed' | 'ballGravity'> {
+  const clampR = (v: unknown, lo: number, hi: number, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+  return {
+    ballSpeed: clampR(cfg.ballSpeed, 0.75, 1.65, DEFAULT_CONFIG.ballSpeed),
+    ballGravity: clampR(cfg.ballGravity, 0.75, 1.65, DEFAULT_CONFIG.ballGravity),
+  };
+}
 
 export function normalizeBetaPosture(cfg: Partial<GameConfig>): boolean {
   return typeof cfg.betaProPosture === 'boolean' ? cfg.betaProPosture : DEFAULT_CONFIG.betaProPosture;

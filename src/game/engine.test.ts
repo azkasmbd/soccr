@@ -1316,3 +1316,38 @@ test('computeRealisticLocomotionPose blends forward, jockey, backpedal and cycle
   assert.equal(pBack.locomotionMode, 'BACKPEDAL');
   assert.ok(pBack.torsoPitch >= 0, 'Backpedal keeps torso slightly leaning forward');
 });
+
+
+import { clampGKOutfieldAngle, clampGKOutfieldDir } from './realisticShooting';
+import { normalizeBallConfig } from './types';
+
+test('GK clamps never aim backward toward own goal and allow wide forward fan', () => {
+  const backL = clampGKOutfieldDir(1, -1, 0);
+  assert.ok(backL.ax > 0.3, 'GK defending left goal must never kick straight left');
+  const backR = clampGKOutfieldDir(-1, 1, 0);
+  assert.ok(backR.ax < -0.3, 'GK defending right goal must never kick straight right');
+  const diagL = clampGKOutfieldDir(1, 0.5, -0.86);
+  assert.ok(diagL.ax > 0.3 && diagL.ay < -0.5, 'GK must be allowed to distribute wide forward left');
+  const angBack = clampGKOutfieldAngle(1, Math.PI);
+  assert.ok(Math.cos(angBack) > 0.3, 'Goal kick angle must clamp forward');
+  const angBackR = clampGKOutfieldAngle(-1, 0);
+  assert.ok(Math.cos(angBackR) < -0.3, 'Right-side goal kick angle must clamp forward');
+});
+
+test('long-range INSTEP power shot stays flat & fast instead of ballooning high', () => {
+  const cfg = normalizeBallConfig({ ballSpeed: 1.24, ballGravity: 1.15 });
+  assert.equal(cfg.ballSpeed, 1.24);
+  assert.equal(cfg.ballGravity, 1.15);
+
+  const farPower = selectAndSolveRealisticShot({
+    ballX: 700, ballY: HH, ballZ: 0,
+    playerX: 700, playerY: HH, playerFac: 0,
+    playerSho: 88, playerPas: 82, goalX: FW, atkDir: 1,
+    holdSec: 0.72, isDoubleTapChip: false, stickY: -1,
+    inputX: 1, inputY: 0, nearestDefDistPx: 140, gkY: HH + 15,
+    ballSpeedScale: cfg.ballSpeed, ballGravityScale: cfg.ballGravity,
+  });
+  assert.equal(farPower.style, 'INSTEP_KICK');
+  assert.ok(farPower.speedMs >= 36, `Expected fast power shot >= 36 m/s, got ${farPower.speedMs}`);
+  assert.ok(farPower.vz <= 11.8 * 25 + 1, `Power shot vz too high (floaty!): ${farPower.vz / 25} m/s`);
+});

@@ -1497,7 +1497,7 @@ export class MultiplayerClient {
       const now = performance.now();
       // EMQX public backup rate-limits >10 msg/s; shiftr & hivemq handle 30Hz cleanly
       const brokerUrl = CLOUD_MQTT_BROKERS[this.activeBrokerIdx]?.url || '';
-      const minIntervalMs = brokerUrl.includes('emqx') ? 85 : 32;
+      const minIntervalMs = brokerUrl.includes('emqx') ? 65 : 22;
       if (now - this.cloudSnapLastMs >= minIntervalMs) {
         if (!this.mqttWs || this.mqttWs.bufferedAmount < 64 * 1024) {
           this.cloudSnapLastMs = now;

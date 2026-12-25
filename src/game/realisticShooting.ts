@@ -1,5 +1,5 @@
 import { HUMAN_RIG_PROPORTIONS } from './characterRig';
-import { clamp, FDT, FH, FW, GW, HH } from './physics';
+import { clamp, FDT, FW, GW, HH } from './physics';
 import type { RealisticShotStyle } from './types';
 
 export const WS = 0.04; // 1 px = 0.04 m
@@ -13,8 +13,8 @@ export const REAL_CHIP_DOUBLE_TAP_S = 0.25;
 export const REAL_SHOT_BUFFER_S = 0.35;
 
 // Aerodynamics, Surface & Goal Interaction Parameters
-export const REAL_GRAVITY_MS2 = 27.2; // sama persis dengan C.bl.grav = 680 px/s² (680 * 0.04)
-export const REAL_AIR_DRAG_K = 0.012; // quadratic drag: -k * |v| * v
+export const REAL_GRAVITY_MS2 = 27.2; // base = C.bl.grav = 680 px/s² (680 * 0.04)
+export const REAL_AIR_DRAG_K = 0.0045; // crisp flight: fast lasers without stalling mid-air
 export const REAL_MAGNUS_K = 0.019; // cross(spinVector, velocity)
 export const REAL_GRASS_RESTITUTION = 0.62;
 export const REAL_ROLL_FRICTION_MS2 = 1.85;
@@ -31,17 +31,53 @@ export const REAL_SPRINT_ELBOW_RAD = 82 * DEG;
 export const REAL_ARM_SPREAD_MIN_RAD = 35 * DEG;
 export const REAL_ARM_SPREAD_MAX_RAD = 50 * DEG;
 
+/**
+ * Ensures goalkeeper distribution/clearance direction always aims into the wide
+ * forward outfield fan (~145° left/center/right), never backward toward own goal.
+ */
+export function clampGKOutfieldDir(
+  atkDir: number,
+  ax: number,
+  ay: number,
+): { ax: number; ay: number } {
+  const l = Math.hypot(ax, ay);
+  if (l < 0.05) return { ax: atkDir, ay: 0 };
+  let nx = ax / l;
+  let ny = ay / l;
+  if (nx * atkDir < 0.30) {
+    nx = atkDir * 0.30;
+    const rem = Math.sqrt(Math.max(0.01, 1 - nx * nx));
+    ny = Math.abs(ny) < 0.15 ? 0 : Math.sign(ny) * rem;
+    if (ny === 0) nx = atkDir;
+    const nl = Math.hypot(nx, ny) || 1;
+    nx /= nl;
+    ny /= nl;
+  }
+  return { ax: nx, ay: ny };
+}
+
+/** Clamps GK goal-kick angle within ±71° of attacking direction (never backward). */
+export function clampGKOutfieldAngle(atkDir: number, ang: number): number {
+  const base = atkDir >= 0 ? 0 : Math.PI;
+  let diff = ang - base;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  diff = clamp(diff, -1.24, 1.24);
+  const out = base + diff;
+  return Math.atan2(Math.sin(out), Math.cos(out));
+}
+
 export interface RealisticBallAeroState {
-  x: number; // engine px
-  y: number; // engine px
-  z: number; // engine px (vertical up)
-  vx: number; // engine px/s
-  vy: number; // engine px/s
-  vz: number; // engine px/s
-  sideSpin: number; // rad/s around +Up (+ curves left of travel from top)
-  topSpin: number; // rad/s (+ dips down / skids fast; - backspin lifts / checks)
-  knk: number; // 0..1 knuckleball factor
-  kt: number; // oscillation phase clock
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  sideSpin: number;
+  topSpin: number;
+  knk: number;
+  kt: number;
   grounded: boolean;
 }
 
@@ -59,16 +95,8 @@ const _rsScratch: RealisticBallAeroState = {
   grounded: true,
 };
 
-/**
- * 3D ball aerodynamics integrator (zero allocations):
- * - Gravity: -11.2 m/s²
- * - Quadratic air drag: -k * |v| * v
- * - 3D Magnus Force: cross(spinVector, velocity) (sidespin curve, topspin dip, backspin lift)
- * - Knuckleball sinusoidal oscillation when power > 85% and spin ≈ 0
- * - Grass bounce (restitution = 0.62) with topspin skid / backspin braking
- * - Rolling friction on turf (1.85 m/s²)
- */
-export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void {
+export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number, gravScale = 1.0): void {
+  const effG = REAL_GRAVITY_MS2 * clamp(gravScale, 0.7, 1.8);
   let x = s.x * WS;
   let y = s.y * WS;
   let z = s.z * WS;
@@ -86,9 +114,8 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
     s.grounded = false;
     let ax = -REAL_AIR_DRAG_K * spd3 * vx;
     let ay = -REAL_AIR_DRAG_K * spd3 * vy;
-    let az = -REAL_GRAVITY_MS2 - REAL_AIR_DRAG_K * spd3 * vz;
+    let az = -effG - REAL_AIR_DRAG_K * spd3 * vz;
 
-    // 3D Magnus Force in right-handed (X=pitch x, Y=up z, Z=pitch y)
     if (spd2 > 0.2) {
       const hx = vx / spd2;
       const hy = vy / spd2;
@@ -103,14 +130,13 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
       az += REAL_MAGNUS_K * (wz * ux - wx * uz);
     }
 
-    // Knuckleball sinusoidal lateral & subtle vertical wobble
     if (knk > 0.02 && spd2 > 10.0) {
       s.kt += dt;
       const t = s.kt;
       const hx = vx / spd2;
       const hy = vy / spd2;
       const lat = Math.sin(t * 14.5) * 0.72 + Math.sin(t * 23.0) * 0.28;
-      const vert = Math.cos(t * 18.0) * 0.14;
+      const vert = Math.cos(t * 18.0) * 0.12;
       const aKnk = knk * 9.5;
       ax += -hy * lat * aKnk;
       ay += hx * lat * aKnk;
@@ -149,10 +175,9 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
   y += vy * dt;
   z += vz * dt;
 
-  // Grass bounce (restitution = 0.62) with topspin skid / backspin braking
   if (z <= 0) {
     z = 0;
-    if (vz < -2.2) { // sama dengan threshold pantulan asli (-55 px/s)
+    if (vz < -2.2) { // matches original -55 px/s threshold
       vz = -vz * REAL_GRASS_RESTITUTION;
       if (spd2 > 0.5) {
         const skid = clamp(topSpin * 0.016, -0.28, 0.22);
@@ -180,10 +205,6 @@ export function stepBallRealistic3D(s: RealisticBallAeroState, dt: number): void
   s.knk = knk;
 }
 
-/**
- * Syncs a quaternion (x, y, z, w) cleanly to rolling arc-length on grass (no slipping)
- * or real 3D spinVector while airborne. Zero heap allocations.
- */
 export function advanceBallQuaternion(
   q: { x: number; y: number; z: number; w: number },
   vxPx: number,
@@ -205,7 +226,6 @@ export function advanceBallQuaternion(
     const omegaRoll = spd2 / REAL_BALL_RADIUS_M;
     const hx = vx / spd2;
     const hy = vy / spd2;
-    // axis = cross((0,1,0), (hx, 0, hy)) = (hy, 0, -hx)
     wx = hy * omegaRoll;
     wy = sideSpin * 0.3;
     wz = -hx * omegaRoll;
@@ -213,8 +233,7 @@ export function advanceBallQuaternion(
     if (spd2 > 0.15) {
       const hx = vx / spd2;
       const hy = vy / spd2;
-      // Putaran natural di udara walaupun bola tidak diberi spin khusus (termasuk knuckleball/umpan/sundulan)
-      const effTop = Math.abs(topSpin) > 0.15 ? topSpin : Math.min(8.5, Math.max(1.8, spd2 * 0.24));
+      const effTop = Math.abs(topSpin) > 0.15 ? topSpin : Math.min(9.5, Math.max(2.0, spd2 * 0.26));
       wx = hy * effTop;
       wy = sideSpin;
       wz = -hx * effTop;
@@ -232,7 +251,6 @@ export function advanceBallQuaternion(
   const dqz = wz * s;
   const dqw = Math.cos(halfAng);
 
-  // q = dq * q
   const nx = dqw * q.x + dqx * q.w + dqy * q.z - dqz * q.y;
   const ny = dqw * q.y - dqx * q.z + dqy * q.w + dqz * q.x;
   const nz = dqw * q.z + dqx * q.y - dqy * q.x + dqz * q.w;
@@ -255,14 +273,16 @@ export interface RealisticShotInput {
   playerPas: number;
   goalX: number;
   atkDir: number;
-  holdSec: number; // clamped 0.05..0.85
+  holdSec: number;
   isDoubleTapChip: boolean;
-  stickY: number; // already mapped to pitch Y axis (-1 north, +1 south)
+  stickY: number;
   inputX: number;
   inputY: number;
   nearestDefDistPx: number;
   gkY: number;
   diffErr?: number;
+  ballSpeedScale?: number;
+  ballGravityScale?: number;
 }
 
 export interface RealisticShotSelection {
@@ -297,6 +317,7 @@ function simRealisticToLine(
   topSpin: number,
   knk: number,
   goalX: number,
+  gravScale: number,
 ): { hit: boolean; t: number; y: number; z: number } {
   const s = _rsScratch;
   s.x = bx;
@@ -315,7 +336,7 @@ function simRealisticToLine(
     const px = s.x;
     const py = s.y;
     const pz = s.z;
-    stepBallRealistic3D(s, FDT);
+    stepBallRealistic3D(s, FDT, gravScale);
     if ((s.x - goalX) * dir >= 0) {
       const denom = s.x - px;
       const f = Math.abs(denom) > 1e-4 ? clamp((goalX - px) / denom, 0, 1) : 1;
@@ -341,15 +362,24 @@ function solveRealisticLaunch(
   sideSpin: number,
   topSpin: number,
   knk: number,
+  gravScale: number,
+  maxVzOverride?: number,
+  maxSolveDistM = 24.0,
 ): { vx: number; vy: number; vz: number } {
-  const distM = Math.hypot(goalX - bx, targetY - by) * WS;
-  let ang = Math.atan2(targetY - by, goalX - bx);
-  const tEst = Math.max(0.18, distM / Math.max(8, speedMs * 0.9));
-  const maxVzMs = Math.min(19.5, speedMs * 0.72);
-  let vzMs = clamp((targetH * WS - bz * WS + 0.5 * REAL_GRAVITY_MS2 * tEst * tEst) / tEst, 0.2, maxVzMs);
+  const effG = REAL_GRAVITY_MS2 * clamp(gravScale, 0.7, 1.8);
+  const fullDistM = Math.hypot(goalX - bx, targetY - by) * WS;
+  // Cap solve arc distance so long-range shots fly flat & screaming instead of ballooning to the roof!
+  const solveDistM = Math.min(fullDistM, maxSolveDistM);
+  const dirX = (goalX - bx) / (Math.hypot(goalX - bx, targetY - by) || 1);
+  const solveGoalX = fullDistM > maxSolveDistM ? bx + dirX * solveDistM * PX_PER_M : goalX;
 
-  for (let it = 0; it < 7; it++) {
-    const hMs = Math.sqrt(Math.max(100, speedMs * speedMs - vzMs * vzMs));
+  let ang = Math.atan2(targetY - by, goalX - bx);
+  const tEst = Math.max(0.18, solveDistM / Math.max(10, speedMs * 0.94));
+  const maxVzMs = maxVzOverride !== undefined ? maxVzOverride : Math.min(18.5, speedMs * 0.68);
+  let vzMs = clamp((targetH * WS - bz * WS + 0.5 * effG * tEst * tEst) / tEst, -2.5, maxVzMs);
+
+  for (let it = 0; it < 6; it++) {
+    const hMs = Math.sqrt(Math.max(120, speedMs * speedMs - vzMs * vzMs));
     const sim = simRealisticToLine(
       bx,
       by,
@@ -360,17 +390,18 @@ function solveRealisticLaunch(
       sideSpin,
       topSpin,
       knk,
-      goalX,
+      solveGoalX,
+      gravScale,
     );
     if (sim.hit && sim.t > 0.08) {
-      vzMs = clamp(vzMs + ((targetH - sim.z) * WS) / sim.t * 0.85, 0.1, maxVzMs);
-      let da = Math.atan2(targetY - by, goalX - bx) - Math.atan2(sim.y - by, goalX - bx);
+      vzMs = clamp(vzMs + ((targetH - sim.z) * WS) / sim.t * 0.85, -2.5, maxVzMs);
+      let da = Math.atan2(targetY - by, goalX - bx) - Math.atan2(sim.y - by, solveGoalX - bx);
       while (da > Math.PI) da -= Math.PI * 2;
       while (da < -Math.PI) da += Math.PI * 2;
       ang += clamp(da * 0.88, -0.4, 0.4);
     }
   }
-  const hMs = Math.sqrt(Math.max(100, speedMs * speedMs - vzMs * vzMs));
+  const hMs = Math.sqrt(Math.max(120, speedMs * speedMs - vzMs * vzMs));
   return {
     vx: Math.cos(ang) * hMs * PX_PER_M,
     vy: Math.sin(ang) * hMs * PX_PER_M,
@@ -383,6 +414,8 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   const power01 = clamp((hold - REAL_HOLD_MIN_S) / (REAL_HOLD_MAX_S - REAL_HOLD_MIN_S), 0, 1);
   const shoN = clamp((inp.playerSho - 50) / 49, 0, 1);
   const pasN = clamp((inp.playerPas - 50) / 49, 0, 1);
+  const spdMul = clamp(inp.ballSpeedScale ?? 1.24, 0.75, 1.65);
+  const gravMul = clamp(inp.ballGravityScale ?? 1.15, 0.75, 1.65);
 
   const dGoalX = inp.goalX - inp.ballX;
   const dGoalY = HH - inp.ballY;
@@ -402,11 +435,9 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   const inLen = Math.hypot(inp.inputX, inp.inputY);
   const inputDotGoal = inLen > 0.15 ? (inp.inputX / inLen) * gx + (inp.inputY / inLen) * gy : 0;
 
-  // Opposite-side lateral angle from centerline for Trivela detection (30°–65°)
   const centerAngleDeg = (Math.abs(Math.atan2(inp.ballY - HH, Math.max(10, Math.abs(dGoalX)))) * 180) / Math.PI;
   const oppositeForRightFoot = inp.atkDir === 1 ? inp.ballY < HH : inp.ballY > HH;
 
-  // Auto-aim near/far post based on stick/WASD or open side opposite GK
   const targetY =
     Math.abs(inp.stickY) > 0.18
       ? HH + Math.sign(inp.stickY) * GW * 0.39
@@ -418,52 +449,56 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   let sideSpin = 0;
   let topSpin = 0;
   let knk = 0;
-  let targetH = 18 + power01 * 28;
+  let targetH = 18 + power01 * 24;
   let plantFootOffsetM = 0.32;
   let backswingHipDeg = 48;
   let kneeFoldDeg = 75;
   let footPitchDeg = -22;
   let footYawDeg = 0;
   let footRollDeg = 0;
-  const kickSide: 1 | -1 = 1; // stronger right foot
+  let maxVzCap: number | undefined = undefined;
+  let maxArcDistM = 24.0;
+  const kickSide: 1 | -1 = 1;
 
   if (ballHeightM > 1.35) {
-    // Aerial Header
     style = 'HEADER';
     label = 'HEADER!';
-    speedMs = 19.5 + power01 * 8.5 + shoN * 2.0;
-    topSpin = 5.5;
-    targetH = clamp(14 + power01 * 24, 10, 42);
+    speedMs = (21.5 + power01 * 8.5 + shoN * 2.0) * spdMul;
+    topSpin = 7.5;
+    targetH = clamp(6 + power01 * 18, 4, 24);
+    maxVzCap = 2.6; // downward / flat crisp header
     backswingHipDeg = 0;
     kneeFoldDeg = 20;
     footPitchDeg = 0;
   } else if (ballHeightM >= 0.45) {
-    // Aerial Volley / Side-Volley / Bicycle Kick
     if (angleFromGoalDeg > 115) {
       style = 'BICYCLE';
       label = 'BICYCLE!';
-      speedMs = 26 + power01 * 7.5;
-      topSpin = 8.0;
-      targetH = 26 + power01 * 18;
+      speedMs = (27 + power01 * 7.5) * spdMul;
+      topSpin = 9.0;
+      targetH = 22 + power01 * 18;
+      maxVzCap = 12.5;
       backswingHipDeg = 60;
       kneeFoldDeg = 95;
       footPitchDeg = -42;
     } else if (angleFromGoalDeg >= 50) {
       style = 'SIDE_VOLLEY';
       label = 'SIDE VOLLEY!';
-      speedMs = 25 + power01 * 7.5;
-      topSpin = 7.0;
+      speedMs = (26 + power01 * 7.5) * spdMul;
+      topSpin = 8.0;
       sideSpin = oppositeForRightFoot ? -8.5 : 8.5;
-      targetH = 22 + power01 * 20;
+      targetH = 20 + power01 * 18;
+      maxVzCap = 12.0;
       backswingHipDeg = 55;
       kneeFoldDeg = 88;
       footPitchDeg = -38;
     } else {
       style = 'VOLLEY';
       label = 'VOLLEY!';
-      speedMs = 27 + power01 * 8.0;
-      topSpin = 9.0;
-      targetH = 18 + power01 * 22;
+      speedMs = (28 + power01 * 8.0) * spdMul;
+      topSpin = 9.5;
+      targetH = 16 + power01 * 20;
+      maxVzCap = 11.5;
       backswingHipDeg = 62;
       kneeFoldDeg = 98;
       footPitchDeg = -46;
@@ -471,86 +506,89 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   } else if (inp.isDoubleTapChip) {
     style = 'CHIP';
     label = 'CHIP SHOT!';
-    speedMs = 19.5 + power01 * 4.5;
-    topSpin = -6.0 - pasN * 2.0; // backspin lifts & checks on bounce
-    targetH = clamp(42 + power01 * 10, 38, 52);
+    speedMs = (20.0 + power01 * 4.5) * Math.min(1.18, spdMul);
+    topSpin = -5.5 - pasN * 2.0;
+    targetH = clamp(38 + power01 * 10, 34, 48);
+    maxVzCap = 18.0;
+    maxArcDistM = 18.0;
     plantFootOffsetM = 0.28;
     backswingHipDeg = 28;
     kneeFoldDeg = 52;
     footPitchDeg = 14;
   } else if (distToGoalM < 6.5 && angleFromGoalDeg > 125 && inputDotGoal > 0.2) {
-    // Backheel (Tumit)
     style = 'BACKHEEL';
     label = 'BACKHEEL!';
-    speedMs = clamp(14.0 + power01 * 5.2 + shoN * 1.3, 14.0, 20.5);
-    targetH = 2; // skimming ground
+    speedMs = clamp(15.0 + power01 * 5.2 + shoN * 1.3, 14.0, 20.5) * spdMul;
+    targetH = 2;
+    maxVzCap = 4.5;
     plantFootOffsetM = 0.28;
     backswingHipDeg = 0;
     kneeFoldDeg = 42;
-    footPitchDeg = 18; // toe raised +18°
+    footPitchDeg = 18;
   } else if (hold < 0.22 && distToGoalM < 14.0 && nearestDefDistM < 1.6) {
-    // Toe Poke (Cucuk)
     style = 'TOE_POKE';
     label = 'TOE POKE!';
-    speedMs = clamp(23.0 + power01 * 4.5 + shoN * 1.5, 23.0, 28.5);
+    speedMs = clamp(24.0 + power01 * 4.5 + shoN * 1.5, 23.0, 28.5) * spdMul;
     sideSpin = 0;
-    topSpin = 1.2;
-    targetH = clamp(6 + power01 * 12, 4, 22);
+    topSpin = 1.5;
+    targetH = clamp(6 + power01 * 10, 4, 18);
+    maxVzCap = 7.5;
     plantFootOffsetM = 0.30;
-    backswingHipDeg = 0; // zero backswing piston thrust
+    backswingHipDeg = 0;
     kneeFoldDeg = 18;
     footPitchDeg = -8;
   } else if (oppositeForRightFoot && centerAngleDeg >= 30 && centerAngleDeg <= 65) {
-    // Outside Foot (Trivela) with reverse sidespin
     style = 'OUTSIDE_FOOT';
     label = 'TRIVELA!';
-    speedMs = clamp(21.5 + power01 * 7.5 + shoN * 2.0, 20.5, 31.0);
+    speedMs = clamp(22.5 + power01 * 7.5 + shoN * 2.0, 20.5, 31.0) * spdMul;
     sideSpin = -(11.5 + (shoN * 0.5 + pasN * 0.5) * 4.0);
-    topSpin = 3.0;
-    targetH = clamp(20 + power01 * 22, 16, 44);
+    topSpin = 3.5;
+    targetH = clamp(18 + power01 * 20, 14, 42);
+    maxVzCap = 12.2;
     plantFootOffsetM = 0.45;
     backswingHipDeg = 54;
     kneeFoldDeg = 88;
     footPitchDeg = -26;
-    footYawDeg = -38; // turned inward ∓38°
-    footRollDeg = 28; // tilted ±28°
+    footYawDeg = -38;
+    footRollDeg = 28;
   } else if (hold > 0.45 || distToGoalM > 17.0) {
-    // Instep Kick (Punggung Kaki) / Knuckleball when power > 85%
+    // Instep Power Shot / Knuckleball: flat blistering laser, NEVER balloons high!
     style = 'INSTEP_KICK';
-    speedMs = clamp(29.0 + power01 * 6.5 + shoN * 1.5, 29.0, 36.5);
+    speedMs = clamp(31.0 + power01 * 5.5 + shoN * 1.5, 29.0, 36.5) * spdMul;
     const isKnuckle = power01 > 0.85;
     if (isKnuckle) {
       label = 'KNUCKLEBALL!';
       sideSpin = 0;
       topSpin = 0;
       knk = 0.88 + shoN * 0.12;
-      targetH = clamp(24 + power01 * 18, 22, 44);
+      targetH = clamp(20 + power01 * 16, 18, 38);
     } else {
       label = 'INSTEP POWER!';
       sideSpin = 0;
-      topSpin = 9.5 + shoN * 4.0;
-      targetH = clamp(18 + power01 * 26, 14, 46);
+      topSpin = 10.5 + shoN * 4.0;
+      targetH = clamp(14 + power01 * 20, 12, 36);
     }
+    maxVzCap = 11.8; // keeps power shots sharp, flat & fast!
+    maxArcDistM = 23.0;
     plantFootOffsetM = 0.34;
     backswingHipDeg = 65;
     kneeFoldDeg = 105;
     footPitchDeg = -48;
   } else {
-    // Inside Foot (Finesse) in box / medium hold 0.05s–0.45s
     style = 'INSIDE_FOOT';
     label = 'FINESSE!';
-    speedMs = clamp(18.0 + power01 * 6.0 + shoN * 1.5, 18.0, 25.5);
+    speedMs = clamp(19.5 + power01 * 5.5 + shoN * 1.5, 18.0, 25.5) * spdMul;
     sideSpin = (targetY < inp.ballY ? 1 : -1) * (10.5 + (shoN * 0.5 + pasN * 0.5) * 4.5);
-    topSpin = 2.8;
-    targetH = clamp(16 + power01 * 22, 12, 42);
+    topSpin = 3.2;
+    targetH = clamp(14 + power01 * 20, 12, 38);
+    maxVzCap = 11.5;
     plantFootOffsetM = 0.32;
     backswingHipDeg = 46;
     kneeFoldDeg = 68;
     footPitchDeg = -10;
-    footYawDeg = 82; // turned outward ±82°
+    footYawDeg = 82;
   }
 
-  // Apply gentle shot scatter only outside inside-box controlled finishes
   const diffErr = inp.diffErr ?? 1.0;
   const baseScatter = style === 'BACKHEEL' ? 8 : style === 'TOE_POKE' ? 6 : style === 'INSTEP_KICK' ? 10 : 4;
   const finalTargetY = targetY + (diffErr - 1.0) * baseScatter;
@@ -565,6 +603,9 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
     sideSpin,
     topSpin,
     knk,
+    gravMul,
+    maxVzCap,
+    maxArcDistM,
   );
 
   return {
@@ -589,10 +630,6 @@ export function selectAndSolveRealisticShot(inp: RealisticShotInput): RealisticS
   };
 }
 
-/**
- * Dynamic crowd excitement scalar (0..1) based on ball proximity to goal,
- * attacking velocity, shot charging, and close late-match drama.
- */
 export function computeCrowdExcitement(
   ballX: number,
   ballY: number,
@@ -615,13 +652,6 @@ export function computeCrowdExcitement(
   return clamp(0.14 + shaped * 0.72 + speedBoost + chargeBoost + dramaBoost, 0, 1);
 }
 
-/* ============================================================
-   REALISTIC SHOOTING BIOMECHANICS POSE SOLVER
-   Covers Forward/Jockey/Backpedal blending, torso/hip/spine,
-   82° sprint elbows, 35°–50° arm spread, 0.4s/0.8s gaze scan,
-   and exact footPitch/footYaw/footRoll for all kick styles.
-   ============================================================ */
-
 export interface RealisticLocomotionInput {
   vx: number;
   vy: number;
@@ -633,7 +663,7 @@ export interface RealisticLocomotionInput {
   hdR: number;
   animT: number;
   idx: number;
-  state: number; // 0=SN, 1=SSL, 2=SKN, 3=SDV
+  state: number;
   isGk: boolean;
   hasBall: boolean;
   isCh: boolean;
@@ -762,7 +792,6 @@ export function computeRealisticLocomotionPose(
   const moveAngleRad = speed > 6 ? wrapAng(Math.atan2(inp.vy, inp.vx) - inp.facAng) : 0;
   const absDeg = Math.abs(moveAngleRad) * (180 / Math.PI);
 
-  // Automatic continuous blend: Forward (0..40°), Jockey (65..115°), Backpedal (140..180°)
   let wFwd = 0;
   let wJok = 0;
   let wBack = 0;
@@ -790,7 +819,6 @@ export function computeRealisticLocomotionPose(
   const sR = -sL;
   const cR = -cL;
 
-  // Hip Bobbing & Pelvis/Spine Counter-rotation (±12°)
   const hipBobOffset = (Math.abs(sL) * 0.042 * wFwd + Math.abs(sL) * 0.018 * wJok + Math.abs(sL) * 0.025 * wBack) * sp01 * moveBlend;
   out.hipBobOffset = hipBobOffset;
   const crouchDrop = wJok * 0.075 * moveBlend + (inp.shielding ? 0.065 : 0) + (inp.isCh ? 0.04 : 0);
@@ -799,8 +827,7 @@ export function computeRealisticLocomotionPose(
   out.pelvisPitch = clamp(inp.hp * 0.12, -0.09, 0.09);
   out.hipRoll = clamp(inp.hr * 0.22 + latNorm * 0.08 * moveBlend, -0.22, 0.22);
 
-  // Torso Pitch (0°–24° forward lean) & Roll (up to 20° banking on sharp turns)
-  const basePitch = wFwd * 0.20 + wJok * 0.14 + wBack * 0.12; // backpedal stays slightly leaned forward!
+  const basePitch = wFwd * 0.20 + wJok * 0.14 + wBack * 0.12;
   out.torsoPitch = clamp(
     (clamp(inp.hp * 0.5, 0, 0.22) + basePitch * sp01) * moveBlend + (inp.shielding ? 0.16 : 0),
     0,
@@ -809,7 +836,6 @@ export function computeRealisticLocomotionPose(
   out.torsoRoll = clamp(inp.hr * 0.72 + latNorm * 0.09 * moveBlend, -REAL_MAX_TORSO_ROLL_RAD, REAL_MAX_TORSO_ROLL_RAD);
   out.spineYaw = clamp(sL * REAL_MAX_SPINE_YAW_RAD * sp01 * moveBlend, -REAL_MAX_SPINE_YAW_RAD, REAL_MAX_SPINE_YAW_RAD);
 
-  // Reset foot rotations & plant hip offsets
   out.footRollL = 0;
   out.footYawL = 0;
   out.footPitchL = 0;
@@ -845,7 +871,6 @@ export function computeRealisticLocomotionPose(
     out.footPitchR = -42 * DEG;
     out.kneeLX = 0; out.kneeRX = 0;
   } else if (inp.isCh && inp.chargeT > 0.05) {
-    // Wind-up stance synced to upcoming shot style
     const w = clamp(inp.chargeT / 0.85, 0, 1);
     const isInstep = inp.rsStyle === 'INSTEP_KICK' || w > 0.52;
     const isToe = inp.rsStyle === 'TOE_POKE';
@@ -860,7 +885,6 @@ export function computeRealisticLocomotionPose(
     out.footRollR = isTriv ? 28 * DEG * w : 0;
     out.spineYaw = -REAL_MAX_SPINE_YAW_RAD * w;
   } else if (inp.kA > 0) {
-    // Active Kick Strike & Follow-Through
     const k = Math.sin((inp.kA / 0.34) * Math.PI);
     const st = inp.rsStyle;
     const plantM = st === 'OUTSIDE_FOOT' ? 0.45 : st === 'INSIDE_FOOT' ? 0.32 : inp.rsPlantOffM || 0.32;
@@ -869,52 +893,32 @@ export function computeRealisticLocomotionPose(
     out.kneeRX = 0;
 
     if (st === 'INSIDE_FOOT') {
-      out.hipRX = -0.28 * k;
-      out.hipRZ = 1.18 * k;
-      out.kneeRZ = -0.26 * k;
-      out.footYawR = 82 * DEG * k; // ±82° inside arch
-      out.footPitchR = -10 * DEG * k;
-      out.spineYaw = REAL_MAX_SPINE_YAW_RAD;
-      out.torsoRoll = -0.18 * k;
+      out.hipRX = -0.28 * k; out.hipRZ = 1.18 * k; out.kneeRZ = -0.26 * k;
+      out.footYawR = 82 * DEG * k; out.footPitchR = -10 * DEG * k;
+      out.spineYaw = REAL_MAX_SPINE_YAW_RAD; out.torsoRoll = -0.18 * k;
     } else if (st === 'OUTSIDE_FOOT') {
-      out.hipRX = 0.22 * k; // swings across body
-      out.hipRZ = 1.14 * k;
-      out.kneeRZ = -0.28 * k;
-      out.footYawR = -38 * DEG * k; // ∓38° turned inward
-      out.footRollR = 28 * DEG * k; // ±28° tilted outward
-      out.footPitchR = -26 * DEG * k;
+      out.hipRX = 0.22 * k; out.hipRZ = 1.14 * k; out.kneeRZ = -0.28 * k;
+      out.footYawR = -38 * DEG * k; out.footRollR = 28 * DEG * k; out.footPitchR = -26 * DEG * k;
       out.torsoRoll = -0.24 * k;
     } else if (st === 'TOE_POKE') {
-      out.hipRX = 0;
-      out.hipRZ = 1.02 * k;
-      out.kneeRZ = -0.05; // straight piston thrust
-      out.footPitchR = -8 * DEG * k;
-      out.torsoPitch = 0.16 * k;
+      out.hipRX = 0; out.hipRZ = 1.02 * k; out.kneeRZ = -0.05;
+      out.footPitchR = -8 * DEG * k; out.torsoPitch = 0.16 * k;
     } else if (st === 'BACKHEEL') {
-      out.hipRX = 0;
-      out.hipRZ = -1.16 * k; // snapped straight backward
-      out.kneeRZ = -0.58 * k;
-      out.footPitchR = 18 * DEG * k; // toe raised +18°
-      out.torsoPitch = 0.12 * k;
+      out.hipRX = 0; out.hipRZ = -1.16 * k; out.kneeRZ = -0.58 * k;
+      out.footPitchR = 18 * DEG * k; out.torsoPitch = 0.12 * k;
     } else if (st === 'CHIP') {
-      out.hipRZ = 0.88 * k;
-      out.kneeRZ = -0.34 * k;
-      out.footPitchR = 14 * DEG * k;
-      out.torsoPitch = 0.02;
+      out.hipRZ = 0.88 * k; out.kneeRZ = -0.34 * k;
+      out.footPitchR = 14 * DEG * k; out.torsoPitch = 0.02;
     } else if (st === 'HEADER') {
       out.hipLZ = 0.22 * k; out.hipRZ = -0.22 * k;
       out.kneeLZ = -0.38 * k; out.kneeRZ = -0.38 * k;
       out.torsoPitch = 0.28 * k;
     } else {
-      // INSTEP_KICK / VOLLEY / SIDE_VOLLEY
-      out.hipRZ = 1.42 * k; // high follow-through
-      out.kneeRZ = -0.14 - (1 - k) * 0.42;
-      out.footPitchR = -48 * DEG * k; // locked straight down -48°
-      out.torsoPitch = -0.16 * k;
+      out.hipRZ = 1.42 * k; out.kneeRZ = -0.14 - (1 - k) * 0.42;
+      out.footPitchR = -48 * DEG * k; out.torsoPitch = -0.16 * k;
       out.torsoRoll = st === 'SIDE_VOLLEY' ? -0.45 * k : 0;
     }
   } else {
-    // Blended Multi-Directional Locomotion (Forward / Jockey / Backpedal)
     const strideAmp = (wFwd * 0.84 + wJok * 0.36 + wBack * 0.46) * (0.38 + 0.62 * sp01);
     const kneeDrive = wFwd * 0.96 + wJok * 0.32 + wBack * 0.56;
     const freqScale = wBack > 0.5 ? 1.12 : 1.0;
@@ -931,7 +935,6 @@ export function computeRealisticLocomotionPose(
     out.footPitchL = clamp(-sL * 0.24 * sp01 * moveBlend, -0.35, 0.25);
     out.footPitchR = clamp(-sR * 0.24 * sp01 * moveBlend, -0.35, 0.25);
 
-    // Sideways / Jockey: never cross legs (keep hipLX >= 0.04, hipRX <= -0.04)
     const jokStepL = wJok * (0.14 + 0.22 * (0.5 + 0.5 * Math.sin(inp.str))) * moveBlend;
     const jokStepR = wJok * (0.14 + 0.22 * (0.5 - 0.5 * Math.sin(inp.str))) * moveBlend;
     out.hipLX = Math.max(0.04, 0.045 + jokStepL);
@@ -940,7 +943,6 @@ export function computeRealisticLocomotionPose(
     out.kneeRX = 0;
   }
 
-  // Arms: opposite phase, 82° elbow bend at sprint, 35°–50° wide spread on sharp turns / shielding
   if (inp.celT > 0 && inp.state === 0) {
     const pump = Math.sin(inp.animT * 14 + inp.idx) * 0.26;
     out.armSpreadL = 0.30; out.armSpreadR = 0.30;
@@ -952,16 +954,11 @@ export function computeRealisticLocomotionPose(
     out.elbowBendL = 0.14; out.elbowBendR = 0.14;
   } else if (inp.kA > 0) {
     const k = Math.sin((inp.kA / 0.34) * Math.PI);
-    out.armSpreadL = 0.65 * k + 0.14;
-    out.armSpreadR = 0.52 * k + 0.14;
-    out.armSwingL = 1.0 * k;
-    out.armSwingR = -0.65 * k;
-    out.elbowBendL = 0.72;
-    out.elbowBendR = 0.54;
+    out.armSpreadL = 0.65 * k + 0.14; out.armSpreadR = 0.52 * k + 0.14;
+    out.armSwingL = 1.0 * k; out.armSwingR = -0.65 * k;
+    out.elbowBendL = 0.72; out.elbowBendR = 0.54;
   } else if (inp.shielding) {
-    // 45°–50° wide protective spread
-    out.armSpreadL = REAL_ARM_SPREAD_MAX_RAD;
-    out.armSpreadR = REAL_ARM_SPREAD_MAX_RAD;
+    out.armSpreadL = REAL_ARM_SPREAD_MAX_RAD; out.armSpreadR = REAL_ARM_SPREAD_MAX_RAD;
     out.armSwingL = -0.3; out.armSwingR = -0.3;
     out.elbowBendL = 1.1; out.elbowBendR = 1.1;
   } else if (moveBlend > 0.04) {
@@ -969,10 +966,8 @@ export function computeRealisticLocomotionPose(
     const wideSpread = isSharpTurn
       ? clamp(REAL_ARM_SPREAD_MIN_RAD + Math.abs(inp.hr) * 0.9, REAL_ARM_SPREAD_MIN_RAD, REAL_ARM_SPREAD_MAX_RAD)
       : 0.12 + 0.14 * sp01;
-    out.armSpreadL = wideSpread;
-    out.armSpreadR = wideSpread;
-    out.armSwingL = -sL * armAmp + 0.06 * sp01;
-    out.armSwingR = sL * armAmp + 0.06 * sp01;
+    out.armSpreadL = wideSpread; out.armSpreadR = wideSpread;
+    out.armSwingL = -sL * armAmp + 0.06 * sp01; out.armSwingR = sL * armAmp + 0.06 * sp01;
     const sprintBend = 0.34 + (REAL_SPRINT_ELBOW_RAD - 0.34) * sp01;
     out.elbowBendL = clamp(sprintBend + Math.max(0, -sL) * 0.16 * sp01, 0.28, 1.75);
     out.elbowBendR = clamp(sprintBend + Math.max(0, sL) * 0.16 * sp01, 0.28, 1.75);
@@ -982,10 +977,6 @@ export function computeRealisticLocomotionPose(
     out.elbowBendL = 0.28; out.elbowBendR = 0.28;
   }
 
-  // Head & Gaze (±65° independent neck):
-  // - Shooting: locked to target
-  // - Dribbling: cycles 0.4s looking down at ball -> 0.8s scanning goal (1.2s loop)
-  // - Off-ball: always tracks ball
   let lookX = inp.ballX;
   let lookY = inp.ballY;
   let pitchScan = -out.torsoPitch * 0.65;
@@ -997,26 +988,22 @@ export function computeRealisticLocomotionPose(
       lookY = inp.targetLookY !== null ? inp.targetLookY : HH;
       pitchScan = -out.torsoPitch * 0.4;
       if (inp.rsStyle === 'HEADER' && inp.kA > 0) {
-        // Neck snap on header
         pitchScan = Math.sin((inp.kA / 0.34) * Math.PI) * 0.48;
       }
     } else if (inp.hasBall) {
       const cyc = (inp.animT + inp.idx * 0.31) % 1.2;
       if (cyc < 0.4) {
         out.gazePhase = 'BALL';
-        lookX = inp.ballX;
-        lookY = inp.ballY;
+        lookX = inp.ballX; lookY = inp.ballY;
         pitchScan = -0.24 - out.torsoPitch * 0.4;
       } else {
         out.gazePhase = 'GOAL';
-        lookX = inp.goalX;
-        lookY = HH;
+        lookX = inp.goalX; lookY = HH;
         pitchScan = -0.02 - out.torsoPitch * 0.3;
       }
     } else {
       out.gazePhase = 'BALL';
-      lookX = inp.ballX;
-      lookY = inp.ballY;
+      lookX = inp.ballX; lookY = inp.ballY;
       if (inp.ballZ > 32) {
         pitchScan = clamp((inp.ballZ - 32) * 0.0042 - out.torsoPitch * 0.4, -0.25, 0.4);
       }

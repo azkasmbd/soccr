@@ -73,7 +73,7 @@ export interface BallPhysicsState {
   drivenGround?: boolean;
 }
 
-export function ballPhys(o: BallPhysicsState, dt: number): void {
+export function ballPhys(o: BallPhysicsState, dt: number, gravScale = 1): void {
   const s2 = Math.hypot(o.vx, o.vy);
   if (Math.abs(o.spin) > 0.02 && s2 > 60) {
     const f = o.spin * C.bl.magnus * (o.z > 4 ? 1.15 : 0.65);
@@ -99,7 +99,7 @@ export function ballPhys(o: BallPhysicsState, dt: number): void {
   const dm = o.z > 2 ? Math.pow(C.bl.aDrag, dt * 60) : Math.pow(C.bl.gFric, dt * 60);
   o.vx *= dm;
   o.vy *= dm;
-  o.vz -= C.bl.grav * (1 + (o.z > 2 ? o.dip : 0)) * dt;
+  o.vz -= C.bl.grav * clamp(gravScale, 0.7, 1.8) * (1 + (o.z > 2 ? o.dip : 0)) * dt;
   o.x += o.vx * dt;
   o.y += o.vy * dt;
   o.z += o.vz * dt;
@@ -417,6 +417,12 @@ export function planSmartPass(
   // Check whether the user's stick itself is pointing off-pitch from near the touchline
   const nearTopOut = ballY < 130 && aimY < -0.35;
   const nearBotOut = ballY > FH - 130 && aimY > 0.35;
+  if (passer.ix === 0 && aimX * atkDir < 0.28) {
+    aimX = atkDir * 0.28;
+    const rem = Math.sqrt(Math.max(0.01, 1 - aimX * aimX));
+    aimY = Math.abs(aimY) < 0.15 ? 0 : Math.sign(aimY) * rem;
+    if (aimY === 0) aimX = atkDir;
+  }
   const nearOwnOut = (atkDir === 1 ? ballX < 130 : ballX > FW - 130) && aimX * atkDir < -0.35;
   const inputPointsOut = fixedAngle === null && (nearTopOut || nearBotOut || nearOwnOut);
 
@@ -438,6 +444,8 @@ export function planSmartPass(
     const dist = Math.hypot(dx, dy);
     if (dist < 42 || dist > 1250) continue;
 
+    // GK never passes backward behind own position
+    if (passer.ix === 0 && (m.x - passer.x) * atkDir < 15) continue;
     // Slight penalty for passing back to GK unless intentional or close
     const gkPenalty = m.ix === 0 ? (dist > 380 ? -180 : -65) : 0;
 
@@ -570,6 +578,12 @@ export function planSmartPass(
     vx = dirX * leadSpeed;
     vy = dirY * leadSpeed;
     vz = kind === 'T' ? 40 : driven ? 14 : 10;
+  }
+
+  if (passer.ix === 0 && vx * atkDir < 200) {
+    const tot = Math.hypot(vx, vy) || speed;
+    vx = atkDir * Math.max(240, tot * 0.72);
+    vy = clamp(vy, -tot * 0.7, tot * 0.7);
   }
 
   return {
@@ -810,7 +824,7 @@ export function planGKDistribution(
     if (dist < 75) continue;
 
     const prog = dx * atkDir;
-    if (prog < -30) continue;
+    if (prog < 25) continue;
 
     const wideAmt = Math.abs(m.y - HH);
     const runnerSpeed = m.vx * atkDir;
@@ -883,6 +897,13 @@ export function planGKDistribution(
   } else if (bestScore < 130) {
     targetHold = maxHold;
     if (bestTargetId < 0) reason = 'clear';
+  }
+
+  if (bestAimX * atkDir < 0.30) {
+    bestAimX = atkDir * 0.30;
+    const rem = Math.sqrt(Math.max(0.01, 1 - bestAimX * bestAimX));
+    bestAimY = Math.abs(bestAimY) < 0.15 ? 0 : Math.sign(bestAimY) * rem;
+    if (bestAimY === 0) bestAimX = atkDir;
   }
 
   return {
