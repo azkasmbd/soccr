@@ -1,4 +1,4 @@
-import { Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
+import { Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
 import { teamOvrSummary } from '../game/physics';
 import { formatKey, type Difficulty, type GameConfig, type KeyBindings, type TeamDef } from '../game/types';
 
@@ -6,6 +6,7 @@ interface TitleScreenProps {
   cfg: GameConfig;
   teams: TeamDef[];
   p1Keys: KeyBindings;
+  isFullscreen: boolean;
   onStartSolo: () => void;
   onStartLocal2P: () => void;
   onStartPenalty: () => void;
@@ -14,6 +15,7 @@ interface TitleScreenProps {
   onOpenSquad: () => void;
   onOpenKit: () => void;
   onOpenSettings: () => void;
+  onToggleFullscreen: () => void;
   onChangeTeams: (hId: number, aId: number) => void;
   onChangeDiff: (diff: Difficulty) => void;
 }
@@ -24,6 +26,7 @@ export function TitleScreen({
   cfg,
   teams,
   p1Keys,
+  isFullscreen,
   onStartSolo,
   onStartLocal2P,
   onStartPenalty,
@@ -32,6 +35,7 @@ export function TitleScreen({
   onOpenSquad,
   onOpenKit,
   onOpenSettings,
+  onToggleFullscreen,
   onChangeTeams,
   onChangeDiff,
 }: TitleScreenProps) {
@@ -90,6 +94,16 @@ export function TitleScreen({
           >
             <Palette className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">Kit Studio</span>
+          </button>
+          <button
+            type="button"
+            data-testid="btn-fullscreen"
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            className="clip-tag min-h-[44px] min-w-[44px] flex items-center justify-center bg-[#060c15]/92 hover:bg-emerald-500/20 border border-white/18 hover:border-emerald-400/80 p-2 text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-colors cursor-pointer shrink-0"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4 text-emerald-400" /> : <Maximize2 className="w-4 h-4 text-emerald-400" />}
           </button>
           <button
             type="button"

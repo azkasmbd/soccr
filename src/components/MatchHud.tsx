@@ -1,15 +1,17 @@
-import { Camera, FastForward, Pause, SunMedium, Volume2, VolumeX } from 'lucide-react';
+import { Camera, FastForward, Maximize2, Minimize2, Pause, SunMedium, Volume2, VolumeX } from 'lucide-react';
 import { formatKey, type HudSnapshot, type KeyBindings } from '../game/types';
 
 interface MatchHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  isFullscreen: boolean;
   p1Keys: KeyBindings;
   showTouch?: boolean;
   onRadarMount: (canvas: HTMLCanvasElement | null) => void;
   onCycleCam: () => void;
   onCycleMood: () => void;
   onToggleMute: () => void;
+  onToggleFullscreen: () => void;
   onTogglePause: () => void;
   onSkipReplay: () => void;
 }
@@ -24,12 +26,14 @@ function fmtClock(sec: number): string {
 export function MatchHud({
   hud,
   muted,
+  isFullscreen,
   p1Keys,
   showTouch = false,
   onRadarMount,
   onCycleCam,
   onCycleMood,
   onToggleMute,
+  onToggleFullscreen,
   onTogglePause,
   onSkipReplay,
 }: MatchHudProps) {
@@ -173,8 +177,13 @@ export function MatchHud({
 
           {/* Set-piece context tag */}
           {hud.isSetPiece && hud.setPieceType && (
-            <div className="clip-tag inline-flex items-center bg-amber-500/95 text-[#0a0f18] px-3 py-0.5 text-xs font-display font-extrabold tracking-widest uppercase self-start">
-              {hud.setPieceType}
+            <div className="clip-tag inline-flex items-center gap-2 bg-amber-500/95 text-[#0a0f18] px-3 py-0.5 text-xs font-display font-extrabold tracking-widest uppercase self-start">
+              <span>{hud.setPieceType.replace('_', ' ')}</span>
+              {!showTouch && (hud.setPieceType === 'CORNER' || hud.setPieceType === 'THROW_IN' || hud.setPieceType === 'FREE_KICK') && (
+                <span className="font-sans text-[10px] font-bold tracking-normal normal-case opacity-85">
+                  · W/S Height · A/D Aim
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -212,6 +221,16 @@ export function MatchHud({
             className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
           >
             {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-slate-100" />}
+          </button>
+          <button
+            type="button"
+            data-testid="btn-fullscreen-hud"
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-emerald-400" /> : <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />}
           </button>
           <button
             type="button"

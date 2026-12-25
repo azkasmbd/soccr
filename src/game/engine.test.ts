@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  adjustSetPieceAim,
   AI_ASSIST_PRESETS,
+  canAttemptStandSteal,
+  clampSetPieceAngle,
   computeAIPassTimings,
   computeGKProfile,
   computeLegMotionPose,
@@ -14,11 +17,13 @@ import {
   computeTeammateTacticalDecision,
   FW,
   FH,
+  GT,
   HH,
   isShotSweetSpot,
   ovrOf,
   planSmartPass,
   predictGKIntercept,
+  resolveBallPostCylinder,
   SHOT_SWEET_MAX,
   SHOT_SWEET_MAX_DIST,
   SHOT_SWEET_MIN,
@@ -567,5 +572,71 @@ test('serverless cloud relay MQTT-over-WSS packet codec & room discovery handle 
   assert.equal(open[0].code, 'ALIVE');
   assert.equal(open[0].hostTeamId, 8);
 });
+
+test('set-piece W/S adjusts height and A/D shifts left/right strictly inside pitch bounds', () => {
+  const actors: SimpleActor[] = [makeActor({ id: 0, tm: 0, ix: 5, x: 900, y: 14 })];
+
+  // Top throw-in: cannot point out of bounds (-Y)
+  assert.ok(Math.sin(clampSetPieceAngle('THROW_IN', 900, 14, -1.2)) > 0, 'Top throw-in must always aim inward (+Y)');
+  // Bottom throw-in: cannot point out of bounds (+Y)
+  assert.ok(Math.sin(clampSetPieceAngle('THROW_IN', 900, FH - 14, 1.2)) < 0, 'Bottom throw-in must always aim inward (-Y)');
+
+  // All 4 corners strictly stay in their inward quadrants
+  const tl = clampSetPieceAngle('CORNER', 18, 18, -2.5);
+  assert.ok(Math.cos(tl) > 0 && Math.sin(tl) > 0, 'Top-left corner must point into (+X, +Y)');
+  const br = clampSetPieceAngle('CORNER', FW - 18, FH - 18, 0.5);
+  assert.ok(Math.cos(br) < 0 && Math.sin(br) < 0, 'Bottom-right corner must point into (-X, -Y)');
+
+  // A/D shifts horizontal aim (+X when holding D) and W/S adjusts elevation (W=-1 raises elev, S=+1 lowers elev)
+  const rightAim = adjustSetPieceAim('THROW_IN', 900, 14, Math.PI / 2, 0.5, 1, 0, 1, 0.2);
+  const leftAim = adjustSetPieceAim('THROW_IN', 900, 14, Math.PI / 2, 0.5, -1, 0, 1, 0.2);
+  assert.ok(Math.cos(rightAim.ang) > Math.cos(Math.PI / 2), 'Holding D must shift throw-in aim rightward (+X)');
+  assert.ok(Math.cos(leftAim.ang) < Math.cos(Math.PI / 2), 'Holding A must shift throw-in aim leftward (-X)');
+
+  const highAim = adjustSetPieceAim('CORNER', 18, 18, 0.8, 0.5, 0, -1, 1, 0.25);
+  const lowAim = adjustSetPieceAim('CORNER', 18, 18, 0.8, 0.5, 0, 1, 1, 0.25);
+  assert.ok(highAim.elev > 0.5 && lowAim.elev < 0.5, 'W must raise loft and S must lower loft');
+
+  const highCorner = computeSetPieceLaunch('CORNER', actors[0], 18, 18, 0.8, 0, 0.5, 1, actors, 'C', 0.95);
+  const lowCorner = computeSetPieceLaunch('CORNER', actors[0], 18, 18, 0.8, 0, 0.5, 1, actors, 'C', 0.1);
+  assert.ok(highCorner.vz > lowCorner.vz + 150, 'Higher elev must launch significantly higher corner arc');
+  assert.ok(highCorner.passPlan!.predX > 30 && highCorner.passPlan!.predX < FW - 30);
+  assert.ok(highCorner.passPlan!.predY > 30 && highCorner.passPlan!.predY < FH - 30);
+});
+
+test('resolveBallPostCylinder prevents stuck vibration and suppresses repeated POST! spam', () => {
+  // Hard strike into left top goalpost (x=0, y=GT, z=0..GH)
+  const hit1 = resolveBallPostCylinder(14, GT + 4, 24, -680, -40, 0, 0, GT, 0, 0, GT, 76, 0);
+  assert.equal(hit1.hit, true);
+  assert.equal(hit1.triggerFx, true, 'First hard post hit should trigger FX/POST!');
+  assert.ok(hit1.vx > 0, 'Ball must bounce cleanly back away from post');
+  assert.ok(Math.hypot(hit1.x - 0, hit1.y - GT) >= 17.9, 'Anti-wedge margin pushes ball clear of post cylinder');
+
+  // Cooldown active -> no repeated POST! spam
+  const hitDuringCd = resolveBallPostCylinder(14, GT + 4, 24, -500, 0, 0, 0, GT, 0, 0, GT, 76, 0.15);
+  assert.equal(hitDuringCd.hit, true);
+  assert.equal(hitDuringCd.triggerFx, false, 'Cooldown must suppress duplicate POST! FX');
+
+  // Weak grazing bounce -> separates cleanly without triggering POST! spam
+  const graze = resolveBallPostCylinder(14, GT + 4, 24, -30, 0, 0, 0, GT, 0, 0, GT, 76, 0);
+  assert.equal(graze.hit, true);
+  assert.equal(graze.triggerFx, false, 'Low-speed rattle must not spam POST! popup');
+});
+
+test('computeLegMotionPose transitions smoothly across idle threshold with zero stutter jump', () => {
+  const below = computeLegMotionPose(13, 0, 0, 0.9, 0, 1.5, 0, 0, 0, 0, 0, false);
+  const above = computeLegMotionPose(15, 0, 0, 0.9, 0, 1.5, 0, 0, 0, 0, 0, false);
+  assert.ok(Math.abs(above.hipLZ - below.hipLZ) < 0.08, 'Leg swing must blend smoothly with no sudden jump around low speed');
+  assert.ok(Math.abs(above.kneeLZ - below.kneeLZ) < 0.08, 'Knee angle must blend smoothly with no sudden jump');
+  assert.ok(Math.abs(above.hipLX - below.hipLX) < 0.05, 'Lateral abduction must blend smoothly with no snap');
+});
+
+test('standing steal reach aligns cleanly with player collision separation distance', () => {
+  // Two colliding players sit ~32px apart center-to-center; steals must be genuinely reachable
+  assert.equal(canAttemptStandSteal(31, 32, false), true);
+  assert.equal(canAttemptStandSteal(40, 42, true), true);
+  assert.equal(canAttemptStandSteal(60, 62, true), false);
+});
+
 
 

@@ -1686,6 +1686,204 @@ export interface SetPieceLaunchPlan {
   passPlan: PassPlan | null;
 }
 
+export function clampSetPieceAngle(
+  tp: 'THROW_IN' | 'CORNER' | 'FREE_KICK',
+  spX: number,
+  spY: number,
+  ang: number,
+): number {
+  let a = Math.atan2(Math.sin(ang), Math.cos(ang));
+  const margin = 0.16;
+  if (tp === 'THROW_IN') {
+    if (spY < HH) {
+      // Top touchline: aim strictly into +Y pitch hemisphere
+      if (a < 0) a = a > -Math.PI / 2 ? margin : Math.PI - margin;
+      return clamp(a, margin, Math.PI - margin);
+    }
+    // Bottom touchline: aim strictly into -Y pitch hemisphere
+    if (a > 0) a = a < Math.PI / 2 ? -margin : -Math.PI + margin;
+    return clamp(a, -Math.PI + margin, -margin);
+  }
+  if (tp === 'CORNER') {
+    const isLeft = spX < HW;
+    const isTop = spY < HH;
+    if (isLeft && isTop) {
+      if (a < 0) a = margin;
+      if (a > Math.PI / 2) a = Math.PI / 2 - margin;
+      return clamp(a, margin, Math.PI / 2 - margin);
+    }
+    if (isLeft && !isTop) {
+      if (a > 0) a = -margin;
+      if (a < -Math.PI / 2) a = -Math.PI / 2 + margin;
+      return clamp(a, -Math.PI / 2 + margin, -margin);
+    }
+    if (!isLeft && isTop) {
+      if (a < 0) a = Math.PI - margin;
+      if (a < Math.PI / 2) a = Math.PI / 2 + margin;
+      return clamp(a, Math.PI / 2 + margin, Math.PI - margin);
+    }
+    // Right bottom corner
+    if (a > 0) a = -Math.PI + margin;
+    if (a > -Math.PI / 2) a = -Math.PI / 2 - margin;
+    return clamp(a, -Math.PI + margin, -Math.PI / 2 - margin);
+  }
+  // Free kick: prevent turning directly out of the nearest touchline or goal line
+  const minMarginX = 28;
+  const minMarginY = 28;
+  if (spY < minMarginY + 16 && Math.sin(a) < -0.15) a = Math.cos(a) >= 0 ? 0.08 : Math.PI - 0.08;
+  if (spY > FH - minMarginY - 16 && Math.sin(a) > 0.15) a = Math.cos(a) >= 0 ? -0.08 : -Math.PI + 0.08;
+  if (spX < minMarginX + 16 && Math.cos(a) < -0.15) a = Math.sin(a) >= 0 ? Math.PI / 2 - 0.08 : -Math.PI / 2 + 0.08;
+  if (spX > FW - minMarginX - 16 && Math.cos(a) > 0.15) a = Math.sin(a) >= 0 ? Math.PI / 2 + 0.08 : -Math.PI / 2 - 0.08;
+  return a;
+}
+
+/**
+ * Easy intuitive set-piece aiming:
+ * - A/D (mx) shifts aim LEFT / RIGHT horizontally across the pitch (+X when pressing D)
+ * - W/S (my: W=-1, S=+1) raises / lowers trajectory height (elev ∈ [0, 1])
+ * Strictly clamps aim angle inward so corners & throw-ins never point out of bounds.
+ */
+export function adjustSetPieceAim(
+  tp: 'THROW_IN' | 'CORNER' | 'FREE_KICK',
+  spX: number,
+  spY: number,
+  ang: number,
+  elev: number,
+  mx: number,
+  my: number,
+  fine: number,
+  dt: number,
+): { ang: number; elev: number } {
+  let nextAng = ang;
+  let nextElev = elev;
+  const isTopHalf = spY < HH;
+  if (Math.abs(mx) > 0.12) {
+    // From broadcast camera looking toward +Y (down-screen = +Z in 3D, +X = right):
+    // Top touchline/corner (+Y inward): decreasing angle moves target toward +X (RIGHT)
+    // Bottom touchline/corner (-Y inward): increasing angle moves target toward +X (RIGHT)
+    const dirSign = isTopHalf ? -1 : 1;
+    const turnSpeed = tp === 'FREE_KICK' ? 1.55 : 1.75;
+    nextAng = clampSetPieceAngle(tp, spX, spY, nextAng + mx * dirSign * turnSpeed * fine * dt);
+  } else {
+    nextAng = clampSetPieceAngle(tp, spX, spY, nextAng);
+  }
+  if (Math.abs(my) > 0.12) {
+    // W (my = -1) raises height/arc; S (my = +1) lowers height/arc
+    nextElev = clamp(nextElev - my * 1.15 * fine * dt, 0, 1);
+  }
+  return { ang: nextAng, elev: nextElev };
+}
+
+export function clampTargetInsidePitch(x: number, y: number, pad = 28): { x: number; y: number } {
+  return { x: clamp(x, pad, FW - pad), y: clamp(y, pad, FH - pad) };
+}
+
+export interface PostCollisionResult {
+  hit: boolean;
+  triggerFx: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  impactSpeed: number;
+}
+
+/**
+ * Resolves ball-vs-goalpost/crossbar cylinder collision with anti-wedge margin
+ * and cooldown/minimum-normal-speed gating so fast shots never vibrate or spam POST!
+ */
+export function resolveBallPostCylinder(
+  bx: number,
+  by: number,
+  bz: number,
+  bvx: number,
+  bvy: number,
+  bvz: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  x2: number,
+  y2: number,
+  z2: number,
+  postCd: number,
+  postRadius = 9,
+  ballRadius = 7.5,
+): PostCollisionResult {
+  const ax = x2 - x1;
+  const ay = y2 - y1;
+  const az = z2 - z1;
+  const ab2 = ax * ax + ay * ay + az * az;
+  const t = clamp(ab2 ? ((bx - x1) * ax + (by - y1) * ay + (bz - z1) * az) / ab2 : 0, 0, 1);
+  const cx = x1 + ax * t;
+  const cy = y1 + ay * t;
+  const cz = z1 + az * t;
+  const dx = bx - cx;
+  const dy = by - cy;
+  const dz = bz - cz;
+  const d = Math.hypot(dx, dy, dz);
+  const mD = postRadius + ballRadius;
+  if (d >= mD) {
+    return { hit: false, triggerFx: false, x: bx, y: by, z: bz, vx: bvx, vy: bvy, vz: bvz, nx: 0, ny: 0, nz: 0, cx, cy, cz, impactSpeed: 0 };
+  }
+  // Safe fallback normal pointing toward pitch center if ball ever lands dead-center on post axis
+  const nx = d > 0.001 ? dx / d : (bx < HW ? 1 : -1);
+  const ny = d > 0.001 ? dy / d : 0;
+  const nz = d > 0.001 ? dz / d : 0;
+  const pushDist = mD + 1.5;
+  const x = cx + nx * pushDist;
+  const y = cy + ny * pushDist;
+  const z = Math.max(0, cz + nz * pushDist);
+  const vn = bvx * nx + bvy * ny + bvz * nz;
+  let vx = bvx;
+  let vy = bvy;
+  let vz = bvz;
+  let impactSpeed = 0;
+  if (vn < 0) {
+    impactSpeed = -vn;
+    const restitution = impactSpeed < 70 ? 1.18 : 1.72;
+    vx -= restitution * vn * nx;
+    vy -= restitution * vn * ny;
+    vz -= restitution * vn * nz;
+    // Slight damping on tiny grazing bounces so ball cleanly rolls free instead of rattling
+    if (impactSpeed < 85) {
+      vx += nx * 24;
+      vy += ny * 12;
+      vx *= 0.88;
+      vy *= 0.88;
+      vz *= 0.85;
+    }
+  } else {
+    // Ball moving slowly tangent/outward while still overlapping — nudge free cleanly
+    vx += nx * 22;
+    vy += ny * 10;
+  }
+  const triggerFx = postCd <= 0 && impactSpeed >= 78;
+  return { hit: true, triggerFx, x, y, z, vx, vy, vz, nx, ny, nz, cx, cy, cz, impactSpeed };
+}
+
+/**
+ * Standing steal reach aligned with player-vs-player collision pushback (2 * 16 = 32px)
+ * so both host and guest defenders can genuinely win possession in close duels.
+ */
+export function canAttemptStandSteal(
+  distToBall: number,
+  distToCarrier: number,
+  pressingSteal: boolean,
+): boolean {
+  if (pressingSteal) {
+    return distToBall <= 42 || distToCarrier <= 46;
+  }
+  return distToBall <= 33 || distToCarrier <= 36;
+}
+
 export function computeSetPieceLaunch(
   tp: 'THROW_IN' | 'CORNER' | 'FREE_KICK',
   taker: SimpleActor,
@@ -1697,7 +1895,10 @@ export function computeSetPieceLaunch(
   atkDir: number,
   actors: SimpleActor[],
   mode: 'S' | 'G' | 'T' | 'C',
+  elev = 0.5,
 ): SetPieceLaunchPlan {
+  const safeAng = clampSetPieceAngle(tp, spX, spY, ang);
+  const el = clamp(elev, 0, 1);
   const pw = Math.max(0.26, ch || 0.55);
   if (mode === 'S' && tp !== 'THROW_IN') {
     const goalX = atkDir >= 0 ? FW : 0;
@@ -1708,9 +1909,9 @@ export function computeSetPieceLaunch(
       : cur;
     const f = 370 + pw * 560 * (sweet ? 1.05 : 1);
     return {
-      vx: Math.cos(ang) * f,
-      vy: Math.sin(ang) * f,
-      vz: 30 + pw * pw * 300 + Math.abs(baseCur) * 25,
+      vx: Math.cos(safeAng) * f,
+      vy: Math.sin(safeAng) * f,
+      vz: 30 + pw * pw * 300 + (el - 0.5) * 165 + Math.abs(baseCur) * 25,
       spin: clamp(baseCur, -2, 2),
       dip: Math.max(Math.abs(baseCur) * 0.25, sweet ? 0.26 + 0.12 * sweetQ : 0),
       sweetCurve: sweet,
@@ -1720,13 +1921,81 @@ export function computeSetPieceLaunch(
     };
   }
 
+  const dx = Math.cos(safeAng);
+  const dy = Math.sin(safeAng);
   const kind: PassKind = tp === 'THROW_IN' ? 'TH' : mode === 'C' || (tp === 'CORNER' && mode !== 'G' && mode !== 'T') ? 'C' : mode === 'T' ? 'T' : 'G';
-  const plan = planSmartPass(taker, spX, spY, Math.cos(ang), Math.sin(ang), kind, atkDir, actors, ang, 0);
-  const spin = kind === 'TH' ? 0 : cur * (kind === 'C' ? 0.75 : 0.4);
+
+  if (tp === 'THROW_IN' || tp === 'CORNER') {
+    // Compute max safe in-bounds distance along the clamped aim ray so kicks NEVER fly out of bounds
+    let maxDist = tp === 'THROW_IN' ? 390 : 590;
+    const pad = 34;
+    if (dx > 0.01) maxDist = Math.min(maxDist, (FW - pad - spX) / dx);
+    else if (dx < -0.01) maxDist = Math.min(maxDist, (pad - spX) / dx);
+    if (dy > 0.01) maxDist = Math.min(maxDist, (FH - pad - spY) / dy);
+    else if (dy < -0.01) maxDist = Math.min(maxDist, (pad - spY) / dy);
+    maxDist = Math.max(85, maxDist);
+
+    const minDist = tp === 'THROW_IN' ? 95 : 120;
+    const targetDist = clamp(minDist + (maxDist - minDist) * (0.28 + el * 0.68), minDist, maxDist);
+    const tx = clamp(spX + dx * targetDist, pad, FW - pad);
+    const ty = clamp(spY + dy * targetDist, pad, FH - pad);
+    const vz = tp === 'THROW_IN' ? 95 + el * 235 : 75 + el * 340;
+    const startZ = tp === 'THROW_IN' ? 32 : 0;
+    const sol = solveLaunch(spX, spY, startZ, tx, ty, tp === 'THROW_IN' ? 14 : 18, Math.max(220, vz + 260), 0, 0, 0, 0, 0);
+    // Match exact requested elevation arc by solving flight time T from vz
+    const airT = Math.max(0.28, (vz + Math.sqrt(Math.max(0, vz * vz + 2 * 640 * Math.max(0, startZ)))) / 640);
+    const dragFactor = 1.0 + 0.24 * airT;
+    const vx = ((tx - spX) / airT) * dragFactor;
+    const vy = ((ty - spY) / airT) * dragFactor;
+    const spin = kind === 'TH' ? 0 : cur * (kind === 'C' ? 0.75 : 0.4);
+    const fVx = Number.isFinite(vx) ? vx : sol.vx;
+    const fVy = Number.isFinite(vy) ? vy : sol.vy;
+    const spd = Math.hypot(fVx, fVy);
+    // Find nearest teammate to the aimed target point so smart-switch tracks the intended receiver
+    let bestId = -1;
+    let bestD = 1e9;
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (a.off || a.tm !== taker.tm || a.id === taker.id || a.ix === 0) continue;
+      const dd = Math.hypot(a.x - tx, a.y - ty);
+      if (dd < bestD) { bestD = dd; bestId = a.id; }
+    }
+    const plan: PassPlan = {
+      targetId: bestId,
+      aimX: dx,
+      aimY: dy,
+      predX: tx,
+      predY: ty,
+      speed: spd,
+      flightTime: airT,
+      laneClearance: 100,
+      defenderGap: 100,
+      driven: false,
+      vx: fVx,
+      vy: fVy,
+      vz,
+      spin,
+      isBackheel: false,
+    };
+    return {
+      vx: plan.vx,
+      vy: plan.vy,
+      vz: plan.vz,
+      spin,
+      dip: 0,
+      sweetCurve: false,
+      isPass: true,
+      passKind: kind,
+      passPlan: plan,
+    };
+  }
+
+  const plan = planSmartPass(taker, spX, spY, dx, dy, kind, atkDir, actors, safeAng, 0);
+  const spin = cur * (kind === 'C' ? 0.75 : 0.4);
   return {
     vx: plan.vx,
     vy: plan.vy,
-    vz: plan.vz,
+    vz: Math.max(0, plan.vz + (el - 0.5) * (kind === 'C' ? 180 : 90)),
     spin,
     dip: 0,
     sweetCurve: false,
@@ -1806,31 +2075,43 @@ export function computeLegMotionPose(
   const vLat = -vx * sinF + vy * cosF;
   const speed = Math.hypot(vx, vy);
 
-  const spNorm = clamp(speed / 245, 0, 1.35);
+  const spNorm = clamp(speed / 245, 0, 1.32);
   const sp01 = Math.min(1, spNorm);
-  const fwdNorm = clamp(vFwd / 245, -1.15, 1.35);
-  // Combine lateral strafe velocity with sharp turn roll impulse for crisp cutting steps
-  const latNorm = clamp(vLat / 185 - hr * 0.65, -1.3, 1.3);
-  const moving = speed > 14;
+  // Smoothstep blend from idle ready stance -> full athletic gait (zero snap/stutter at low speeds!)
+  const rawMove = clamp((speed - 4) / 48, 0, 1);
+  const moveBlend = rawMove * rawMove * (3 - 2 * rawMove);
+  const moving = moveBlend > 0.04;
   out.isMoving = moving;
 
-  // Determine signed stride phase: smoothly reverses gait when moving backward (vFwd < 0)!
-  const revBlend = clamp(-fwdNorm * 2.2, 0, 1);
-  const signedSin = Math.sin(str) * (1 - 2 * revBlend);
-  const signedCos = Math.cos(str);
-  const sL = signedSin;
-  const cL = signedCos;
-  const sR = -signedSin;
-  const cR = -signedCos;
+  const fwdNorm = clamp(vFwd / 245, -1.12, 1.3);
+  const latNorm = clamp(vLat / 190 - hr * 0.38, -1.2, 1.2);
 
-  // Default balanced hip & foot values
-  out.hipLX = 0; out.hipRX = 0;
+  // Smooth signed stride phase: naturally reverses gait when backpedaling (vFwd < 0)
+  const rawRev = clamp(-fwdNorm * 1.9, 0, 1);
+  const revBlend = rawRev * rawRev * (3 - 2 * rawRev);
+  const sL = Math.sin(str) * (1 - 2 * revBlend);
+  const cL = Math.cos(str);
+  const sR = -sL;
+  const cR = -cL;
+
+  // Grounded athletic ready stance values (used at rest and blended cleanly out as speed rises)
+  const idleShift = Math.sin(animT * 2.1 + idx * 1.37) * 0.045;
+  const iHipLZ = 0.065 + idleShift;
+  const iKneeLZ = -0.14;
+  const iHipRZ = -0.055 - idleShift;
+  const iKneeRZ = -0.14;
+  const iHipLX = 0.042;
+  const iHipRX = -0.042;
+  const iBootLX = -0.022;
+  const iBootRX = 0.022;
+
+  out.hipLX = iHipLX; out.hipRX = iHipRX;
   out.kneeLX = 0; out.kneeRX = 0;
-  out.bootLX = 0; out.bootRX = 0;
-  out.hipLift = moving ? Math.abs(sL) * 0.042 * sp01 : 0;
-  out.pelvisYaw = moving ? -sL * 0.13 * sp01 : 0;
-  out.hipDrop = moving ? cL * 0.04 * sp01 : 0;
-  out.hipRoll = clamp(hr * 0.28 + latNorm * 0.12, -0.22, 0.22);
+  out.bootLX = iBootLX; out.bootRX = iBootRX;
+  out.hipLift = Math.abs(sL) * 0.036 * sp01 * moveBlend;
+  out.pelvisYaw = -sL * 0.115 * sp01 * moveBlend;
+  out.hipDrop = cL * 0.03 * sp01 * moveBlend;
+  out.hipRoll = clamp(hr * 0.2 + latNorm * 0.095 * moveBlend, -0.19, 0.19);
 
   if (st === 2) {
     // SKN (knockdown)
@@ -1857,71 +2138,69 @@ export function computeLegMotionPose(
     out.hipRZ = k * 1.34; out.kneeRZ = -0.14 - (1 - k) * 0.46;
     out.hipLZ = -0.38 * k; out.kneeLZ = -0.32 * k;
     out.bootRZ = -0.26 * k;
-    // Open planting stance laterally during powerful follow-through
-    out.hipLX = 0.22 * k;
-    out.hipRX = -0.18 * k;
-    out.bootLX = -0.14 * k;
+    out.hipLX = 0.2 * k;
+    out.hipRX = -0.17 * k;
+    out.bootLX = -0.13 * k;
   } else if (bk > 0) {
     out.hipRZ = 1.16; out.kneeRZ = -0.22;
     out.hipLZ = -0.66; out.kneeLZ = -0.94;
-  } else if (moving) {
+  } else {
     const absFwd = Math.abs(fwdNorm);
     const absLat = Math.abs(latNorm);
-    const dirDom = clamp(absFwd / Math.max(0.08, absFwd + absLat * 0.65), 0.25, 1);
+    const dirDom = clamp(absFwd / Math.max(0.14, absFwd + absLat * 0.7), 0.28, 1);
 
-    // Wide forward/backpedal sagittal sweep: smooth scaling up to ~0.92 rad on sprint
-    const baseAmp = (hasBall ? 0.62 : 0.84) * (0.42 + 0.58 * Math.min(1.15, spNorm));
-    const amp = baseAmp * (revBlend > 0.4 ? 0.78 : 1.0) * (0.45 + 0.55 * dirDom);
-    const leanBias = fwdNorm >= 0 ? 0.09 * sp01 : -0.12 * revBlend * sp01;
+    // Natural human sagittal stride with adaptive flexion & backpedal tuck
+    const baseAmp = (hasBall ? 0.62 : 0.82) * (0.38 + 0.62 * Math.min(1.12, spNorm));
+    const amp = baseAmp * (1 - 0.22 * revBlend) * (0.46 + 0.54 * dirDom);
+    const leanBias = fwdNorm >= 0 ? 0.08 * sp01 : -0.11 * revBlend * sp01;
 
-    out.hipLZ = sL * amp + leanBias;
-    out.hipRZ = sR * amp + leanBias;
+    const rHipLZ = sL * amp + leanBias;
+    const rHipRZ = sR * amp + leanBias;
 
-    const fwdFlexL = Math.pow(Math.max(0, cL), 0.82) * (0.64 + 0.34 * sp01);
-    const trailFlexL = Math.max(0, -sL) * (0.24 + 0.22 * sp01);
-    out.kneeLZ = -clamp(0.10 + fwdFlexL + trailFlexL * 0.68, 0.08, 1.32);
+    const fwdFlexL = Math.pow(Math.max(0, cL), 0.85) * (0.62 + 0.34 * sp01);
+    const trailFlexL = Math.max(0, -sL) * (0.22 + 0.2 * sp01);
+    const rKneeLZ = -clamp(0.12 + fwdFlexL + trailFlexL * 0.64, 0.09, 1.28);
 
-    const fwdFlexR = Math.pow(Math.max(0, cR), 0.82) * (0.64 + 0.34 * sp01);
-    const trailFlexR = Math.max(0, -sR) * (0.24 + 0.22 * sp01);
-    out.kneeRZ = -clamp(0.10 + fwdFlexR + trailFlexR * 0.68, 0.08, 1.32);
+    const fwdFlexR = Math.pow(Math.max(0, cR), 0.85) * (0.62 + 0.34 * sp01);
+    const trailFlexR = Math.max(0, -sR) * (0.22 + 0.2 * sp01);
+    const rKneeRZ = -clamp(0.12 + fwdFlexR + trailFlexR * 0.64, 0.09, 1.28);
 
-    out.bootLZ = clamp(-sL * 0.32 * sp01 - cL * 0.08 * sp01, -0.44, 0.32);
-    out.bootRZ = clamp(-sR * 0.32 * sp01 - cR * 0.08 * sp01, -0.44, 0.32);
+    const rBootLZ = clamp(-sL * 0.28 * sp01 - cL * 0.07 * sp01, -0.4, 0.28);
+    const rBootRZ = clamp(-sR * 0.28 * sp01 - cR * 0.07 * sp01, -0.4, 0.28);
 
-    // Dynamic wide-range LEFT / RIGHT lateral leg abduction & shuffle!
-    // Remember: +hip.x moves leg OUTWARD TO LEFT (-Z); -hip.x moves leg OUTWARD TO RIGHT (+Z)
-    const latStepAmp = clamp(0.14 + absLat * 0.38, 0.14, 0.54);
+    // Smooth lateral shuffle / abduction scaled strictly by moveBlend & absLat
+    const latAmt = clamp(absLat * 1.1, 0, 1) * moveBlend;
+    const latStepAmp = clamp(0.12 + absLat * 0.32, 0.12, 0.44);
     const stepWaveL = 0.5 + 0.5 * Math.sin(str);
     const stepWaveR = 0.5 - 0.5 * Math.sin(str);
-    // Athletic widened stance when moving/jockeying + strong directional push-off left or right
-    const baseStance = 0.06 * sp01 + absLat * 0.09;
-    const latBias = -latNorm * 0.28; // latNorm < 0 (moving LEFT) -> +latBias -> positive hip.x (swinging legs left!)
-    const cutSwingL = (-latNorm >= 0 ? 1 : -1) * stepWaveL * latStepAmp * Math.min(1, absLat * 1.15);
-    const cutSwingR = (-latNorm >= 0 ? 1 : -1) * stepWaveR * latStepAmp * Math.min(1, absLat * 1.15);
+    const baseStance = 0.048 + 0.025 * sp01 + absLat * 0.07;
+    const latBias = -latNorm * 0.22;
+    const cutDir = -latNorm >= 0 ? 1 : -1;
+    const cutSwingL = cutDir * stepWaveL * latStepAmp * latAmt;
+    const cutSwingR = cutDir * stepWaveR * latStepAmp * latAmt;
 
-    out.hipLX = clamp(baseStance + latBias * 0.65 + cutSwingL * 0.72, -0.48, 0.58);
-    out.hipRX = clamp(-baseStance + latBias * 0.65 + cutSwingR * 0.72, -0.58, 0.48);
+    const rHipLX = clamp(baseStance + latBias * 0.6 + cutSwingL * 0.66, -0.42, 0.52);
+    const rHipRX = clamp(-baseStance + latBias * 0.6 + cutSwingR * 0.66, -0.52, 0.42);
 
-    // Counter-tilt knees & boots slightly so cleats stay flush over turf while cutting sideways
-    out.kneeLX = clamp(-out.hipLX * 0.22, -0.18, 0.18);
-    out.kneeRX = clamp(-out.hipRX * 0.22, -0.18, 0.18);
-    out.bootLX = clamp(-out.hipLX * 0.52, -0.28, 0.28);
-    out.bootRX = clamp(-out.hipRX * 0.52, -0.28, 0.28);
-  } else {
-    // Grounded athletic ready stance with gentle breathing weight shift left/right
-    const shift = Math.sin(animT * 2.1 + idx * 1.37) * 0.05;
-    out.hipLZ = 0.07 + shift;
-    out.kneeLZ = -0.14;
-    out.hipRZ = -0.06 - shift;
-    out.kneeRZ = -0.14;
-    out.hipLX = 0.045;
-    out.hipRX = -0.045;
-    out.bootLX = -0.025;
-    out.bootRX = 0.025;
+    // Seamless blend between athletic idle stance and running/strafe pose (zero discontinuity!)
+    out.hipLZ = iHipLZ + (rHipLZ - iHipLZ) * moveBlend;
+    out.hipRZ = iHipRZ + (rHipRZ - iHipRZ) * moveBlend;
+    out.kneeLZ = iKneeLZ + (rKneeLZ - iKneeLZ) * moveBlend;
+    out.kneeRZ = iKneeRZ + (rKneeRZ - iKneeRZ) * moveBlend;
+    out.bootLZ = rBootLZ * moveBlend;
+    out.bootRZ = rBootRZ * moveBlend;
+
+    out.hipLX = iHipLX + (rHipLX - iHipLX) * moveBlend;
+    out.hipRX = iHipRX + (rHipRX - iHipRX) * moveBlend;
+    out.kneeLX = clamp(-out.hipLX * 0.2, -0.16, 0.16);
+    out.kneeRX = clamp(-out.hipRX * 0.2, -0.16, 0.16);
+    out.bootLX = iBootLX + (clamp(-out.hipLX * 0.46, -0.24, 0.24) - iBootLX) * moveBlend;
+    out.bootRX = iBootRX + (clamp(-out.hipRX * 0.46, -0.24, 0.24) - iBootRX) * moveBlend;
   }
 
   return out;
 }
+
 
 
 

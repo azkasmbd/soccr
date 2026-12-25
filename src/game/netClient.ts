@@ -1443,6 +1443,22 @@ export class MultiplayerClient {
     }
   }
 
+  isDirectTransport(): boolean {
+    if (this.transport === 'local-ws') return true;
+    if (this.state.role === 'guest') {
+      return Boolean(this.guestDc && this.guestDc.readyState === 'open');
+    }
+    if (this.cloudHostRoom) {
+      let anyPeer = false;
+      for (const peer of this.cloudHostRoom.peers.values()) {
+        anyPeer = true;
+        if (!peer.dc || peer.dc.readyState !== 'open') return false;
+      }
+      return anyPeer;
+    }
+    return false;
+  }
+
   sendSnapshot(snap: Record<string, unknown>): void {
     if (this.transport === 'local-ws') {
       this.sendLocalRaw({ type: 'game:snap', ...snap });
@@ -1457,11 +1473,16 @@ export class MultiplayerClient {
 
     for (const peer of room.peers.values()) {
       if (peer.dc && peer.dc.readyState === 'open') {
-        try {
-          peer.dc.send(json);
+        if (peer.dc.bufferedAmount < 64 * 1024) {
+          try {
+            peer.dc.send(json);
+            continue;
+          } catch {
+            // fallback for this peer
+          }
+        } else {
+          // Drop stale frame rather than buffering old state on congested link
           continue;
-        } catch {
-          // fallback for this peer
         }
       }
       needMqttFallback = true;
@@ -1469,10 +1490,12 @@ export class MultiplayerClient {
 
     if (needMqttFallback) {
       const now = performance.now();
-      // Smooth ~22Hz MQTT WSS relay while WebRTC delivers full rate when NAT permits
-      if (now - this.cloudSnapLastMs >= 44) {
-        this.cloudSnapLastMs = now;
-        this.mqttPublish(topicRoomSnap(room.code), json);
+      // Match host 30Hz snapshot cadence cleanly (~32ms) so interpolation never beats/stutters
+      if (now - this.cloudSnapLastMs >= 32) {
+        if (!this.mqttWs || this.mqttWs.bufferedAmount < 64 * 1024) {
+          this.cloudSnapLastMs = now;
+          this.mqttPublish(topicRoomSnap(room.code), json);
+        }
       }
     }
   }

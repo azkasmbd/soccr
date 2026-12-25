@@ -161,6 +161,50 @@ export default function App() {
       (navigator.maxTouchPoints ?? 0) > 0
     );
   });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    syncFs();
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs as EventListener);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } else {
+        if (root.requestFullscreen) await root.requestFullscreen();
+        else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+        try {
+          const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+          if (orient?.lock && isTouchCapable) await orient.lock('landscape');
+        } catch {
+          // ignore orientation lock rejection on desktop/iOS Safari
+        }
+      }
+    } catch {
+      // gracefully ignore fullscreen API restrictions (e.g., sandboxed iframe)
+    }
+  }, [isTouchCapable]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -533,6 +577,7 @@ export default function App() {
           cfg={cfg}
           teams={teams}
           p1Keys={keys.p1}
+          isFullscreen={isFullscreen}
           onStartSolo={handleStartSolo}
           onStartLocal2P={handleStartLocal2P}
           onStartPenalty={handleStartPenalty}
@@ -547,6 +592,7 @@ export default function App() {
             setModal('kit');
           }}
           onOpenSettings={() => setModal('settings')}
+          onToggleFullscreen={handleToggleFullscreen}
           onChangeTeams={(hId, aId) => updateConfig({ hId, aId })}
           onChangeDiff={(diff: Difficulty) => updateConfig({ diff })}
         />
@@ -556,6 +602,7 @@ export default function App() {
         <MatchHud
           hud={hud}
           muted={cfg.mute}
+          isFullscreen={isFullscreen}
           p1Keys={keys.p1}
           showTouch={showTouchInMatch}
           onRadarMount={handleRadarMount}
@@ -571,6 +618,7 @@ export default function App() {
             const muted = engineRef.current?.toggleMute();
             if (muted !== undefined) setCfg((prev) => ({ ...prev, mute: muted }));
           }}
+          onToggleFullscreen={handleToggleFullscreen}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSkipReplay={() => engineRef.current?.skipReplay()}
         />
