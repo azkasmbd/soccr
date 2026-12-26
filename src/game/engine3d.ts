@@ -250,6 +250,7 @@ interface PlayerEnt extends SimpleActor {
   skillReleased: boolean;
   skillExitDx: number;
   skillExitDy: number;
+  skillSlipT: number;
 }
 
 interface InputBuf {
@@ -783,7 +784,7 @@ export class ApexPitchEngine {
         trapT: 0, standTackleT: 0, shielding: false,
         kickStyle: 'NONE', skillType: 'NONE', skillT: 0, gkSaveType: 'NONE', knockOnCd: 0,
         rsStyle: 'NONE', rsKickSide: 1, rsPlantOffM: 0.32, headCd: 0,
-        activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0,
+        activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0, skillSlipT: 0,
       };
     });
   }
@@ -1681,7 +1682,7 @@ export class ApexPitchEngine {
       p.gkR = 0; p.chB = false; p.wall = false; p.isCh = false; p.chT = 0; p.bicT = 0; p.kdT = 0; p.celT = 0;
       p.trapT = 0; p.standTackleT = 0; p.shielding = false; p.kickStyle = 'NONE';
       p.skillType = 'NONE'; p.skillT = 0; p.gkSaveType = 'NONE'; p.knockOnCd = 0;
-      p.rsStyle = 'NONE'; p.rsKickSide = 1; p.rsPlantOffM = 0.32; p.headCd = 0; p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false;
+      p.rsStyle = 'NONE'; p.rsKickSide = 1; p.rsPlantOffM = 0.32; p.headCd = 0; p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false; p.skillSlipT = 0;
       p.hP = 0; p.hR = 0; p.hVP = 0; p.hVR = 0; p.hdP = 0; p.hdR = 0; p.hdVP = 0; p.hdVR = 0;
       p.aiW = 0; p.aiWT = -1; p.aiHold = 0;
     }
@@ -2110,13 +2111,13 @@ export class ApexPitchEngine {
     p.skillReleased = false;
     p.skillExitDx = dec.exitDx;
     p.skillExitDy = dec.exitDy;
-    p.feintT = spec.duration;
+    p.feintT = Math.max(spec.duration, 0.52);
     p.skillT = spec.duration;
+    p.skillSlipT = spec.duration + 0.16;
     p.skillType = dec.id === 'MARSEILLE_ROULETTE' ? 'ROULETTE' : 'LANE_CHANGE';
 
-    // Freeze tricked defenders nearby!
-    for (let i = 0; i < opps.length; i++) {
-      const q = this.pl[oBase + i];
+    for (let k = 0; k < TS; k++) {
+      const q = this.pl[oBase + k];
       if (q && !q.off && q.ix !== 0 && Math.hypot(q.x - p.x, q.y - p.y) < spec.freezeRadiusPx) {
         q.frz = Math.max(q.frz, spec.freezeDur * (0.85 + pSt(p.dri) * 0.2));
       }
@@ -2546,6 +2547,7 @@ export class ApexPitchEngine {
       L.tx = best.targetX; L.ty = best.targetY; L.t = 2.0;
     }
 
+    p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false;
     p.kA = 0.34;
     p.kDir = 1;
     p.rsStyle = isHdrHeight ? 'HEADER' : isAirHeight ? 'VOLLEY' : best.rsStyle;
@@ -2615,7 +2617,7 @@ export class ApexPitchEngine {
     this.bl.topSpin = kind === 'C' ? -5.0 : 0;
     this.bl.realistic = false;
     const pBallCfg = normalizeBallConfig(this.cfg);
-    const passMul = clamp(0.96 + (pBallCfg.ballSpeed - 1) * 0.65, 0.85, 1.42);
+    const passMul = clamp(0.96 + (pBallCfg.ballSpeedUi - 1) * 0.65, 0.85, 1.42);
     this.bl.vx = plan.vx * passMul;
     this.bl.vy = plan.vy * passMul;
     this.bl.vz = plan.vz;
@@ -2633,6 +2635,7 @@ export class ApexPitchEngine {
     this.bl.hdr = false;
     this.bl.trCol = kind === 'C' ? 0x38bdf8 : plan.driven ? 0x06b6d4 : kind === 'T' ? 0x34d399 : 0x6ee7b7;
 
+    p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false;
     p.kA = 0.24;
     p.noT = 0.24;
     p.kickStyle = plan.isBackheel ? 'BACKHEEL' : kind === 'C' ? 'CHIP' : plan.driven ? 'LOW_DRIVEN' : 'FINESSE';
@@ -2685,6 +2688,7 @@ export class ApexPitchEngine {
     let dy = Math.sin(p.fac);
     if (mx * mx + my * my > 0.04) { const l = Math.hypot(mx, my); dx = mx / l; dy = my / l; }
     const v = C.pl.tckSpd * (sp ? C.pl.tckSp : 1);
+    p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false;
     p.state = SSL; p.sT = C.pl.tckDur; p.tCd = C.pl.tckCd; p.tBF = false; p.tHT = -1; p.shielding = false;
     p.vx = dx * v; p.vy = dy * v; p.fac = Math.atan2(dy, dx);
     SFX.tackle();
@@ -3070,6 +3074,18 @@ export class ApexPitchEngine {
     if (p.feintT > 0) p.feintT -= dt;
     if (p.noT > 0) p.noT -= dt;
     if (p.headCd > 0) p.headCd = Math.max(0, p.headCd - dt);
+    if (p.skillSlipT > 0) p.skillSlipT = Math.max(0, p.skillSlipT - dt);
+    if (p.activeSkill !== 'NONE') {
+      p.skillElapsed += dt;
+      if (p.skillElapsed >= p.skillDur) {
+        if (!SKILL_SPECS[p.activeSkill].isAerialFlick) {
+          p.fac = Math.atan2(p.skillExitDy, p.skillExitDx);
+        }
+        p.activeSkill = 'NONE';
+        p.skillElapsed = 0;
+        p.skillReleased = false;
+      }
+    }
     if (p.parT > 0) p.parT -= dt;
     if (p.bicT > 0) p.bicT -= dt;
     if (p.celT > 0) p.celT -= dt;
@@ -3122,7 +3138,24 @@ export class ApexPitchEngine {
         const b = this.pl[j]; if (b.off || Math.abs(a.z - b.z) > 48) continue;
         const dx = b.x - a.x; const dy = b.y - a.y; const d = Math.hypot(dx, dy);
         if (d > 0.001 && d < r * 2) {
-          const nx = dx / d; const ny = dy / d; const ov = (r * 2 - d) * 0.52;
+          const nx = dx / d; const ny = dy / d;
+          const slipBypass = a.tm !== b.tm && a.state !== SSL && b.state !== SSL && (a.skillSlipT > 0 || b.skillSlipT > 0);
+          if (slipBypass) {
+            const sk = a.skillSlipT > 0 ? a : b;
+            const sCos = Math.cos(sk.fac);
+            const sSin = Math.sin(sk.fac);
+            const sideSign = sk.skillSide || 1;
+            const tx = -sSin * sideSign;
+            const ty = sCos * sideSign;
+            const nudge = (r * 2 - d) * 0.36;
+            sk.x += tx * nudge;
+            sk.y += ty * nudge;
+            const other = sk === a ? b : a;
+            other.x -= tx * nudge * 0.28;
+            other.y -= ty * nudge * 0.28;
+            continue;
+          }
+          const ov = (r * 2 - d) * 0.52;
           a.x -= nx * ov; a.y -= ny * ov; b.x += nx * ov; b.y += ny * ov;
           const rl = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
           if (rl < 0) {
@@ -3251,7 +3284,7 @@ export class ApexPitchEngine {
       else if (o.activeSkill !== 'NONE') {
         const sk = o.activeSkill;
         const spec = SKILL_SPECS[sk];
-        o.skillElapsed += dt;
+        // skillElapsed driven in stepSpr() so flick release never freezes skill state!
         const prog = clamp(o.skillElapsed / Math.max(0.1, o.skillDur), 0, 1);
         const off = sampleSkillBallOffset(sk, prog, o.skillSide);
         const cosF = Math.cos(o.fac);
@@ -3277,22 +3310,32 @@ export class ApexPitchEngine {
             if (!op.off) nearOppD = Math.min(nearOppD, Math.hypot(op.x - o.x, op.y - o.y));
           }
           const gravEff = C.bl.grav * normalizeBallConfig(this.cfg).ballGravity;
+          const matesList = [];
+          const oppsList = [];
+          for (let j = 0; j < TP; j++) {
+            const qp = this.pl[j];
+            if (qp.off || qp.id === o.id) continue;
+            if (qp.tm === o.tm) matesList.push(qp);
+            else oppsList.push(qp);
+          }
           const fl = computeSkillFlickLaunch(
-            sk,
-            Math.hypot(o.vx, o.vy),
-            o.skillExitDx,
-            o.skillExitDy,
-            this.bl.z,
-            gravEff,
-            nearOppD,
+            sk, o.x, o.y, Math.hypot(o.vx, o.vy),
+            o.skillExitDx, o.skillExitDy, this.bl.z, gravEff, nearOppD,
+            matesList, oppsList,
           );
-          this.skillLobT = Math.min(1.1, fl.airT + 0.08);
-          this.bl.vx = fl.vx;
-          this.bl.vy = fl.vy;
-          this.bl.vz = fl.vz;
+          this.skillLobT = Math.min(1.2, fl.airT + 0.08);
+          this.bl.vx = fl.vx; this.bl.vy = fl.vy; this.bl.vz = fl.vz;
           this.bl.spin = 0; this.bl.headStreak = 0;
-          o.vx = o.skillExitDx * fl.chaseSpd;
-          o.vy = o.skillExitDy * fl.chaseSpd;
+          this.bl.ltT = o.tm; this.bl.ltI = o.id;
+          if (fl.isPass && fl.passMateId >= 0) {
+            const L = this.M.pL;
+            L.a = true; L.rec = fl.passMateId; L.tm = o.tm; L.sl = 0;
+            L.tx = fl.targetX; L.ty = fl.targetY; L.t = 2.0;
+            this.pop(o.x, o.y, 70, 'FLICK PASS!', '#34d399');
+          } else {
+            o.vx = o.skillExitDx * fl.chaseSpd;
+            o.vy = o.skillExitDy * fl.chaseSpd;
+          }
           if (sk === 'NEYMAR_FLICK') o.fac = Math.atan2(o.skillExitDy, o.skillExitDx);
           SFX.kick(0.52, false, 'CHIP');
         }

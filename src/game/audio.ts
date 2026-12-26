@@ -686,6 +686,11 @@ class SoundEngine {
     }
   }
 
+  testKick(): void {
+    this.unlock();
+    this.kick(0.78, true, 'STRAIGHT_LASER');
+  }
+
   ui(): void {
     const g = this.gain(0.08);
     if (!g || !this.ctx) return;

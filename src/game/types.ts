@@ -363,9 +363,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   aiAssist: 'Pro',
   weight: 1.15,
   ballPhysMode: 'auto',
-  ballSpeed: 1.08,
+  ballSpeed: 1.0,
   ballGravity: 1.18,
-  ballRatio: 1.09,
+  ballRatio: 1.0,
   mood: 'Night',
   touchControls: 'auto',
   betaProPosture: true,
@@ -378,20 +378,23 @@ export const DEFAULT_CONFIG: GameConfig = {
  * - AUTO   : natural gravity (1.00x = 680 px/s²), adjustable ballSpeed (x)
  * - MANUAL : proportional ratio -> gravity (y) = clamp(speed (x) * ballRatio, 0.70, 1.80)
  */
+export const BALL_SPEED_SHIFT = 0.30; // shifted range: 1.30 physical displays as 1.00 normal
+
 export function normalizeBallConfig(
   cfg: Partial<GameConfig>,
-): Pick<GameConfig, 'ballPhysMode' | 'ballSpeed' | 'ballGravity' | 'ballRatio'> {
+): { ballPhysMode: BallPhysMode; ballSpeed: number; ballSpeedUi: number; ballGravity: number; ballRatio: number } {
   const clampR = (v: unknown, lo: number, hi: number, fb: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
   const ballPhysMode: BallPhysMode = cfg.ballPhysMode === 'manual' ? 'manual' : 'auto';
-  const rawSpeed = clampR(cfg.ballSpeed, 0.75, 1.65, DEFAULT_CONFIG.ballSpeed);
-  const ballRatio = clampR(cfg.ballRatio, 0.60, 1.50, DEFAULT_CONFIG.ballRatio);
-  const effSpeed = ballPhysMode === 'auto' ? 1.08 : rawSpeed;
+  const ballSpeedUi = ballPhysMode === 'auto' ? 1.0 : clampR(cfg.ballSpeed, 0.50, 1.50, 1.0);
+  const ballRatio = clampR(cfg.ballRatio, 0.60, 1.50, 1.0);
+  // Range shifted: UI 0.70 -> 1.00, UI 1.00 (default) -> 1.30, UI 1.35 -> 1.65, UI 1.50 -> 1.80
+  const ballSpeed = Math.round(clampR(ballSpeedUi + BALL_SPEED_SHIFT, 0.75, 2.0, 1.30) * 100) / 100;
   const ballGravity =
     ballPhysMode === 'manual'
-      ? Math.round(clampR(effSpeed * ballRatio, 0.70, 2.00, 1.18) * 100) / 100
+      ? Math.round(clampR(ballSpeedUi * ballRatio * 1.18, 0.70, 2.20, 1.18) * 100) / 100
       : 1.18;
-  return { ballPhysMode, ballSpeed: effSpeed, ballGravity, ballRatio };
+  return { ballPhysMode, ballSpeed, ballSpeedUi, ballGravity, ballRatio };
 }
 
 export function normalizeBetaPosture(cfg: Partial<GameConfig>): boolean {

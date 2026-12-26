@@ -1336,8 +1336,9 @@ test('GK clamps never aim backward toward own goal and allow wide forward fan', 
 
 test('long-range INSTEP power shot stays flat & fast instead of ballooning high', () => {
   const cfg = normalizeBallConfig({ ballSpeed: 1.24, ballGravity: 1.15 });
-  assert.equal(cfg.ballSpeed, 1.24);
-  assert.equal(cfg.ballGravity, 1.15);
+  assert.equal(cfg.ballSpeedUi, 1.0);
+  assert.equal(cfg.ballSpeed, 1.3);
+  assert.equal(cfg.ballGravity, 1.18);
 
   const farPower = selectAndSolveRealisticShot({
     ballX: 700, ballY: HH, ballZ: 0,
@@ -1367,13 +1368,16 @@ test('split beta toggles (ball vs legs) work independently and migrate legacy sa
 test('ball physics AUTO keeps natural gravity 1.0x and MANUAL scales gravity proportionally to speed', () => {
   const autoCfg = normalizeBallConfig({ ballPhysMode: 'auto', ballSpeed: 1.4, ballRatio: 1.3 });
   assert.equal(autoCfg.ballPhysMode, 'auto');
-  assert.equal(autoCfg.ballSpeed, 1.4);
-  assert.equal(autoCfg.ballGravity, 1.0);
+  assert.equal(autoCfg.ballSpeedUi, 1.0);
+  assert.equal(autoCfg.ballSpeed, 1.3);
+  assert.equal(autoCfg.ballGravity, 1.18);
 
   const manualEq = normalizeBallConfig({ ballPhysMode: 'manual', ballSpeed: 1.24, ballRatio: 1.0 });
   assert.equal(manualEq.ballPhysMode, 'manual');
-  assert.equal(manualEq.ballGravity, 1.24);
+  assert.equal(manualEq.ballSpeed, 1.54);
+  assert.equal(manualEq.ballGravity, 1.46);
 
   const manualProp = normalizeBallConfig({ ballPhysMode: 'manual', ballSpeed: 1.2, ballRatio: 1.25 });
-  assert.equal(manualProp.ballGravity, 1.5);
+  assert.equal(manualProp.ballSpeed, 1.5);
+  assert.equal(manualProp.ballGravity, 1.77);
 });

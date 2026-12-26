@@ -1635,7 +1635,7 @@ export function computeShotAimPreview(
   targetH = Math.max(2, targetH);
 
   let force = computeShotBaseForce(playerSho, pw, d, air);
-  force *= clamp(opts.ballSpeedScale ?? 1, 0.75, 1.65);
+  force *= clamp(opts.ballSpeedScale ?? 1, 0.75, 2.0);
   if (driven) force *= 1.18;
   if (wantChip) force *= 0.72;
   if (sweetCurve) force *= 1.07 + 0.05 * sweetQ;
@@ -1685,7 +1685,7 @@ export function computeShotAimPreview(
     }
   }
   // Distinct realistic speed & height bands per bar zone (1 m/s = 25 px/s)
-  const spdScale = clamp(opts.ballSpeedScale ?? 1, 0.75, 1.65);
+  const spdScale = clamp(opts.ballSpeedScale ?? 1, 0.75, 2.0);
   if (heel) {
     force = (350 + pw * 145) * spdScale; // 14-20 m/s cheeky backheel
     targetH = clamp(3 + pw * 6, 2, 10);
@@ -1748,7 +1748,7 @@ export function computeShotAimPreview(
   scatterY *= diffErr;
   const scatterH = scatterY * 0.45 + (offBal && !sweetCurve ? 5 : 0);
 
-  const aimGravScale = clamp(opts.ballGravityScale ?? 1, 0.75, 1.65);
+  const aimGravScale = clamp(opts.ballGravityScale ?? 1, 0.75, 2.2);
   const sol = solveLaunch(ballX, ballY, ballZ, goalX, targetY, targetH, force, spin, dip, knk, playerVx * ct.momInh * 0.5, playerVy * ct.momInh * 0.5, undefined, aimGravScale);
   if (bike) sol.vz = Math.min(sol.vz + 30, 470);
   if (wantChip) {

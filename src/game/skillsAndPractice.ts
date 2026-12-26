@@ -145,6 +145,18 @@ export function selectIntelligentSkill(ctx: SkillContext): SkillDecision {
   if (ctx.isPracticeEmpty || nearDistM > 5.2) {
     chosen = FREESTYLE_ORDER[Math.abs(ctx.freestyleCycle) % FREESTYLE_ORDER.length];
     reason = ctx.isPracticeEmpty ? 'Freestyle' : 'Open Space';
+  } else if (closeCount >= 2 && inFwd >= -0.15) {
+    // Surrounded: Rainbow Flick priority to break forward over defenders!
+    chosen = 'RAINBOW_FLICK';
+    reason = 'Break Double Press';
+  } else if (inFwd < -0.25 && nearDistM <= 3.2) {
+    chosen = 'NEYMAR_FLICK';
+    reason = 'Reverse Showboat';
+  } else if (nearAngDeg < 52 && nearDistM <= 3.8 && closeCount === 1) {
+    const pool: Exclude<SkillMoveId, 'NONE'>[] = ['ELASTICO', 'HOCUS_POCUS', 'AKKA_3000', 'MARSEILLE_ROULETTE'];
+    const filtered = pool.filter((x) => x !== ctx.lastSkill);
+    chosen = filtered[Math.abs(ctx.freestyleCycle) % filtered.length];
+    reason = '1v1 Bypass';
   } else {
     const scores: Record<Exclude<SkillMoveId, 'NONE'>, { score: number; why: string }> = {
       ELASTICO: {
@@ -521,48 +533,118 @@ export interface PracticeConfig {
  * Guarantees Rainbow Flick, Bolasie Flick, Akka 3000, and Neymar Flick clear defenders
  * AND land RIGHT on the sprinting player's forward stride (never left behind!).
  */
+export interface SkillFlickResult {
+  vx: number;
+  vy: number;
+  vz: number;
+  airT: number;
+  chaseSpd: number;
+  leadDist: number;
+  targetX: number;
+  targetY: number;
+  passMateId: number;
+  isPass: boolean;
+}
+
+function simFlickDropXY(
+  startX: number, startY: number, startZ: number,
+  vx: number, vy: number, vz: number, grav: number,
+): { x: number; y: number; t: number } {
+  let x = startX; let y = startY; let z = startZ;
+  let cvx = vx; let cvy = vy; let cvz = vz;
+  const dt = 1 / 60;
+  for (let i = 1; i <= 120; i++) {
+    cvx *= 0.994;
+    cvy *= 0.994;
+    cvz -= grav * dt;
+    x += cvx * dt;
+    y += cvy * dt;
+    z += cvz * dt;
+    if (z <= 0) return { x, y, t: i * dt };
+  }
+  return { x, y, t: 2.0 };
+}
+
 export function computeSkillFlickLaunch(
   sk: Exclude<SkillMoveId, 'NONE'>,
+  playerX: number,
+  playerY: number,
   playerSpeedPx: number,
   exitDx: number,
   exitDy: number,
   startZ: number,
   gravPxPerS2: number,
   nearestOppDistPx: number,
-): { vx: number; vy: number; vz: number; airT: number; chaseSpd: number; leadDist: number } {
-  const g = Math.max(320, gravPxPerS2);
+  teammates: ReadonlyArray<{ id: number; x: number; y: number; vx: number; vy: number; off: boolean; ix: number }> = [],
+  opponents: ReadonlyArray<{ x: number; y: number; off: boolean }> = [],
+): SkillFlickResult {
+  const g = Math.max(360, gravPxPerS2);
   const pSpd = Math.max(0, playerSpeedPx);
-  const oppClear = nearestOppDistPx < 160 ? Math.max(95, nearestOppDistPx + 95) : 135;
+  const vz =
+    sk === 'RAINBOW_FLICK' ? 355 + clamp(pSpd * 0.14, 0, 50)
+      : sk === 'BOLASIE_FLICK' ? 325 + clamp(pSpd * 0.14, 0, 45)
+        : sk === 'AKKA_3000' ? 245 + clamp(pSpd * 0.10, 0, 32)
+          : 350;
 
-  let vz = 350;
-  let leadDist = 200;
-  if (sk === 'RAINBOW_FLICK') {
-    vz = 340 + clamp(pSpd * 0.18, 0, 60);
-    leadDist = clamp(oppClear + pSpd * 0.50, 165, 390);
-  } else if (sk === 'BOLASIE_FLICK') {
-    vz = 315 + clamp(pSpd * 0.16, 0, 52);
-    leadDist = clamp(oppClear - 10 + pSpd * 0.44, 150, 345);
-  } else if (sk === 'AKKA_3000') {
-    vz = 235 + clamp(pSpd * 0.12, 0, 36);
-    leadDist = clamp(108 + pSpd * 0.52, 122, 300);
-  } else {
-    // NEYMAR_FLICK (backward lob over own head & defender)
-    vz = 360;
-    leadDist = clamp(128 + pSpd * 0.22, 130, 230);
+  const estAirT = (vz + Math.sqrt(Math.max(0, vz * vz + 2 * g * Math.max(0, startZ)))) / g;
+
+  let passMateId = -1;
+  let bestMateScore = -1e9;
+  let targetX = clamp(playerX + exitDx * 180, 52, 1548);
+  let targetY = clamp(playerY + exitDy * 180, 52, 948);
+
+  for (let i = 0; i < teammates.length; i++) {
+    const m = teammates[i];
+    if (m.off) continue;
+    const predX = clamp(m.x + m.vx * estAirT * 0.85, 52, 1548);
+    const predY = clamp(m.y + m.vy * estAirT * 0.85, 52, 948);
+    const dx = predX - playerX;
+    const dy = predY - playerY;
+    const d = Math.hypot(dx, dy);
+    if (d < 120 || d > 420) continue;
+    const dot = (dx * exitDx + dy * exitDy) / d;
+    if (dot < 0.72) continue;
+    let mOpen = 999;
+    for (let j = 0; j < opponents.length; j++) {
+      const o = opponents[j];
+      if (!o.off) mOpen = Math.min(mOpen, Math.hypot(o.x - predX, o.y - predY));
+    }
+    if (mOpen < 48) continue;
+    const sc = dot * 120 + Math.min(mOpen, 140) * 0.8 - d * 0.08;
+    if (sc > bestMateScore) {
+      bestMateScore = sc;
+      passMateId = m.id;
+      targetX = predX;
+      targetY = predY;
+    }
   }
 
-  const airT = (vz + Math.sqrt(Math.max(0, vz * vz + 2 * g * Math.max(0, startZ)))) / g;
-  // Compensate aerial drag (aDrag=0.994/tick -> ~1.18x boost over ~0.9s flight)
-  const dragComp = 1.0 + 0.19 * Math.min(1.2, airT);
-  const hSpd = clamp((leadDist / Math.max(0.28, airT)) * dragComp, 220, 720);
-  const chaseSpd = clamp(Math.max(pSpd, leadDist / Math.max(0.35, airT)), 240, 410);
+  let leadDist = Math.hypot(targetX - playerX, targetY - playerY);
+  if (passMateId < 0) {
+    const oppClear = nearestOppDistPx < 155 ? Math.max(92, nearestOppDistPx + 78) : 118;
+    const maxSelfReach = clamp(Math.max(210, pSpd * estAirT * 0.90), 145, 290);
+    leadDist = sk === 'NEYMAR_FLICK'
+      ? clamp(128 + pSpd * 0.16, 128, 210)
+      : clamp(Math.max(oppClear, pSpd * estAirT * 0.76), 112, maxSelfReach);
+    targetX = clamp(playerX + exitDx * leadDist, 52, 1548);
+    targetY = clamp(playerY + exitDy * leadDist, 52, 948);
+  }
+
+  let vx = ((targetX - playerX) / Math.max(0.25, estAirT)) * 1.15;
+  let vy = ((targetY - playerY) / Math.max(0.25, estAirT)) * 1.15;
+  let finalAirT = estAirT;
+  for (let it = 0; it < 4; it++) {
+    const drop = simFlickDropXY(playerX, playerY, startZ, vx, vy, vz, g);
+    finalAirT = drop.t;
+    vx += ((targetX - drop.x) / Math.max(0.2, drop.t)) * 0.9;
+    vy += ((targetY - drop.y) / Math.max(0.2, drop.t)) * 0.9;
+  }
+
+  const realDist = Math.hypot(targetX - playerX, targetY - playerY);
+  const chaseSpd = clamp(realDist / Math.max(0.32, finalAirT), Math.max(180, pSpd * 0.9), 415);
 
   return {
-    vx: exitDx * hSpd,
-    vy: exitDy * hSpd,
-    vz,
-    airT,
-    chaseSpd,
-    leadDist,
+    vx, vy, vz, airT: finalAirT, chaseSpd, leadDist: realDist,
+    targetX, targetY, passMateId, isPass: passMateId >= 0,
   };
 }

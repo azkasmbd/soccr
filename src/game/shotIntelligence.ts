@@ -187,7 +187,7 @@ export function computeMonotonicShotForce(
   const shoN = clamp((playerSho - 50) / 49, 0, 1);
   const baseMs = 19.5 + 22.0 * Math.pow(pw, 0.92);
   const shoMult = 0.87 + shoN * 0.26;
-  const spdScale = clamp(ballSpeedScale, 0.75, 1.65);
+  const spdScale = clamp(ballSpeedScale, 0.75, 2.0);
   return baseMs * shoMult * spdScale * PX_PER_M;
 }
 
@@ -471,7 +471,7 @@ export function analyzeRealTimeShot(
   } else if (inOppBox && distM <= 13.5 && strEval.minDist >= 16 && centerAngDeg <= 46 && gkOutDistM <= 4.2) {
     sFinish = 80 + (13.5 - distM) * 1.6 + (gkGap >= 38 ? 8 : 0);
   }
-  const spdScaleFin = clamp(inp.ballSpeedScale, 0.75, 1.65);
+  const spdScaleFin = clamp(inp.ballSpeedScale, 0.75, 2.0);
   const finishForce = isVolley
     ? Math.max(baseForce * 1.28, 860 * spdScaleFin) // blazing volley laser!
     : Math.max(baseForce * 1.24, 825 * spdScaleFin); // crisp assertive box finish!
