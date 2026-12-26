@@ -124,8 +124,11 @@ function simAiCupMatch(m: CupMatch): void {
 
 const INITIAL_NET: NetState = {
   status: 'idle',
-  message: 'Ready to connect',
+  message: 'Ready for 1v1 Multiplayer',
   role: 'none',
+  scope: 'local',
+  roomName: 'Match Room',
+  playerName: 'Player',
   code: '',
   format: '1v1',
   mySlot: 0,
@@ -614,8 +617,8 @@ export default function App() {
     pushToast('Keys reset to defaults');
   }, [pushToast]);
 
-  const fetchOpenRooms = useCallback(() => {
-    return engineRef.current?.net.fetchOpenRooms() || Promise.resolve([]);
+  const fetchOpenRooms = useCallback((scope?: 'local' | 'global') => {
+    return engineRef.current?.net.fetchOpenRooms(scope) || Promise.resolve([]);
   }, []);
 
   const isPaused = hud?.phase === 'PAUSED';
@@ -733,8 +736,15 @@ export default function App() {
       {/* Pause Modal */}
       {isPaused && modal === 'none' && (
         <PauseModal
+          isNetGuest={hud?.mode === 'ONLINE' && net.role === 'guest'}
           onResume={() => engineRef.current?.togglePause()}
-          onSettings={() => setModal('settings')}
+          onSettings={() => {
+            if (hud?.mode === 'ONLINE' && net.role === 'guest') {
+              pushToast('Hanya Host yang bisa membuka & mengubah Settings!', 'warn');
+              return;
+            }
+            setModal('settings');
+          }}
           onQuit={handleMenu}
         />
       )}
@@ -764,10 +774,13 @@ export default function App() {
           hId={cfg.hId}
           aId={cfg.aId}
           onClose={() => setModal('none')}
-          onCreateRoom={(format) => engineRef.current?.net.createRoom(format, cfg.hId, cfg.aId)}
-          onJoinRoom={(code) => engineRef.current?.net.joinRoom(code)}
-          onUpdateFormat={(format) => engineRef.current?.net.updateFormat(format, cfg.hId, cfg.aId)}
-          onToggleSlotTeam={(slot) => engineRef.current?.net.toggleSlotTeam(slot)}
+          onSelectScope={(sc) => engineRef.current?.net.setScope(sc)}
+          onCreateRoom={(sc, rName, pName) => engineRef.current?.net.createRoom(sc, cfg.hId, cfg.aId, rName, pName)}
+          onJoinRoom={(code, sc, pName) => engineRef.current?.net.joinRoom(code, sc, pName)}
+          onChangeTeams={(nextH, nextA, rName) => {
+            updateConfig({ hId: nextH, aId: nextA });
+            engineRef.current?.net.updateRoomMeta(rName, nextH, nextA);
+          }}
           onStartMatch={() => engineRef.current?.startOnlineMatchFromHost()}
           onLeave={() => engineRef.current?.net.disconnect(true)}
           fetchOpenRooms={fetchOpenRooms}
