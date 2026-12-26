@@ -197,7 +197,7 @@ export function TouchControls({
     const norm = clamped / STICK_RADIUS;
     if (norm < 0.14) { onJoystick(0, 0, false); return; }
     const scaled = (norm - 0.14) / 0.86;
-    onJoystick(Math.cos(angle) * scaled, Math.sin(angle) * scaled, norm > 0.9);
+    onJoystick(Math.cos(angle) * scaled, Math.sin(angle) * scaled, false);
   };
 
   return (
