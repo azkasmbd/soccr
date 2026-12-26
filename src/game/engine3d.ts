@@ -574,6 +574,10 @@ export class ApexPitchEngine {
   private netLastDirX = 0;
   private netLastDirY = 0;
   private netLastBtnSig = '';
+  private guestClockMs = 0;
+  private guestClockInit = false;
+  private hostSnapIntervalMs = 33.3;
+  private lastSnapHostSeq = 0;
   private localIsCh = false;
   private localChT = 0;
   private localKickLock = 0;
@@ -1265,9 +1269,12 @@ export class ApexPitchEngine {
   }
 
   public skipReplay(): void {
-    if (this.M.ph === 'REPLAY' && !(this.M.mode === 'ONLINE' && this.net.state.role === 'guest')) {
-      this.kickAfter();
+    if (this.M.ph !== 'REPLAY') return;
+    if (this.M.mode === 'ONLINE' && this.net.state.role === 'guest') {
+      this.callbacks.onToast('Hanya Host yang bisa skip replay!', 'warn');
+      return;
     }
+    this.kickAfter();
   }
 
   public startSecondHalf(): void {
@@ -1306,9 +1313,14 @@ export class ApexPitchEngine {
 
   public startOnlineMatchFromHost(): void {
     if (this.net.state.role !== 'host') return;
-    const tIds: [number, number] = [this.cfg.hId, this.cfg.aId];
-    const slotTeams = [0, 1, 0, 1];
-    this.net.state.slots.forEach((s) => { slotTeams[s.slot] = s.team; });
+    const hId = this.cfg.hId;
+    const safeAway = hId === this.cfg.aId ? (hId + 1) % this.teams.length : this.cfg.aId;
+    if (safeAway !== this.cfg.aId) {
+      this.cfg.aId = safeAway;
+      this.callbacks.onToast('Tim lawan dipisahkan agar tidak sama', 'info');
+    }
+    const tIds: [number, number] = [hId, safeAway];
+    const slotTeams = [0, 1];
     this.netSeq = 0;
     this.sTk = 0;
     this.lAk = [0, 0, 0, 0];
@@ -1328,6 +1340,8 @@ export class ApexPitchEngine {
     this.netGuestRtt = 60; this.netGuestJit = 8; this.netLastSnapSentTk = 0;
     this.netLastSnapPh = ''; this.netLastSnapOw = -1; this.netLastSnapSc0 = 0; this.netLastSnapSc1 = 0;
     this.netLastDirX = 0; this.netLastDirY = 0; this.netLastBtnSig = '';
+    this.guestClockMs = 0; this.guestClockInit = false;
+    this.hostSnapIntervalMs = 33.3; this.lastSnapHostSeq = 0;
     this.localIsCh = false; this.localChT = 0; this.localKickLock = 0;
     this.localPrevSh = false; this.localPrevPC = 0; this.localPrevTC = 0; this.localPrevCC = 0; this.localPrevWC = 0;
     this.localBallFlyT = 0; this.localBallVelX = 0; this.localBallVelY = 0;
@@ -4114,13 +4128,20 @@ export class ApexPitchEngine {
     if (this.M.mode !== 'ONLINE' || this.net.state.role !== 'host') return;
     this.sTk++;
     const stats = this.net.getTransportStats();
+    const isLan = this.net.state.scope === 'local';
     const rtt = Math.max(this.net.state.ping || 0, this.netGuestRtt);
     const jit = this.netGuestJit;
-    // Adaptive send rate: saves ~75% bandwidth & stops public MQTT throttling!
-    let everyTicks = 3; // 20 Hz default on relay
-    if (stats.isDirect && rtt < 75 && jit < 22 && stats.bufferedBytes < 8192) everyTicks = 2; // 30 Hz direct P2P
-    else if (rtt >= 220 || jit >= 45 || stats.bufferedBytes >= 24576) everyTicks = 5; // 12 Hz weak mobile
-    else if (rtt >= 120 || jit >= 28 || stats.bufferedBytes >= 12288) everyTicks = 4; // 15 Hz moderate
+
+    let everyTicks = 3;
+    if ((isLan && stats.isDirect) || (stats.isDirect && rtt < 55 && jit < 15 && stats.bufferedBytes < 12288)) {
+      everyTicks = 1; // 60 Hz LAN / Direct P2P
+    } else if (stats.isDirect && rtt < 95 && jit < 24 && stats.bufferedBytes < 16384) {
+      everyTicks = 2; // 30 Hz P2P
+    } else if (rtt >= 220 || jit >= 45 || stats.bufferedBytes >= 24576) {
+      everyTicks = 5; // 12 Hz weak mobile
+    } else if (rtt >= 120 || jit >= 28 || stats.bufferedBytes >= 12288) {
+      everyTicks = 4; // 15 Hz moderate
+    }
 
     const critical =
       this.M.ph !== this.netLastSnapPh ||
@@ -4136,7 +4157,6 @@ export class ApexPitchEngine {
     this.netLastSnapSc0 = this.M.sc[0];
     this.netLastSnapSc1 = this.M.sc[1];
 
-    // Compact v2 integer packet (~240 bytes vs ~980 bytes old verbose JSON!)
     const pArr = new Array<number>(TP * 8);
     let k = 0;
     for (let i = 0; i < TP; i++) {
@@ -4188,6 +4208,13 @@ export class ApexPitchEngine {
     if (this.M.mode !== 'ONLINE') return;
     const seq = Number(m.n || 0);
     if (seq <= this.netSeq) return;
+    if (this.lastSnapHostSeq > 0) {
+      const dMs = (seq - this.lastSnapHostSeq) * FDT * 1000;
+      if (dMs >= 14 && dMs <= 120) {
+        this.hostSnapIntervalMs = this.hostSnapIntervalMs * 0.85 + dMs * 0.15;
+      }
+    }
+    this.lastSnapHostSeq = seq;
     this.netSeq = seq;
     const isV2 = m.v === 2;
     const s = this.sBuf[this.sH];
@@ -4212,7 +4239,6 @@ export class ApexPitchEngine {
       this.netClockOffset += (measuredOffset - this.netClockOffset) * (measuredOffset < this.netClockOffset ? 0.1 : 0.03);
     }
 
-    // Store ALL state inside sBuf (discrete ow/act/flags applied at render time rT -> zero flicker!)
     s.v = 1;
     s.t = hostMs + this.netClockOffset;
     s.bx = isV2 ? b[0] * 0.5 : b[0];
@@ -4245,7 +4271,6 @@ export class ApexPitchEngine {
     this.sH = (this.sH + 1) % this.IN;
     if (this.sC < this.IN) this.sC++;
 
-    // Immediate non-flicker HUD / phase transitions
     const pp = this.M.ph;
     const nextPh = m.ph as GamePhase;
     this.M.hf = Number(m.hf || 1);
@@ -4287,7 +4312,6 @@ export class ApexPitchEngine {
       if (nextPh === 'FULLTIME') this.callbacks.onFullTime();
     }
 
-    // Soft per-pid reconciliation (no mid-frame teleport!)
     const ak = m.ak as number[];
     if (this.gAct >= 0 && ak) {
       const p = this.pl[this.gAct];
@@ -4309,9 +4333,9 @@ export class ApexPitchEngine {
         if (e > 165) {
           p.x = ax; p.y = ay; p.px = ax; p.py = ay;
           this.reconErrX = 0; this.reconErrY = 0;
-        } else if (e > 10) {
-          this.reconErrX = clamp(this.reconErrX * 0.45 + ex * 0.28, -70, 70);
-          this.reconErrY = clamp(this.reconErrY * 0.45 + ey * 0.28, -70, 70);
+        } else if (e > 26) {
+          this.reconErrX = clamp(this.reconErrX * 0.4 + ex * 0.22, -65, 65);
+          this.reconErrY = clamp(this.reconErrY * 0.4 + ey * 0.22, -65, 65);
         }
       }
     }
@@ -4323,13 +4347,11 @@ export class ApexPitchEngine {
     if (this.localKickLock > 0) this.localKickLock = Math.max(0, this.localKickLock - dt);
     if (this.localBallFlyT > 0) this.localBallFlyT = Math.max(0, this.localBallFlyT - dt);
 
-    // 1) 0ms Local Player Prediction & Instant Action Feedback
     const pS = this.gAct >= 0 && this.M.ph === 'PLAYING' && this.pl[this.gAct].ix !== 0;
     if (pS) {
       const p = this.pl[this.gAct];
       const localHasBall = this.bl.ow === p.id && this.localKickLock <= 0;
 
-      // Instant local shot bar & kick windup
       if (i.sh && localHasBall) {
         this.localIsCh = true;
         this.localChT = Math.min(1, this.localChT + C.ct.chRate * dt);
@@ -4364,7 +4386,7 @@ export class ApexPitchEngine {
         } else {
           this.stepMove(p, this.cInX, this.cInY, i.sp, localHasBall, dt);
         }
-        const drain = 1 - Math.exp(-9.0 * dt);
+        const drain = 1 - Math.exp(-8.5 * dt);
         p.x = clamp(p.x + p.vx * dt + this.reconErrX * drain, -42, FW + 42);
         p.y = clamp(p.y + p.vy * dt + this.reconErrY * drain, -40, FH + 40);
         this.reconErrX *= 1 - drain;
@@ -4381,15 +4403,15 @@ export class ApexPitchEngine {
     this.localPrevCC = i.cC;
     this.localPrevWC = i.wC;
 
-    // 2) Smart Event-Driven + Adaptive Guest Input Sending (low data + 0ms button latency!)
     const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC}`;
     const btnChanged = btnSig !== this.netLastBtnSig;
     const dirChanged = Math.hypot(this.cInX - this.netLastDirX, this.cInY - this.netLastDirY) > 0.12;
     const isIdle = !this.cInX && !this.cInY && !i.sh && !i.sp;
     const stats = this.net.getTransportStats();
-    const minSend = stats.isDirect ? 0.026 : (this.netJitterMs > 30 ? 0.062 : 0.042);
+    const isLan = this.net.state.scope === 'local';
+    const minSend = stats.isDirect ? (isLan ? 0.015 : 0.024) : (this.netJitterMs > 30 ? 0.058 : 0.038);
     this.guestSendTimer -= dt;
-    if (btnChanged || (dirChanged && this.guestSendTimer <= 0.012) || this.guestSendTimer <= 0) {
+    if (btnChanged || (dirChanged && this.guestSendTimer <= 0.01) || this.guestSendTimer <= 0) {
       this.pSeq++;
       this.netLastBtnSig = btnSig;
       this.netLastDirX = this.cInX;
@@ -4402,7 +4424,6 @@ export class ApexPitchEngine {
         this.pBuf[slot].x = this.pl[this.gAct].x;
         this.pBuf[slot].y = this.pl[this.gAct].y;
       }
-      // Send world-mapped cInX/cInY so End-to-End camera never conflicts with Host!
       this.net.sendGuestInput(
         this.pSeq,
         this.cInX,
@@ -4414,11 +4435,25 @@ export class ApexPitchEngine {
       );
     }
 
-    // 3) Synchronized Smooth sBuf Playback (discrete state applied AT rT -> zero flicker!)
+    // Continuous PLL Playback Clock (eliminates 60/120Hz loop jitter & sBuf starvation!)
     if (this.sC < 2) return;
-    const baseDelay = stats.isDirect ? 48 : 88;
-    const interpDelay = clamp(baseDelay + this.netJitterMs * 1.2, baseDelay, stats.isDirect ? 120 : 220);
-    const rT = performance.now() - interpDelay;
+    const newest = this.sBuf[(this.sH - 1 + this.IN) % this.IN];
+    if (!newest.v) return;
+    const minSafe = this.hostSnapIntervalMs * 1.65 + this.netJitterMs * 1.1;
+    const floorDelay = stats.isDirect ? (isLan ? 34 : 50) : 88;
+    const targetDelay = clamp(Math.max(floorDelay, minSafe), floorDelay, stats.isDirect ? 135 : 230);
+    const idealT = newest.t - targetDelay;
+    if (!this.guestClockInit) {
+      this.guestClockMs = idealT;
+      this.guestClockInit = true;
+    } else {
+      this.guestClockMs += dt * 1000;
+      const drift = idealT - this.guestClockMs;
+      if (Math.abs(drift) > 420) this.guestClockMs = idealT;
+      else this.guestClockMs += drift * 0.04;
+    }
+    const rT = this.guestClockMs;
+
     let a = null; let b = null;
     for (let n = 0; n < this.sC - 1; n++) {
       const i0 = (this.sH - this.sC + n + this.IN) % this.IN;
@@ -4462,10 +4497,9 @@ export class ApexPitchEngine {
     };
 
     if (!a || !b) {
-      const L = this.sBuf[(this.sH - 1 + this.IN) % this.IN];
-      if (!L.v) return;
+      const L = newest;
       applyDiscrete(L);
-      const ex = clamp((rT - L.t) / 1000, 0, 0.06) * 0.85;
+      const ex = clamp((rT - L.t) / 1000, 0, 0.055) * 0.85;
       if (pS && this.bl.ow === this.gAct && this.localKickLock <= 0) {
         const gp = this.pl[this.gAct];
         this.bl.x += (gp.x + Math.cos(gp.fac) * 18 - this.bl.x) * (1 - Math.exp(-26 * dt));
@@ -4500,14 +4534,12 @@ export class ApexPitchEngine {
     const t = clamp((rT - a.t) / Math.max(1, b.t - a.t), 0, 1);
     applyDiscrete(t < 0.5 ? a : b);
     if (pS && this.bl.ow === this.gAct && this.localKickLock <= 0) {
-      // 0ms Local Dribble Glue: ball stays crisp at your boots while dribbling!
       const gp = this.pl[this.gAct];
       this.bl.x += (gp.x + Math.cos(gp.fac) * 18 - this.bl.x) * (1 - Math.exp(-26 * dt));
       this.bl.y += (gp.y + Math.sin(gp.fac) * 18 - this.bl.y) * (1 - Math.exp(-26 * dt));
       this.bl.z *= Math.max(0, 1 - 16 * dt);
       this.bl.vx = gp.vx; this.bl.vy = gp.vy;
     } else if (this.localBallFlyT > 0) {
-      // 0ms Local Kick Detach: ball visibly leaves boot right away before Host shot arrives
       this.bl.x += this.localBallVelX * dt;
       this.bl.y += this.localBallVelY * dt;
       this.bl.vx = this.localBallVelX; this.bl.vy = this.localBallVelY;
@@ -5402,6 +5434,7 @@ export class ApexPitchEngine {
       goalSub: this.M.ph === 'GOAL_CELEB' ? this.M.gs : '',
       goalTeamColor: gTeam.primary,
       isReplay: this.M.ph === 'REPLAY',
+      isNetGuest: this.M.mode === 'ONLINE' && this.net.state.role === 'guest',
       replayAngle: this.replayMode,
       isSetPiece: this.M.ph === 'SET_PIECE',
       setPieceType: this.M.sp.tp,

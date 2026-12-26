@@ -142,6 +142,7 @@ export interface HudSnapshot {
   goalSub: string;
   goalTeamColor: string;
   isReplay: boolean;
+  isNetGuest: boolean;
   replayAngle?: 'AUTO' | 'SHOOTER' | 'BROADCAST' | 'SIDELINE' | 'DRONE';
   isSetPiece: boolean;
   setPieceType: string;
@@ -172,8 +173,12 @@ export interface LobbySlot {
   team: 0 | 1;
 }
 
+export type NetScope = 'local' | 'global';
+
 export interface OpenRoomInfo {
   code: string;
+  roomName: string;
+  scope: NetScope;
   format: '1v1' | '2v2';
   players: number;
   maxPlayers: number;
@@ -185,6 +190,9 @@ export interface NetState {
   status: 'idle' | 'connecting' | 'waiting' | 'connected' | 'error';
   message: string;
   role: 'none' | 'host' | 'guest';
+  scope: NetScope;
+  roomName: string;
+  playerName: string;
   code: string;
   format: '1v1' | '2v2';
   mySlot: number;

@@ -292,9 +292,11 @@ export function parseOpenRoomsFromAds(
     if (!prev || ts >= prev.ts) {
       byCode.set(ad.code, {
         code: ad.code,
-        format: ad.format === '2v2' ? '2v2' : '1v1',
+        roomName: typeof ad.roomName === 'string' && ad.roomName.trim() ? ad.roomName.trim().slice(0, 24) : `Room ${ad.code}`,
+        scope: ad.scope === 'local' ? 'local' : 'global',
+        format: '1v1',
         players,
-        maxPlayers,
+        maxPlayers: 2,
         hostTeamId: Number.isInteger(ad.hostTeamId) ? Math.max(0, Math.min(9, Number(ad.hostTeamId))) : 0,
         awayTeamId: Number.isInteger(ad.awayTeamId) ? Math.max(0, Math.min(9, Number(ad.awayTeamId))) : 1,
         status: 'lobby',
@@ -305,8 +307,10 @@ export function parseOpenRoomsFromAds(
   }
   return Array.from(byCode.values())
     .sort((a, b) => b.ts - a.ts)
-    .map(({ code, format, players, maxPlayers, hostTeamId, awayTeamId }) => ({
+    .map(({ code, roomName, scope, format, players, maxPlayers, hostTeamId, awayTeamId }) => ({
       code,
+      roomName,
+      scope,
       format,
       players,
       maxPlayers,

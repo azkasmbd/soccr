@@ -21,7 +21,7 @@ import {
   type LobbyAdPayload,
   type MqttWillSpec,
 } from './mqttWss';
-import type { LobbySlot, NetState, OpenRoomInfo, TeamDef } from './types';
+import type { LobbySlot, NetScope, NetState, OpenRoomInfo, TeamDef } from './types';
 
 export interface NetCallbacks {
   onStateChange: (state: NetState) => void;
@@ -52,17 +52,19 @@ interface CloudPeer {
   lastSeen: number;
   pc: RTCPeerConnection | null;
   dc: RTCDataChannel | null;
+  retryTimer: number | null;
 }
 
 interface CloudHostRoom {
   code: string;
-  format: '1v1' | '2v2';
+  roomName: string;
+  scope: NetScope;
+  format: '1v1';
   hostTeamId: number;
   awayTeamId: number;
   status: 'lobby' | 'playing';
-  hostTeam: 0 | 1;
   brokerIdx: number;
-  peers: Map<number, CloudPeer>; // slot -> peer
+  peers: Map<number, CloudPeer>;
   clientToSlot: Map<string, number>;
 }
 
@@ -74,15 +76,31 @@ interface ProbeHandle {
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 6,
-};
+
+function getRtcConfig(scope: NetScope): RTCConfiguration {
+  if (scope === 'local') {
+    // Fast LAN P2P: host LAN candidates + minimal STUN for router hairpinning
+    return {
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      iceCandidatePoolSize: 4,
+    };
+  }
+  // Global Internet P2P: multi-STUN + free TURN relays for strict/carrier NAT
+  return {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      {
+        urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+        username: 'peerjs',
+        credential: 'peerjsp',
+      },
+    ],
+    iceCandidatePoolSize: 6,
+  };
+}
 
 function makeRandomCode(): string {
   let code = '';
@@ -92,21 +110,18 @@ function makeRandomCode(): string {
   return code;
 }
 
-/**
- * Dual-transport multiplayer client:
- * 1) Same-origin /ws when hosted on Express+ws (AI Studio / localhost / Node).
- * 2) Multi-broker Cloud Relay (MQTT over WSS on :8084 & :443 + WebRTC DataChannel P2P)
- *    with guaranteed SUBACK synchronization & automatic join retries for soccr.vercel.app.
- */
+function ensureDistinctAway(hostTeamId: number, awayTeamId: number): number {
+  return hostTeamId === awayTeamId ? (hostTeamId + 1) % 10 : awayTeamId;
+}
+
 export class MultiplayerClient {
   private transport: TransportMode = 'unknown';
   private transportProbe: Promise<TransportMode> | null = null;
+  private hasLocalServer = false;
 
-  // Local /ws state
   private ws: WebSocket | null = null;
   private connectPromise: Promise<WebSocket> | null = null;
 
-  // Cloud relay (MQTT-over-WSS + WebRTC) state
   private clientId = `apx_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36).slice(-4)}`;
   private mqttConnSeq = 0;
   private mqttWs: WebSocket | null = null;
@@ -135,8 +150,11 @@ export class MultiplayerClient {
 
   public state: NetState = {
     status: 'idle',
-    message: 'Ready to connect',
+    message: 'Ready for 1v1 Multiplayer',
     role: 'none',
+    scope: 'local',
+    roomName: 'Match Room',
+    playerName: 'Player',
     code: '',
     format: '1v1',
     mySlot: 0,
@@ -160,26 +178,36 @@ export class MultiplayerClient {
     return `${proto}//${window.location.host}/ws`;
   }
 
-  private async detectTransport(): Promise<TransportMode> {
+  public setScope(scope: NetScope): void {
+    if (this.state.role !== 'none') return;
+    this.state.scope = scope;
+    this.transport = 'unknown';
+    this.emit();
+  }
+
+  private async detectTransport(scope: NetScope): Promise<TransportMode> {
     if (this.transport !== 'unknown') return this.transport;
     if (this.transportProbe) return this.transportProbe;
 
     this.transportProbe = (async (): Promise<TransportMode> => {
-      try {
-        const ctrl = new AbortController();
-        const t = window.setTimeout(() => ctrl.abort(), 1100);
-        const res = await fetch('/api/health', { cache: 'no-store', signal: ctrl.signal });
-        window.clearTimeout(t);
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const data = (await res.json()) as { ok?: boolean };
-          if (data && data.ok === true) {
-            this.transport = 'local-ws';
-            return 'local-ws';
+      if (scope === 'local') {
+        try {
+          const ctrl = new AbortController();
+          const t = window.setTimeout(() => ctrl.abort(), 900);
+          const res = await fetch('/api/health', { cache: 'no-store', signal: ctrl.signal });
+          window.clearTimeout(t);
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const data = (await res.json()) as { ok?: boolean };
+            if (data && data.ok === true) {
+              this.hasLocalServer = true;
+              this.transport = 'local-ws';
+              return 'local-ws';
+            }
           }
+        } catch {
+          // Static host (vercel.app): LAN still works seamlessly via WebRTC P2P direct LAN UDP!
         }
-      } catch {
-        // Static / serverless host (e.g., soccr.vercel.app) -> use cloud relay seamlessly
       }
       this.transport = 'cloud-relay';
       return 'cloud-relay';
@@ -190,16 +218,12 @@ export class MultiplayerClient {
     return mode;
   }
 
-  /* ============================================================
-     LOCAL SAME-ORIGIN /ws TRANSPORT
-     ============================================================ */
-
   private async ensureLocalSocket(): Promise<WebSocket> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return this.ws;
     if (this.connectPromise) return this.connectPromise;
 
     this.state.status = 'connecting';
-    this.state.message = 'Connecting to match server...';
+    this.state.message = 'Connecting to local LAN server...';
     this.emit();
 
     this.connectPromise = new Promise<WebSocket>((resolve, reject) => {
@@ -212,9 +236,9 @@ export class MultiplayerClient {
           settled = true;
           this.connectPromise = null;
           ws.close();
-          reject(new Error('Server connection timed out'));
+          reject(new Error('Local server timed out'));
         }
-      }, 4500);
+      }, 4000);
 
       ws.onopen = () => {
         if (settled) return;
@@ -234,7 +258,7 @@ export class MultiplayerClient {
           settled = true;
           window.clearTimeout(timer);
           this.connectPromise = null;
-          reject(new Error('Could not reach local match server'));
+          reject(new Error('Could not reach local LAN server'));
         }
       };
 
@@ -252,10 +276,6 @@ export class MultiplayerClient {
 
     return this.connectPromise;
   }
-
-  /* ============================================================
-     CLOUD RELAY (MULTI-BROKER MQTT-OVER-WSS + WEBRTC P2P UPGRADE)
-     ============================================================ */
 
   private nextPacketId(): number {
     this.mqttPktId = (this.mqttPktId % 65000) + 1;
@@ -323,11 +343,7 @@ export class MultiplayerClient {
       const timer = window.setTimeout(() => {
         if (!settled) {
           settled = true;
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
+          try { ws.close(); } catch { /* ignore */ }
           reject(new Error(`Relay timeout (${spec.url})`));
         }
       }, 4200);
@@ -404,7 +420,6 @@ export class MultiplayerClient {
           this.activeRoomSubs = [];
           this.flushPendingSubacks();
           if (this.cloudHostRoom) {
-            // Silently attempt host relay auto-recovery without kicking the match
             const room = this.cloudHostRoom;
             window.setTimeout(() => {
               if (this.cloudHostRoom === room && !this.mqttWs) {
@@ -439,9 +454,7 @@ export class MultiplayerClient {
   }
 
   private flushPendingSubacks(): void {
-    for (const cb of this.pendingSubacks.values()) {
-      cb();
-    }
+    for (const cb of this.pendingSubacks.values()) cb();
     this.pendingSubacks.clear();
   }
 
@@ -461,11 +474,7 @@ export class MultiplayerClient {
       this.subscribedLobby = false;
       this.activeRoomSubs = [];
       this.flushPendingSubacks();
-      try {
-        oldWs.close();
-      } catch {
-        // ignore
-      }
+      try { oldWs.close(); } catch { /* ignore */ }
     }
 
     const order: number[] = [];
@@ -485,18 +494,14 @@ export class MultiplayerClient {
           this.mqttWs = ws;
           this.startMqttKeepAlive();
           this.startHeartbeat();
-          if (this.subscribedLobby) {
-            await this.mqttSubscribe([topicLobbyWildcard()]);
-          }
-          if (this.activeRoomSubs.length > 0) {
-            await this.mqttSubscribe(this.activeRoomSubs);
-          }
+          if (this.subscribedLobby) await this.mqttSubscribe([topicLobbyWildcard()]);
+          if (this.activeRoomSubs.length > 0) await this.mqttSubscribe(this.activeRoomSubs);
           return ws;
         } catch (err) {
           lastErr = err instanceof Error ? err : new Error('Relay unavailable');
         }
       }
-      throw lastErr || new Error('Could not connect to cloud multiplayer relay');
+      throw lastErr || new Error('Could not connect to multiplayer relay');
     })();
 
     this.mqttConnectPromise = work;
@@ -547,36 +552,24 @@ export class MultiplayerClient {
       p.closed = true;
       if (p.retryTimer !== null) window.clearInterval(p.retryTimer);
       if (p.ws !== this.mqttWs) {
-        try {
-          p.ws.close();
-        } catch {
-          // ignore
-        }
+        try { p.ws.close(); } catch { /* ignore */ }
       }
     }
     this.joinProbes = [];
   }
 
   private serializeCloudLobby(room: CloudHostRoom) {
-    const maxSlots = room.format === '2v2' ? 4 : 2;
-    const slots: LobbySlot[] = [];
-    for (let s = 0; s < maxSlots; s++) {
-      if (s === 0) {
-        slots.push({ slot: 0, connected: true, label: 'Host', team: room.hostTeam });
-      } else {
-        const peer = room.peers.get(s);
-        slots.push({
-          slot: s,
-          connected: Boolean(peer),
-          label: peer ? peer.name : 'Open',
-          team: peer ? peer.team : ((s % 2) as 0 | 1),
-        });
-      }
-    }
+    const peer = room.peers.get(1);
+    const slots: LobbySlot[] = [
+      { slot: 0, connected: true, label: this.state.playerName || 'Host', team: 0 },
+      { slot: 1, connected: Boolean(peer), label: peer ? peer.name : 'Waiting...', team: 1 },
+    ];
     return {
       type: 'room:state',
       code: room.code,
-      format: room.format,
+      roomName: room.roomName,
+      scope: room.scope,
+      format: '1v1',
       status: room.status,
       hostTeamId: room.hostTeamId,
       awayTeamId: room.awayTeamId,
@@ -589,7 +582,9 @@ export class MultiplayerClient {
       topicRoomMeta(room.code),
       {
         code: room.code,
-        format: room.format,
+        roomName: room.roomName,
+        scope: room.scope,
+        format: '1v1',
         hostId: this.clientId,
         status: room.status,
         ts: Date.now(),
@@ -601,12 +596,13 @@ export class MultiplayerClient {
       this.mqttPublish(topicLobbyRoom(room.code), '', true);
       return;
     }
-    const maxPlayers = room.format === '2v2' ? 4 : 2;
     const ad: LobbyAdPayload = {
       code: room.code,
-      format: room.format,
+      roomName: room.roomName,
+      scope: room.scope,
+      format: '1v1',
       players: 1 + room.peers.size,
-      maxPlayers,
+      maxPlayers: 2,
       hostTeamId: room.hostTeamId,
       awayTeamId: room.awayTeamId,
       status: 'lobby',
@@ -627,42 +623,45 @@ export class MultiplayerClient {
   }
 
   private cleanupCloudPeer(peer: CloudPeer): void {
-    try {
-      peer.dc?.close();
-    } catch {
-      // ignore
+    if (peer.retryTimer !== null) {
+      window.clearTimeout(peer.retryTimer);
+      peer.retryTimer = null;
     }
-    try {
-      peer.pc?.close();
-    } catch {
-      // ignore
-    }
+    try { peer.dc?.close(); } catch { /* ignore */ }
+    try { peer.pc?.close(); } catch { /* ignore */ }
     peer.dc = null;
     peer.pc = null;
   }
 
   private cleanupGuestRtc(): void {
-    try {
-      this.guestDc?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      this.guestPc?.close();
-    } catch {
-      // ignore
-    }
+    try { this.guestDc?.close(); } catch { /* ignore */ }
+    try { this.guestPc?.close(); } catch { /* ignore */ }
     this.guestDc = null;
     this.guestPc = null;
   }
 
-  private initiateHostPeerRtc(room: CloudHostRoom, peer: CloudPeer): void {
+  private initiateHostPeerRtc(room: CloudHostRoom, peer: CloudPeer, isRetry = false): void {
     if (typeof RTCPeerConnection === 'undefined') return;
     try {
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      if (isRetry) {
+        try { peer.dc?.close(); } catch { /* ignore */ }
+        try { peer.pc?.close(); } catch { /* ignore */ }
+      }
+      const pc = new RTCPeerConnection(getRtcConfig(room.scope));
       const dc = pc.createDataChannel('apexpitch', { ordered: false, maxRetransmits: 0 });
       peer.pc = pc;
       peer.dc = dc;
+
+      dc.onopen = () => {
+        if (peer.retryTimer !== null) {
+          window.clearTimeout(peer.retryTimer);
+          peer.retryTimer = null;
+        }
+        if (this.cloudHostRoom === room) {
+          this.state.message = `${room.scope === 'local' ? 'LAN P2P' : 'Global P2P'} Direct (${room.code})`;
+          this.emit();
+        }
+      };
 
       dc.onmessage = (ev) => {
         this.handleMessage(String(ev.data), peer.clientId);
@@ -683,28 +682,40 @@ export class MultiplayerClient {
           if (this.cloudHostRoom === room && pc.localDescription) {
             this.mqttPublish(topicRoomRes(room.code, peer.clientId), {
               type: 'rtc:offer',
+              scope: room.scope,
               sdp: pc.localDescription,
             });
           }
         })
-        .catch(() => {
-          // Graceful fallback: MQTT relay remains active
-        });
+        .catch(() => {});
+
+      if (!isRetry) {
+        peer.retryTimer = window.setTimeout(() => {
+          peer.retryTimer = null;
+          if (this.cloudHostRoom === room && room.peers.has(peer.slot) && (!peer.dc || peer.dc.readyState !== 'open')) {
+            this.initiateHostPeerRtc(room, peer, true);
+          }
+        }, 3400);
+      }
     } catch {
-      // Graceful fallback: MQTT relay remains active
+      // fallback remains active
     }
   }
 
-  private handleGuestRtcOffer(code: string, sdp: RTCSessionDescriptionInit): void {
+  private handleGuestRtcOffer(code: string, sdp: RTCSessionDescriptionInit, offerScope?: NetScope): void {
     if (typeof RTCPeerConnection === 'undefined') return;
     try {
       this.cleanupGuestRtc();
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(getRtcConfig(offerScope || this.state.scope));
       this.guestPc = pc;
 
       pc.ondatachannel = (ev) => {
         const dc = ev.channel;
         this.guestDc = dc;
+        dc.onopen = () => {
+          this.state.message = `${this.state.scope === 'local' ? 'LAN P2P' : 'Global P2P'} Direct (${this.state.code})`;
+          this.emit();
+        };
         dc.onmessage = (mev) => this.handleMessage(String(mev.data));
         dc.onclose = () => {
           if (this.guestDc === dc) this.guestDc = null;
@@ -733,11 +744,9 @@ export class MultiplayerClient {
             });
           }
         })
-        .catch(() => {
-          // Keep MQTT fallback silently
-        });
+        .catch(() => {});
     } catch {
-      // Keep MQTT fallback silently
+      // fallback remains active
     }
   }
 
@@ -768,13 +777,11 @@ export class MultiplayerClient {
       return;
     }
 
-    // Host handling control messages from guests
     if (this.cloudHostRoom && topic === topicRoomCtrl(this.cloudHostRoom.code)) {
       this.handleCloudHostControl(this.cloudHostRoom, msg);
       return;
     }
 
-    // Host handling fallback guest inputs over MQTT
     if (this.cloudHostRoom && topic === topicRoomIn(this.cloudHostRoom.code)) {
       const fromId = String(msg.clientId || '');
       const slot = this.cloudHostRoom.clientToSlot.get(fromId);
@@ -787,14 +794,13 @@ export class MultiplayerClient {
       return;
     }
 
-    // Guest ignoring echoes targeting another client
     if (msg.to && String(msg.to) !== this.clientId) return;
-    if (msg.type === 'ping') return; // guests don't answer pings
+    if (msg.type === 'ping') return;
 
     if (topic === topicRoomRes(this.state.code, this.clientId) || (msg.to === this.clientId && msg.type === 'room:joined')) {
       this.clearJoinTimersAndProbes();
       if (msg.type === 'rtc:offer' && msg.sdp) {
-        this.handleGuestRtcOffer(this.state.code, msg.sdp as RTCSessionDescriptionInit);
+        this.handleGuestRtcOffer(this.state.code, msg.sdp as RTCSessionDescriptionInit, msg.scope === 'local' ? 'local' : 'global');
         return;
       }
       if (msg.type === 'rtc:ice' && msg.candidate && this.guestPc) {
@@ -820,7 +826,6 @@ export class MultiplayerClient {
     }
 
     if (type === 'room:join') {
-      // Idempotent reconnect check (safe when Guest retries join packet!)
       const existingSlot = room.clientToSlot.get(fromId);
       if (existingSlot !== undefined && room.peers.has(existingSlot)) {
         const joinedMsg = {
@@ -828,6 +833,8 @@ export class MultiplayerClient {
           role: 'guest',
           slot: existingSlot,
           code: room.code,
+          roomName: room.roomName,
+          scope: room.scope,
           to: fromId,
         };
         this.mqttPublish(topicRoomRes(room.code, fromId), joinedMsg);
@@ -836,41 +843,37 @@ export class MultiplayerClient {
         return;
       }
 
-      const maxSlots = room.format === '2v2' ? 4 : 2;
-      let openSlot = -1;
-      for (let s = 1; s < maxSlots; s++) {
-        if (!room.peers.has(s)) {
-          openSlot = s;
-          break;
-        }
-      }
-      if (openSlot < 0) {
+      // Strict 1v1: only Slot 1 allowed!
+      if (room.peers.has(1)) {
         this.mqttPublish(topicRoomRes(room.code, fromId), {
           type: 'room:error',
-          message: 'Room is already full',
+          message: 'Room 1v1 sudah penuh',
           to: fromId,
         });
         return;
       }
 
-      const name = String(msg.name || `Player ${openSlot + 1}`).slice(0, 18);
+      const name = String(msg.name || 'Guest').trim().slice(0, 18) || 'Guest';
       const peer: CloudPeer = {
         clientId: fromId,
-        slot: openSlot,
+        slot: 1,
         name,
-        team: (openSlot % 2) as 0 | 1,
+        team: 1, // Host is strictly 0, Guest is strictly 1 (never collide!)
         lastSeen: Date.now(),
         pc: null,
         dc: null,
+        retryTimer: null,
       };
-      room.peers.set(openSlot, peer);
-      room.clientToSlot.set(fromId, openSlot);
+      room.peers.set(1, peer);
+      room.clientToSlot.set(fromId, 1);
 
       const joinedMsg = {
         type: 'room:joined',
         role: 'guest',
-        slot: openSlot,
+        slot: 1,
         code: room.code,
+        roomName: room.roomName,
+        scope: room.scope,
         to: fromId,
       };
       this.mqttPublish(topicRoomRes(room.code, fromId), joinedMsg);
@@ -906,10 +909,6 @@ export class MultiplayerClient {
     }
   }
 
-  /**
-   * Opens an auxiliary probe socket on an alternate MQTT broker during joinRoom()
-   * so Host & Guest NEVER suffer cross-broker split-brain on different networks.
-   */
   private launchJoinBrokerProbe(
     code: string,
     brokerIdx: number,
@@ -936,11 +935,7 @@ export class MultiplayerClient {
         probe.retryTimer = null;
       }
       if (this.mqttWs !== ws) {
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
+        try { ws.close(); } catch { /* ignore */ }
       }
     };
 
@@ -983,23 +978,16 @@ export class MultiplayerClient {
                 return;
               }
               this.mqttSendOn(ws, encodePublish(topicRoomCtrl(code), JSON.stringify(joinMsg), false));
-            }, 500);
+            }, 450);
           }
         } else if (pkt.kind === 'PUBLISH' && pkt.payloadText) {
           let parsed: Record<string, unknown> | null = null;
-          try {
-            parsed = JSON.parse(pkt.payloadText) as Record<string, unknown>;
-          } catch {
-            parsed = null;
-          }
+          try { parsed = JSON.parse(pkt.payloadText) as Record<string, unknown>; } catch { parsed = null; }
           if (!parsed) continue;
-          const isJoinAck =
-            parsed.type === 'room:joined' && (!parsed.to || String(parsed.to) === this.clientId);
-          const isErr =
-            parsed.type === 'room:error' && (!parsed.to || String(parsed.to) === this.clientId);
+          const isJoinAck = parsed.type === 'room:joined' && (!parsed.to || String(parsed.to) === this.clientId);
+          const isErr = parsed.type === 'room:error' && (!parsed.to || String(parsed.to) === this.clientId);
 
           if ((isJoinAck || isErr) && attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
-            // Promote winning probe socket to primary mqttWs!
             const oldWs = this.mqttWs;
             this.mqttWs = ws;
             this.activeBrokerIdx = brokerIdx;
@@ -1007,15 +995,10 @@ export class MultiplayerClient {
             this.activeRoomSubs = topics;
             this.subscribedLobby = false;
             if (oldWs && oldWs !== ws) {
-              try {
-                oldWs.close();
-              } catch {
-                // ignore
-              }
+              try { oldWs.close(); } catch { /* ignore */ }
             }
             this.startMqttKeepAlive();
             this.startHeartbeat();
-            // Wire permanent message/close handlers onto winning probe socket
             ws.onmessage = (mev) => {
               const b2 =
                 mev.data instanceof ArrayBuffer
@@ -1067,10 +1050,6 @@ export class MultiplayerClient {
     ws.onclose = () => cleanupProbe();
   }
 
-  /* ============================================================
-     HEARTBEAT & MESSAGE DISPATCH
-     ============================================================ */
-
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.pingTimer = window.setInterval(() => {
@@ -1088,15 +1067,12 @@ export class MultiplayerClient {
             try {
               this.guestDc.send(JSON.stringify(pingMsg));
               return;
-            } catch {
-              // fallback to MQTT ctrl topic
-            }
+            } catch { /* fallback */ }
           }
           if (this.mqttWs && this.mqttWs.readyState === WebSocket.OPEN) {
             this.mqttPublish(topicRoomCtrl(this.state.code), pingMsg);
           }
         } else if (this.cloudHostRoom) {
-          // Prune ghost guests if unresponsive > 25s
           const now = Date.now();
           let changed = false;
           for (const [slot, peer] of this.cloudHostRoom.peers.entries()) {
@@ -1110,7 +1086,7 @@ export class MultiplayerClient {
           if (changed) this.broadcastCloudLobbyState();
         }
       }
-    }, 2500);
+    }, 2000);
   }
 
   private stopHeartbeat(): void {
@@ -1124,32 +1100,21 @@ export class MultiplayerClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify(payload));
-      } catch {
-        // ignore transient close
-      }
+      } catch { /* ignore */ }
     }
   }
 
   private handleMessage(raw: string, fromClientId?: string): void {
     let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     if (fromClientId && this.cloudHostRoom) {
-      const slot = this.cloudHostRoom.clientToSlot.get(fromClientId);
+      const slot = this.cloudHostRoom.clientToSlot.get(fromIdOrEmpty(fromClientId));
       if (slot !== undefined) {
         const peer = this.cloudHostRoom.peers.get(slot);
         if (peer) peer.lastSeen = Date.now();
         if (msg.type === 'ping') {
           if (peer?.dc && peer.dc.readyState === 'open') {
-            try {
-              peer.dc.send(JSON.stringify({ type: 'pong', ts: msg.ts, to: fromClientId }));
-              return;
-            } catch {
-              // ignore
-            }
+            try { peer.dc.send(JSON.stringify({ type: 'pong', ts: msg.ts, to: fromClientId })); return; } catch { /* ignore */ }
           }
           this.mqttPublish(topicRoomState(this.cloudHostRoom.code), { type: 'pong', ts: msg.ts, to: fromIdOrEmpty(fromClientId) });
           return;
@@ -1176,26 +1141,34 @@ export class MultiplayerClient {
       this.state.role = msg.role === 'host' ? 'host' : 'guest';
       this.state.mySlot = Number(msg.slot || 0);
       this.state.code = String(msg.code || '');
+      if (typeof msg.roomName === 'string' && msg.roomName.trim()) this.state.roomName = msg.roomName.trim();
+      if (msg.scope === 'local' || msg.scope === 'global') this.state.scope = msg.scope;
       this.state.status = this.state.role === 'host' ? 'waiting' : 'connected';
+      const scopeLbl = this.state.scope === 'local' ? 'LOCAL' : 'GLOBAL';
       this.state.message =
         this.state.role === 'host'
-          ? `Room ${this.state.code} ready · Waiting for players`
-          : `Joined room ${this.state.code}`;
+          ? `${this.state.roomName} (${this.state.code}) · ${scopeLbl} Ready`
+          : `Joined ${this.state.roomName} (${this.state.code})`;
       this.emit();
       return;
     }
 
     if (type === 'room:state') {
       this.state.code = String(msg.code || this.state.code);
-      this.state.format = msg.format === '2v2' ? '2v2' : '1v1';
+      if (typeof msg.roomName === 'string' && msg.roomName.trim()) this.state.roomName = msg.roomName.trim();
+      if (msg.scope === 'local' || msg.scope === 'global') this.state.scope = msg.scope;
+      this.state.format = '1v1';
       this.state.slots = Array.isArray(msg.slots) ? (msg.slots as LobbySlot[]) : this.state.slots;
       const connectedCount = this.state.slots.filter((s) => s.connected).length;
-      const maxSlots = this.state.format === '2v2' ? 4 : 2;
+      const stats = this.getTransportStats();
+      const modeTag = stats.isDirect
+        ? (this.state.scope === 'local' ? 'LAN Direct' : 'P2P Direct')
+        : (this.state.scope === 'local' ? 'LAN Relay' : 'Global Relay');
       this.state.status = connectedCount >= 2 ? 'connected' : 'waiting';
       this.state.message =
         connectedCount >= 2
-          ? `Connected (${connectedCount}/${maxSlots})`
-          : `Room ${this.state.code} ready · Waiting for players (${connectedCount}/${maxSlots})`;
+          ? `${this.state.roomName} · Connected 1v1 (${modeTag})`
+          : `${this.state.roomName} (${this.state.code}) · Waiting opponent`;
       this.emit();
       return;
     }
@@ -1228,7 +1201,7 @@ export class MultiplayerClient {
       this.callbacks.onStartMatch({
         tIds: msg.tIds as [number, number],
         halfDur: Number(msg.halfDur || 180),
-        slotTeams: (msg.slotTeams as number[]) || [0, 1, 0, 1],
+        slotTeams: [0, 1],
         teams: msg.teams as [TeamDef, TeamDef],
       });
       return;
@@ -1253,26 +1226,43 @@ export class MultiplayerClient {
     }
   }
 
-  /* ============================================================
-     PUBLIC API (IDENTICAL CONTRACT FOR ENGINE & LOBBY MODAL)
-     ============================================================ */
-
-  async createRoom(format: '1v1' | '2v2', hostTeamId: number, awayTeamId: number): Promise<void> {
+  async createRoom(
+    scope: NetScope,
+    hostTeamId: number,
+    awayTeamId: number,
+    customRoomName?: string,
+    playerName?: string,
+  ): Promise<void> {
     try {
-      const mode = await this.detectTransport();
+      this.disconnect(false);
+      this.state.scope = scope;
+      this.transport = 'unknown';
+      const safeAway = ensureDistinctAway(hostTeamId, awayTeamId);
+      const cleanName = (playerName || this.state.playerName || 'Host').trim().slice(0, 18) || 'Host';
+      this.state.playerName = cleanName;
+      const mode = await this.detectTransport(scope);
+
       if (mode === 'local-ws') {
         await this.ensureLocalSocket();
-        this.sendLocalRaw({ type: 'room:create', format, hostTeamId, awayTeamId, name: 'Host' });
+        this.sendLocalRaw({
+          type: 'room:create',
+          scope,
+          format: '1v1',
+          roomName: (customRoomName || '').trim().slice(0, 24),
+          hostTeamId,
+          awayTeamId: safeAway,
+          name: cleanName,
+        });
         return;
       }
 
-      // Cloud Relay host creation (works 100% on soccr.vercel.app)
-      this.disconnect(false);
       this.state.status = 'connecting';
-      this.state.message = 'Starting cloud match room...';
+      this.state.message = scope === 'local' ? 'Starting Local LAN P2P room...' : 'Starting Global Internet room...';
       this.emit();
 
       const code = makeRandomCode();
+      const roomName = (customRoomName || '').trim().slice(0, 24) || `Room ${code}`;
+      this.state.roomName = roomName;
       const will: MqttWillSpec = {
         topic: topicLobbyRoom(code),
         payload: new Uint8Array(0),
@@ -1282,19 +1272,19 @@ export class MultiplayerClient {
 
       const room: CloudHostRoom = {
         code,
-        format,
+        roomName,
+        scope,
+        format: '1v1',
         hostTeamId,
-        awayTeamId,
+        awayTeamId: safeAway,
         status: 'lobby',
-        hostTeam: 0,
         brokerIdx: this.activeBrokerIdx,
         peers: new Map(),
         clientToSlot: new Map(),
       };
       this.cloudHostRoom = room;
-      // Wait for SUBACK before declaring room ready so Guest joins NEVER hit an unsubscribed host!
       await this.setRoomSubscriptions([topicRoomCtrl(code), topicRoomIn(code)]);
-      this.handleMessageObj({ type: 'room:joined', role: 'host', slot: 0, code });
+      this.handleMessageObj({ type: 'room:joined', role: 'host', slot: 0, code, roomName, scope });
       this.broadcastCloudLobbyState();
 
       if (this.cloudAdTimer !== null) window.clearInterval(this.cloudAdTimer);
@@ -1311,37 +1301,40 @@ export class MultiplayerClient {
     }
   }
 
-  async joinRoom(rawCode: string): Promise<void> {
+  async joinRoom(rawCode: string, scope: NetScope = this.state.scope, playerName?: string): Promise<void> {
     const code = rawCode.trim().toUpperCase();
     if (code.length !== 5) {
       this.state.status = 'error';
-      this.state.message = 'Enter a 5-character room code';
+      this.state.message = 'Masukkan 5 karakter kode room';
       this.emit();
       return;
     }
     try {
-      const mode = await this.detectTransport();
+      this.disconnect(false);
+      this.state.scope = scope;
+      this.transport = 'unknown';
+      const cleanName = (playerName || this.state.playerName || 'Guest').trim().slice(0, 18) || 'Guest';
+      this.state.playerName = cleanName;
+      const mode = await this.detectTransport(scope);
+
       if (mode === 'local-ws') {
         await this.ensureLocalSocket();
-        this.sendLocalRaw({ type: 'room:join', code });
+        this.sendLocalRaw({ type: 'room:join', code, name: cleanName });
         return;
       }
 
-      // Cloud Relay guest join (works 100% on soccr.vercel.app across different devices & brokers)
-      this.disconnect(false);
       this.cloudJoinAttemptId += 1;
       const attemptId = this.cloudJoinAttemptId;
 
       this.state.status = 'connecting';
       this.state.code = code;
-      this.state.message = `Joining room ${code}...`;
+      this.state.message = `Joining ${code}...`;
       this.emit();
 
       const preferredBroker = this.lobbyAds.get(code)?.brokerIdx;
       await this.ensureCloudSocket(undefined, false, preferredBroker);
       if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') return;
 
-      // Subscribe cleanly and WAIT for SUBACK BEFORE transmitting join!
       await this.setRoomSubscriptions([
         topicRoomRes(code, this.clientId),
         topicRoomState(code),
@@ -1349,10 +1342,9 @@ export class MultiplayerClient {
       ]);
       if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none') return;
 
-      const joinMsg = { type: 'room:join', code, clientId: this.clientId, name: 'Player' };
+      const joinMsg = { type: 'room:join', code, clientId: this.clientId, name: cleanName };
       this.mqttPublish(topicRoomCtrl(code), joinMsg);
 
-      // Retry join every 450ms in case host SUBACK or transient packet was delayed
       this.cloudJoinRetryTimer = window.setInterval(() => {
         if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none' || this.state.code !== code) {
           if (this.cloudJoinRetryTimer !== null) {
@@ -1364,7 +1356,6 @@ export class MultiplayerClient {
         this.mqttPublish(topicRoomCtrl(code), joinMsg);
       }, 450);
 
-      // Also fan out probes to all alternate brokers if primary hasn't answered after 850ms
       window.setTimeout(() => {
         if (attemptId !== this.cloudJoinAttemptId || this.state.role !== 'none' || this.state.code !== code) return;
         for (let b = 0; b < CLOUD_MQTT_BROKERS.length; b++) {
@@ -1372,13 +1363,13 @@ export class MultiplayerClient {
             this.launchJoinBrokerProbe(code, b, attemptId, joinMsg);
           }
         }
-      }, 850);
+      }, 800);
 
       this.cloudJoinTimer = window.setTimeout(() => {
         if (attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
           this.clearJoinTimersAndProbes();
           this.state.status = 'error';
-          this.state.message = `Room "${code}" not found or host offline`;
+          this.state.message = `Room "${code}" tidak ditemukan atau Host offline`;
           this.callbacks.onToast(this.state.message, 'err');
           this.emit();
         }
@@ -1392,81 +1383,53 @@ export class MultiplayerClient {
     }
   }
 
-  updateFormat(format: '1v1' | '2v2', hostTeamId: number, awayTeamId: number): void {
-    this.state.format = format;
+  updateRoomMeta(roomName: string, hostTeamId: number, awayTeamId: number): void {
+    const safeAway = ensureDistinctAway(hostTeamId, awayTeamId);
+    const cleanRoom = roomName.trim().slice(0, 24) || this.state.roomName || `Room ${this.state.code}`;
     if (this.transport === 'local-ws') {
       if (this.state.role === 'host') {
-        this.sendLocalRaw({ type: 'room:config', format, hostTeamId, awayTeamId });
+        this.sendLocalRaw({ type: 'room:config', format: '1v1', roomName: cleanRoom, hostTeamId, awayTeamId: safeAway });
       }
-      this.emit();
       return;
     }
-
     if (this.cloudHostRoom && this.state.role === 'host') {
-      this.cloudHostRoom.format = format;
+      this.cloudHostRoom.roomName = cleanRoom;
       this.cloudHostRoom.hostTeamId = hostTeamId;
-      this.cloudHostRoom.awayTeamId = awayTeamId;
+      this.cloudHostRoom.awayTeamId = safeAway;
       this.broadcastCloudLobbyState();
-      return;
-    }
-    this.emit();
-  }
-
-  toggleSlotTeam(slot: number): void {
-    if (this.transport === 'local-ws') {
-      if (this.state.role === 'host') {
-        this.sendLocalRaw({ type: 'room:toggle_team', slot });
-      }
-      return;
-    }
-
-    if (this.cloudHostRoom && this.state.role === 'host') {
-      if (slot === 0) {
-        this.cloudHostRoom.hostTeam = this.cloudHostRoom.hostTeam === 0 ? 1 : 0;
-        this.broadcastCloudLobbyState();
-      } else {
-        const peer = this.cloudHostRoom.peers.get(slot);
-        if (peer) {
-          peer.team = peer.team === 0 ? 1 : 0;
-          this.broadcastCloudLobbyState();
-        }
-      }
     }
   }
 
-  sendMatchStart(tIds: [number, number], halfDur: number, slotTeams: number[], teams: [TeamDef, TeamDef]): void {
+  updateFormat(_format: '1v1' | '2v2', hostTeamId: number, awayTeamId: number): void {
+    this.updateRoomMeta(this.state.roomName, hostTeamId, awayTeamId);
+  }
+
+  toggleSlotTeam(_slot: number): void {
+    // 1v1 strict separation: Host is always Team 0 and Guest is always Team 1 (never stack/collide!)
+  }
+
+  sendMatchStart(tIds: [number, number], halfDur: number, _slotTeams: number[], teams: [TeamDef, TeamDef]): void {
+    const safeAway = ensureDistinctAway(tIds[0], tIds[1]);
+    const finalIds: [number, number] = [tIds[0], safeAway];
     if (this.transport === 'local-ws') {
-      this.sendLocalRaw({ type: 'match:start', tIds, halfDur, slotTeams, teams });
+      this.sendLocalRaw({ type: 'match:start', tIds: finalIds, halfDur, slotTeams: [0, 1], teams });
       return;
     }
-
     if (this.cloudHostRoom) {
       this.cloudHostRoom.status = 'playing';
       this.publishRoomMetaAndAd(this.cloudHostRoom);
       this.mqttPublish(topicRoomState(this.cloudHostRoom.code), {
         type: 'match:start',
-        tIds,
+        tIds: finalIds,
         halfDur,
-        slotTeams,
+        slotTeams: [0, 1],
         teams,
       });
     }
   }
 
   isDirectTransport(): boolean {
-    if (this.transport === 'local-ws') return true;
-    if (this.state.role === 'guest') {
-      return Boolean(this.guestDc && this.guestDc.readyState === 'open');
-    }
-    if (this.cloudHostRoom) {
-      let anyPeer = false;
-      for (const peer of this.cloudHostRoom.peers.values()) {
-        anyPeer = true;
-        if (!peer.dc || peer.dc.readyState !== 'open') return false;
-      }
-      return anyPeer;
-    }
-    return false;
+    return this.getTransportStats().isDirect;
   }
 
   public getTransportStats(): { isDirect: boolean; isRtc: boolean; bufferedBytes: number } {
@@ -1511,9 +1474,7 @@ export class MultiplayerClient {
           try {
             peer.dc.send(json);
             continue;
-          } catch {
-            // fallback to MQTT for this peer
-          }
+          } catch { /* fallback */ }
         } else {
           continue;
         }
@@ -1561,9 +1522,7 @@ export class MultiplayerClient {
       try {
         this.guestDc.send(JSON.stringify(payload));
         return;
-      } catch {
-        // fallback to MQTT
-      }
+      } catch { /* fallback */ }
     }
     if (this.state.code) {
       this.mqttPublish(topicRoomIn(this.state.code), { ...payload, clientId: this.clientId });
@@ -1577,15 +1536,15 @@ export class MultiplayerClient {
       }
       return;
     }
-
     if (this.cloudHostRoom && this.state.role === 'host') {
       this.cloudHostRoom.status = 'lobby';
       this.broadcastCloudLobbyState();
     }
   }
 
-  async fetchOpenRooms(): Promise<OpenRoomInfo[]> {
-    const mode = await this.detectTransport();
+  async fetchOpenRooms(scope: NetScope = this.state.scope): Promise<OpenRoomInfo[]> {
+    this.transport = 'unknown';
+    const mode = await this.detectTransport(scope);
     if (mode === 'local-ws') {
       try {
         const res = await fetch('/api/rooms', { cache: 'no-store' });
@@ -1597,7 +1556,6 @@ export class MultiplayerClient {
       }
     }
 
-    // Cloud Relay live room browser via MQTT retained advertisements
     try {
       await this.ensureCloudSocket();
       const firstSub = !this.subscribedLobby;
@@ -1625,9 +1583,7 @@ export class MultiplayerClient {
       try {
         this.sendLocalRaw({ type: 'room:leave' });
         this.ws.close();
-      } catch {
-        // ignore
-      }
+      } catch { /* ignore */ }
       this.ws = null;
     }
     this.connectPromise = null;
@@ -1653,11 +1609,7 @@ export class MultiplayerClient {
 
     if (this.state.role !== 'none' && this.mqttWs && resetMessage) {
       this.mqttSend(encodeDisconnect());
-      try {
-        this.mqttWs.close();
-      } catch {
-        // ignore
-      }
+      try { this.mqttWs.close(); } catch { /* ignore */ }
       this.mqttWs = null;
       this.subscribedLobby = false;
       this.flushPendingSubacks();
@@ -1673,7 +1625,7 @@ export class MultiplayerClient {
     ];
     if (resetMessage) {
       this.state.status = 'idle';
-      this.state.message = 'Ready to connect';
+      this.state.message = 'Ready for 1v1 Multiplayer';
     }
     this.emit();
   }
