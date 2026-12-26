@@ -760,6 +760,7 @@ export default function App() {
             isReplay={hud.isReplay}
             onJoystick={handleTouchJoystick}
             onAction={handleTouchAction}
+            onCancelShoot={() => engineRef.current?.touchCancelShoot()}
             onClearAll={handleTouchClear}
           />
         )}
