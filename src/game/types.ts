@@ -4,7 +4,7 @@ export type AIAssistLevel = 'Off' | 'Low' | 'Balanced' | 'Pro';
 export type CameraPreset = 'Broadcast' | 'Dynamic Tele' | 'End-to-End' | 'Top-Down Classic';
 export type StadiumMood = 'Night' | 'Dusk' | 'Day';
 export type KitPattern = 'stripe' | 'sash' | 'split' | 'solid';
-export type GameMode = 'DEMO' | 'SOLO' | 'LOCAL2P' | 'CUP' | 'PENALTY' | 'ONLINE';
+export type GameMode = 'DEMO' | 'SOLO' | 'LOCAL2P' | 'CUP' | 'PENALTY' | 'ONLINE' | 'PRACTICE';
 export type GamePhase =
   | 'PLAYING'
   | 'KICKOFF'

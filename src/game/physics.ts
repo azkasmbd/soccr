@@ -1526,6 +1526,7 @@ export interface ShotAimOptions {
   betaProPosture?: boolean;
   ballSpeedScale?: number;
   ballGravityScale?: number;
+  barZone?: 'LOW_POKE' | 'FINESSE' | 'POWER' | 'KNUCKLE' | 'OVERHIT';
 }
 
 export interface ShotAimResult {
@@ -1680,6 +1681,39 @@ export function computeShotAimPreview(
       cur = aLat > 0.1 ? inward : held || (playerY < HH ? 1 : -1);
       mag = Math.max(mag, 1.38 + (0.28 + skill * 0.28) * (0.6 + 0.4 * sweetQ));
       dip = Math.max(dip, 0.24 + 0.14 * sweetQ);
+    }
+  }
+  // Bar-zone unified trajectory sync (matches shot bar UI 100%!)
+  if (opts.barZone && !heel && !wantChip && !air) {
+    if (opts.barZone === 'LOW_POKE') {
+      kickStyle = 'LOW_DRIVEN';
+      targetH = clamp(4 + pw * 10, 3, 14);
+      force *= 0.96;
+      knk = 0; mag = 0.08; dip = 0.12;
+    } else if (opts.barZone === 'FINESSE') {
+      kickStyle = 'FINESSE';
+      targetH = clamp(15 + pw * 20, 14, 38);
+      force *= 1.04;
+      knk = 0;
+      const oppRightWing = goalX > ballX ? ballY < HH : ballY > HH;
+      cur = aLat > 0.25 ? (oppRightWing ? 1 : -1) : (held || (playerY < HH ? 1 : -1));
+      mag = Math.max(mag, 1.52);
+      dip = Math.max(dip, 0.24);
+    } else if (opts.barZone === 'POWER') {
+      kickStyle = 'POWER';
+      targetH = clamp(15 + pw * 24, 14, 42);
+      force *= 1.16;
+      knk = 0; mag = 0.10; dip = Math.max(dip, 0.34);
+    } else if (opts.barZone === 'KNUCKLE') {
+      kickStyle = 'POWER';
+      targetH = clamp(18 + pw * 24, 18, 44);
+      force *= 1.24;
+      knk = 440; mag = 0; dip = 0.26;
+    } else if (opts.barZone === 'OVERHIT') {
+      kickStyle = 'POWER';
+      targetH = clamp(42 + pw * 26, 40, 68);
+      force *= 1.26;
+      knk = 0; mag = 0.18; dip = 0.06;
     }
   }
   if (inSpd > 180) { dip += Math.min(0.32, inSpd / 2200); mag *= 1.15; }
