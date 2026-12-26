@@ -126,6 +126,7 @@ import {
 } from './realisticShooting';
 import {
   applyRealisticKickPose,
+  computeSkillFlickLaunch,
   applySkillMovePose,
   createKickRigPoseTarget,
   getShotBarZone,
@@ -2506,7 +2507,7 @@ export class ApexPitchEngine {
     this.bl.vx = sol.vx;
     this.bl.vy = sol.vy;
     if (isHdrHeight) this.bl.vz = Math.min(sol.vz, 65);
-    else if (best.type === 'CLINICAL_FINISH') this.bl.vz = Math.min(sol.vz, isAirHeight ? 130 : 210);
+    else if (best.type === 'CLINICAL_FINISH') this.bl.vz = Math.min(sol.vz, isAirHeight ? 105 : 175);
     else this.bl.vz = sol.vz;
     this.bl.spin = best.spin;
     this.bl.dip = best.dip;
@@ -2575,7 +2576,8 @@ export class ApexPitchEngine {
     const kmh = Math.round(actualMs * 3.6);
     this.pop(p.x, p.y, 48, `${best.label} ${best.probPct}%`, best.color);
     this.pop(p.x, p.y, 70, `${kmh} km/h`, '#f8fafc');
-    SFX.kick(clamp((actualMs - 14) / 22, 0.28, 1), best.type === 'STRAIGHT_LASER' || best.type === 'KNUCKLE' || best.type === 'TOE_POKE');
+    SFX.kick(clamp((actualMs - 14) / 22, 0.28, 1), best.type === 'CLINICAL_FINISH' || best.type === 'STRAIGHT_LASER' || best.type === 'KNUCKLE' || best.type === 'TOE_POKE', best.type);
+    if (best.type === 'CLINICAL_FINISH') this.triggerShock(this.bl.x, this.bl.y, this.bl.z + 4, 0xfef08a, 1.85);
     SFX.ballFlightWhoosh(clamp(actualMs / 32, 0.28, 1.2), Math.abs(this.bl.spin));
     SFX.bumpCrowdExcitement(best.isCross ? 0.36 : 0.5);
     this.lastAirWhooshMs = performance.now();
@@ -3268,14 +3270,31 @@ export class ApexPitchEngine {
           this.bl.ow = -1;
           this.bl.pCd = 0.28;
           o.noT = 0.34;
-          this.skillLobT = 0.55; // let flick clear defender heads cleanly!
-          const lSpd = sk === 'NEYMAR_FLICK' ? 285 : sk === 'AKKA_3000' ? 320 : 295;
-          this.bl.vx = o.skillExitDx * lSpd;
-          this.bl.vy = o.skillExitDy * lSpd;
-          this.bl.vz = sk === 'NEYMAR_FLICK' ? 395 : sk === 'AKKA_3000' ? 275 : 365;
+          let nearOppD = 999;
+          const oBase = (1 - o.tm) * TS;
+          for (let j = 0; j < TS; j++) {
+            const op = this.pl[oBase + j];
+            if (!op.off) nearOppD = Math.min(nearOppD, Math.hypot(op.x - o.x, op.y - o.y));
+          }
+          const gravEff = C.bl.grav * normalizeBallConfig(this.cfg).ballGravity;
+          const fl = computeSkillFlickLaunch(
+            sk,
+            Math.hypot(o.vx, o.vy),
+            o.skillExitDx,
+            o.skillExitDy,
+            this.bl.z,
+            gravEff,
+            nearOppD,
+          );
+          this.skillLobT = Math.min(1.1, fl.airT + 0.08);
+          this.bl.vx = fl.vx;
+          this.bl.vy = fl.vy;
+          this.bl.vz = fl.vz;
           this.bl.spin = 0; this.bl.headStreak = 0;
+          o.vx = o.skillExitDx * fl.chaseSpd;
+          o.vy = o.skillExitDy * fl.chaseSpd;
           if (sk === 'NEYMAR_FLICK') o.fac = Math.atan2(o.skillExitDy, o.skillExitDx);
-          SFX.kick(0.5);
+          SFX.kick(0.52, false, 'CHIP');
         }
         if (prog >= 1) {
           o.activeSkill = 'NONE';

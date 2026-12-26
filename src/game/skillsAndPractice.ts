@@ -514,3 +514,55 @@ export interface PracticeConfig {
   opponents: number; // 0..7
   useGk: boolean;
 }
+
+
+/**
+ * Adaptive physics-matched flick launch solver:
+ * Guarantees Rainbow Flick, Bolasie Flick, Akka 3000, and Neymar Flick clear defenders
+ * AND land RIGHT on the sprinting player's forward stride (never left behind!).
+ */
+export function computeSkillFlickLaunch(
+  sk: Exclude<SkillMoveId, 'NONE'>,
+  playerSpeedPx: number,
+  exitDx: number,
+  exitDy: number,
+  startZ: number,
+  gravPxPerS2: number,
+  nearestOppDistPx: number,
+): { vx: number; vy: number; vz: number; airT: number; chaseSpd: number; leadDist: number } {
+  const g = Math.max(320, gravPxPerS2);
+  const pSpd = Math.max(0, playerSpeedPx);
+  const oppClear = nearestOppDistPx < 160 ? Math.max(95, nearestOppDistPx + 95) : 135;
+
+  let vz = 350;
+  let leadDist = 200;
+  if (sk === 'RAINBOW_FLICK') {
+    vz = 340 + clamp(pSpd * 0.18, 0, 60);
+    leadDist = clamp(oppClear + pSpd * 0.50, 165, 390);
+  } else if (sk === 'BOLASIE_FLICK') {
+    vz = 315 + clamp(pSpd * 0.16, 0, 52);
+    leadDist = clamp(oppClear - 10 + pSpd * 0.44, 150, 345);
+  } else if (sk === 'AKKA_3000') {
+    vz = 235 + clamp(pSpd * 0.12, 0, 36);
+    leadDist = clamp(108 + pSpd * 0.52, 122, 300);
+  } else {
+    // NEYMAR_FLICK (backward lob over own head & defender)
+    vz = 360;
+    leadDist = clamp(128 + pSpd * 0.22, 130, 230);
+  }
+
+  const airT = (vz + Math.sqrt(Math.max(0, vz * vz + 2 * g * Math.max(0, startZ)))) / g;
+  // Compensate aerial drag (aDrag=0.994/tick -> ~1.18x boost over ~0.9s flight)
+  const dragComp = 1.0 + 0.19 * Math.min(1.2, airT);
+  const hSpd = clamp((leadDist / Math.max(0.28, airT)) * dragComp, 220, 720);
+  const chaseSpd = clamp(Math.max(pSpd, leadDist / Math.max(0.35, airT)), 240, 410);
+
+  return {
+    vx: exitDx * hSpd,
+    vy: exitDy * hSpd,
+    vz,
+    airT,
+    chaseSpd,
+    leadDist,
+  };
+}

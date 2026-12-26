@@ -471,13 +471,17 @@ export function analyzeRealTimeShot(
   } else if (inOppBox && distM <= 13.5 && strEval.minDist >= 16 && centerAngDeg <= 46 && gkOutDistM <= 4.2) {
     sFinish = 80 + (13.5 - distM) * 1.6 + (gkGap >= 38 ? 8 : 0);
   }
+  const spdScaleFin = clamp(inp.ballSpeedScale, 0.75, 1.65);
+  const finishForce = isVolley
+    ? Math.max(baseForce * 1.28, 860 * spdScaleFin) // blazing volley laser!
+    : Math.max(baseForce * 1.24, 825 * spdScaleFin); // crisp assertive box finish!
   setCand(
     c[9], sFinish, 'CLINICAL_FINISH', isVolley ? 'VOLLEY' : 'FINISH', '#fef08a', 11,
     isVolley ? 'VOLLEY' : 'INSTEP_KICK', false, -1,
-    inp.goalX, bestTargetY, isVolley ? clamp(8 + pw * 12, 8, 22) : clamp(6 + pw * 12, 5, 19),
-    baseForce * 1.12, 0, 0.36, 0, 0,
-    baseScatter * 0.45, baseScatter * 0.32,
-    isVolley ? 'Drive volley forward' : 'Clinical box finish',
+    inp.goalX, bestTargetY, isVolley ? clamp(6 + pw * 10, 6, 18) : clamp(5 + pw * 10, 4, 15),
+    finishForce, 0, 0.40, 0, 0,
+    baseScatter * 0.38, baseScatter * 0.28,
+    isVolley ? 'Explosive volley drive' : 'Explosive box finish',
   );
 
   c.sort((a, b) => {
