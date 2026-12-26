@@ -5,6 +5,8 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { MatchHud } from './components/MatchHud';
 import { OnlineLobbyModal } from './components/OnlineLobbyModal';
 import { PauseModal } from './components/PauseModal';
+import { PracticeHud, type PracticeSpot } from './components/PracticeHud';
+import type { PracticeConfig } from './game/skillsAndPractice';
 import { ResultModal } from './components/ResultModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SquadEditorModal } from './components/SquadEditorModal';
@@ -158,6 +160,8 @@ export default function App() {
   const [showHalfTime, setShowHalfTime] = useState(false);
   const [showFullTime, setShowFullTime] = useState(false);
   const [cup, setCup] = useState<CupState | null>(null);
+  const [practiceCfg, setPracticeCfg] = useState<PracticeConfig>({ teammates: 0, opponents: 0, useGk: false });
+  const [lastSkillText, setLastSkillText] = useState<string>('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [remapping, setRemapping] = useState<{ player: 'p1' | 'p2'; action: keyof KeyBindings } | null>(null);
   const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => {
@@ -278,6 +282,7 @@ export default function App() {
           setShowFullTime(true);
         },
         onToast: pushToast,
+        onSkillUsed: (txt: string) => setLastSkillText(txt),
         onNetState: (st) => setNet(st),
         onKeybindCaptured: (player, action, code) => {
           setKeys((prev) => ({
@@ -496,6 +501,15 @@ export default function App() {
     void launchMatchWithLoading('PENALTY', cfg.hId, cfg.aId);
   }, [launchMatchWithLoading, cfg.hId, cfg.aId]);
 
+  const handleStartPractice = useCallback(() => {
+    setModal('none');
+    setShowHalfTime(false);
+    setShowFullTime(false);
+    setLastSkillText('');
+    engineRef.current?.startPractice(cfg.hId, cfg.aId, practiceCfg);
+    document.body.dataset.state = 'playing';
+  }, [cfg.hId, cfg.aId, practiceCfg]);
+
   // Title screen Enter / Space start handshake
   const isTitle = !hud || hud.mode === 'DEMO';
   useEffect(() => {
@@ -635,7 +649,7 @@ export default function App() {
   }, []);
 
   const handleTouchAction = useCallback(
-    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield', down: boolean) => {
+    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'knockon' | 'shield', down: boolean) => {
       engineRef.current?.touchAction(action, down);
     },
     [],
@@ -662,6 +676,7 @@ export default function App() {
           onStartSolo={handleStartSolo}
           onStartLocal2P={handleStartLocal2P}
           onStartPenalty={handleStartPenalty}
+          onStartPractice={handleStartPractice}
           onOpenOnline={() => setModal('online')}
           onOpenCup={() => setModal('cup')}
           onOpenSquad={() => {
@@ -714,6 +729,22 @@ export default function App() {
           onTogglePause={() => engineRef.current?.togglePause()}
           onSkipReplay={() => engineRef.current?.skipReplay()}
           onCycleReplayAngle={() => engineRef.current?.cycleReplayCamera()}
+        />
+      )}
+
+      {!isTitle && !loadingJob && hud?.mode === 'PRACTICE' && !isPaused && modal === 'none' && (
+        <PracticeHud
+          cfg={practiceCfg}
+          lastSkillText={lastSkillText}
+          onChangeCfg={(patch) => {
+            setPracticeCfg((prev) => {
+              const next = { ...prev, ...patch };
+              engineRef.current?.updatePracticeConfig(next);
+              return next;
+            });
+          }}
+          onResetBall={() => engineRef.current?.practiceResetBall()}
+          onJumpSpot={(spot: PracticeSpot) => engineRef.current?.practiceJumpSpot(spot)}
         />
       )}
 
