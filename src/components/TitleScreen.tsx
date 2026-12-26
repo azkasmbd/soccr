@@ -268,20 +268,19 @@ export function TitleScreen({
           </button>
         </div>
 
-        {/* Single Borderless Control Hint Line */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold tracking-wider text-slate-100/90 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
+        {/* Single Borderless Control Hint Line (Desktop & Mobile Abbreviations) */}
+        <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-1.5 text-[11px] font-semibold tracking-wider text-slate-100/90 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
           <span className="hidden sm:inline">
-            {formatKey(p1Keys.up)}
-            {formatKey(p1Keys.left)}
-            {formatKey(p1Keys.down)}
-            {formatKey(p1Keys.right)} Move · {formatKey(p1Keys.pass)} Smart Pass · {formatKey(p1Keys.through)} Through ·{' '}
-            {formatKey(p1Keys.shoot)} Shoot / Tackle · {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint ·{' '}
-            {formatKey(p1Keys.sw)} Switch
+            {formatKey(p1Keys.up)}{formatKey(p1Keys.left)}{formatKey(p1Keys.down)}{formatKey(p1Keys.right)} Move ·{' '}
+            {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through ·{' '}
+            {formatKey(p1Keys.shoot)} Shoot/Tackle ({formatKey(p1Keys.shoot)}+{formatKey(p1Keys.pass)} Fake) ·{' '}
+            {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+            E Skill · Space Knock-On (KO) · F Shield · R Reset (Practice)
           </span>
-          <span className="sm:hidden text-slate-200/90">
-            Touch joystick & action buttons enabled in match
+          <span className="sm:hidden text-[10px] leading-snug text-slate-200/92">
+            Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · LOB (Chip/Slide) · RUN (Sprint) · SW (Switch) · SKL (Skill) · KO (Knock-On) · SHD (Shield)
           </span>
-          <span className="uppercase tracking-[0.18em] text-emerald-300 hidden sm:inline">
+          <span className="uppercase tracking-[0.18em] text-emerald-300 hidden sm:inline shrink-0">
             Enter / Space to Start
           </span>
         </div>

@@ -287,137 +287,132 @@ export function SettingsModal({
 
               {/* Ball Speed & Gravity Tuning (AUTO / MANUAL Ratio) */}
               <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                    Ball Speed &amp; Gravity
-                  </span>
-                  <div className="flex border border-white/15">
-                    {(['auto', 'manual'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        data-testid={`ball-mode-${m}`}
-                        onClick={() =>
-                          onUpdateConfig(
-                            m === 'auto'
-                              ? { ballPhysMode: 'auto', ballGravity: 1.0 }
-                              : {
-                                  ballPhysMode: 'manual',
-                                  ballGravity: Number(
-                                    Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * ballCfg.ballRatio)).toFixed(2),
-                                  ),
-                                },
-                          )
-                        }
-                        className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
-                          ballCfg.ballPhysMode === m
-                            ? 'bg-sky-400 text-[#04130d]'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Ball Speed (x) — always adjustable */}
-                <label className="flex flex-col gap-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-300 font-semibold">Ball Speed (x)</span>
-                    <span className="font-display font-bold text-sky-300 tabular-nums">
-                      {ballCfg.ballSpeed.toFixed(2)}x
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
+                      Ball Speed &amp; Gravity
+                    </span>
+                    <span className="text-[10px] text-slate-400 mt-0.5">
+                      Default: AUTO · Speed 1.00x · Gravity 1.00x (Rasio 1 : 1.00)
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    aria-label="Ball Speed"
-                    min={0.75}
-                    max={1.65}
-                    step={0.02}
-                    value={ballCfg.ballSpeed}
-                    onChange={(e) => {
-                      const nextSpd = Number(e.target.value);
-                      onUpdateConfig(
-                        ballCfg.ballPhysMode === 'manual'
-                          ? {
-                              ballSpeed: nextSpd,
-                              ballGravity: Number(
-                                Math.min(1.8, Math.max(0.7, nextSpd * ballCfg.ballRatio)).toFixed(2),
-                              ),
-                            }
-                          : { ballSpeed: nextSpd, ballGravity: 1.0 },
-                      );
-                    }}
-                    className="pitch-slider"
-                  />
-                </label>
-
-                {ballCfg.ballPhysMode === 'auto' ? (
-                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2">
-                    <span className="text-slate-400 font-semibold">Ball Gravity (y)</span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">
-                      1.00x · Natural (Auto)
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2 bg-[#08101c] border border-sky-400/20 p-2.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × rasio)</span>
-                      <span className="font-display font-bold text-sky-300 tabular-nums">
-                        {ballCfg.ballSpeed.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Ball Gravity Ratio"
-                      min={0.6}
-                      max={1.5}
-                      step={0.05}
-                      value={ballCfg.ballRatio}
-                      onChange={(e) => {
-                        const nextRatio = Number(e.target.value);
-                        onUpdateConfig({
-                          ballRatio: nextRatio,
-                          ballGravity: Number(
-                            Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * nextRatio)).toFixed(2),
-                          ),
-                        });
-                      }}
-                      className="pitch-slider"
-                    />
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[
-                        { label: '1 : 0.85', val: 0.85 },
-                        { label: '1 : 1.00', val: 1.0 },
-                        { label: '1 : 1.15', val: 1.15 },
-                      ].map((pr) => (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.0, ballRatio: 1.0 })
+                      }
+                      className="px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                    <div className="flex border border-white/15">
+                      {(['auto', 'manual'] as const).map((m) => (
                         <button
-                          key={pr.label}
+                          key={m}
                           type="button"
+                          data-testid={`ball-mode-${m}`}
                           onClick={() =>
-                            onUpdateConfig({
-                              ballRatio: pr.val,
-                              ballGravity: Number(
-                                Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * pr.val)).toFixed(2),
-                              ),
-                            })
+                            onUpdateConfig(
+                              m === 'auto'
+                                ? { ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.0 }
+                                : {
+                                    ballPhysMode: 'manual',
+                                    ballGravity: Number(
+                                      Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * ballCfg.ballRatio)).toFixed(2),
+                                    ),
+                                  },
+                            )
                           }
-                          className={`py-1 text-[10px] font-bold border cursor-pointer transition-colors ${
-                            Math.abs(ballCfg.ballRatio - pr.val) < 0.02
-                              ? 'bg-sky-400 text-[#04130d] border-sky-300'
-                              : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
+                          className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                            ballCfg.ballPhysMode === m
+                              ? 'bg-sky-400 text-[#04130d]'
+                              : 'text-slate-300 hover:text-white'
                           }`}
                         >
-                          {pr.label}
+                          {m}
                         </button>
                       ))}
                     </div>
                   </div>
+                </div>
+
+                {ballCfg.ballPhysMode === 'auto' ? (
+                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2.5">
+                    <span className="text-slate-300 font-semibold">Auto Natural Profile</span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      Speed 1.00x · Gravity 1.00x
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-slate-300 font-semibold">Ball Speed (x)</span>
+                        <span className="font-display font-bold text-sky-300 tabular-nums">
+                          {ballCfg.ballSpeed.toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range" aria-label="Ball Speed" min={0.75} max={1.65} step={0.02}
+                        value={ballCfg.ballSpeed}
+                        onChange={(e) => {
+                          const nextSpd = Number(e.target.value);
+                          onUpdateConfig({
+                            ballSpeed: nextSpd,
+                            ballGravity: Number(
+                              Math.min(1.8, Math.max(0.7, nextSpd * ballCfg.ballRatio)).toFixed(2),
+                            ),
+                          });
+                        }}
+                        className="pitch-slider"
+                      />
+                    </label>
+                    <div className="flex flex-col gap-2 bg-[#08101c] border border-sky-400/20 p-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × rasio)</span>
+                        <span className="font-display font-bold text-sky-300 tabular-nums">
+                          {ballCfg.ballSpeed.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range" aria-label="Ball Gravity Ratio" min={0.6} max={1.5} step={0.05}
+                        value={ballCfg.ballRatio}
+                        onChange={(e) => {
+                          const nextRatio = Number(e.target.value);
+                          onUpdateConfig({
+                            ballRatio: nextRatio,
+                            ballGravity: Number(
+                              Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * nextRatio)).toFixed(2),
+                            ),
+                          });
+                        }}
+                        className="pitch-slider"
+                      />
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[{ label: '1 : 0.85', val: 0.85 }, { label: '1 : 1.00', val: 1.0 }, { label: '1 : 1.15', val: 1.15 }].map((pr) => (
+                          <button
+                            key={pr.label} type="button"
+                            onClick={() => onUpdateConfig({
+                              ballRatio: pr.val,
+                              ballGravity: Number(Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * pr.val)).toFixed(2)),
+                            })}
+                            className={`py-1 text-[10px] font-bold border cursor-pointer transition-colors ${
+                              Math.abs(ballCfg.ballRatio - pr.val) < 0.02
+                                ? 'bg-sky-400 text-[#04130d] border-sky-300'
+                                : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
+                            }`}
+                          >
+                            {pr.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
                 )}
 
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  All shots &amp; passes follow the aim marker. In AUTO, gravity stays natural (1.00x). In MANUAL, gravity scales proportionally with ball speed (y = x × ratio).
+                  Variasi alami tiap teknik (Backheel 14–20 · Chip 16–20 · Finesse 19–24.5 · Low/Poke 22–27 · Power 29–35 · Knuckle 31–37 m/s).
                 </p>
               </div>
 
@@ -1051,11 +1046,27 @@ export function SettingsModal({
                   </div>
                 ))}
               </div>
-              <div className="bg-[#0d1828] border border-amber-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
-                <span className="font-bold uppercase tracking-wider text-amber-300">Pro Controls (P1 &amp; Touch):</span>{' '}
-                <span className="font-mono text-white">E / Space</span> Skill Move (Lane Change, Roulette, Knock-On) ·{' '}
-                <span className="font-mono text-white">F / LShift</span> Shield Ball / Standing Tackle ·{' '}
-                <span className="font-mono text-white">Shoot + Pass</span> Fake Shot Cancel
+              <div className="bg-[#0d1828] border border-amber-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed flex flex-col gap-1.5">
+                <div>
+                  <span className="font-bold uppercase tracking-wider text-amber-300">Desktop (Pro &amp; Practice):</span>{' '}
+                  <span className="font-mono text-white">E</span> 7 Skill Otomatis ·{' '}
+                  <span className="font-mono text-white">Space</span> Knock-On (beri celah dribble) ·{' '}
+                  <span className="font-mono text-white">F / LShift</span> Shield / Stand Tackle ·{' '}
+                  <span className="font-mono text-white">Shoot + Pass</span> Fake Shot ·{' '}
+                  <span className="font-mono text-white">R</span> Reset Bola (Practice)
+                </div>
+                <div className="border-t border-white/10 pt-1.5">
+                  <span className="font-bold uppercase tracking-wider text-emerald-300">Daftar Singkatan Tombol Mobile:</span>{' '}
+                  <span className="font-mono text-white">SHOT</span> Shoot / Tackle (tahan &amp; geser ke <span className="text-rose-300 font-bold">✕</span> = Fake/Cancel) ·{' '}
+                  <span className="font-mono text-white">PASS</span> Smart Pass / Skip Replay ·{' '}
+                  <span className="font-mono text-white">THR</span> Through Ball ·{' '}
+                  <span className="font-mono text-white">LOB</span> Chip / Cross / Slide ·{' '}
+                  <span className="font-mono text-white">RUN</span> Sprint ·{' '}
+                  <span className="font-mono text-white">SW</span> Switch Pemain ·{' '}
+                  <span className="font-mono text-white">SKL</span> 7 Smart Skills ·{' '}
+                  <span className="font-mono text-white">KO</span> Knock-On / Celah Dribble ·{' '}
+                  <span className="font-mono text-white">SHD</span> Shield / Stand Tackle
+                </div>
               </div>
             </div>
           )}

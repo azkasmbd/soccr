@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 
-export type TouchActionName = 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'knockon' | 'shield';
+export type TouchActionName =
+  | 'shoot'
+  | 'pass'
+  | 'through'
+  | 'chip'
+  | 'sprint'
+  | 'sw'
+  | 'skill'
+  | 'knockon'
+  | 'shield';
 
 interface TouchControlsProps {
   isReplay: boolean;
   onJoystick: (mx: number, my: number, autoSprint: boolean) => void;
   onAction: (action: TouchActionName, down: boolean) => void;
+  onCancelShoot?: () => void;
   onClearAll: () => void;
 }
 
@@ -51,25 +62,13 @@ function ActionPadButton({ action, label, className, onAction }: ActionBtnProps)
         e.stopPropagation();
         if (pointerIdRef.current !== null) return;
         pointerIdRef.current = e.pointerId;
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore synthetic pointer capture failures
-        }
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
         setPressed(true);
         onAction(action, true);
       }}
-      onPointerUp={(e) => {
-        e.preventDefault();
-        release(e.pointerId);
-      }}
-      onPointerCancel={(e) => {
-        e.preventDefault();
-        release(e.pointerId);
-      }}
-      onLostPointerCapture={(e) => {
-        release(e.pointerId);
-      }}
+      onPointerUp={(e) => { e.preventDefault(); release(e.pointerId); }}
+      onPointerCancel={(e) => { e.preventDefault(); release(e.pointerId); }}
+      onLostPointerCapture={(e) => { release(e.pointerId); }}
       className={`touch-none select-none flex items-center justify-center rounded-full border font-display font-extrabold uppercase tracking-wider shadow-[0_8px_22px_rgba(0,0,0,0.48)] transition-transform duration-75 ${
         pressed ? 'scale-92 brightness-125' : ''
       } ${className}`}
@@ -83,15 +82,21 @@ export function TouchControls({
   isReplay,
   onJoystick,
   onAction,
+  onCancelShoot,
   onClearAll,
 }: TouchControlsProps) {
   const zoneRef = useRef<HTMLDivElement | null>(null);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
+  const cancelRef = useRef<HTMLDivElement | null>(null);
   const stickPidRef = useRef<number | null>(null);
+  const shootPidRef = useRef<number | null>(null);
+  const hoverCancelRef = useRef(false);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const localOriginRef = useRef<{ x: number; y: number }>({ x: 76, y: 200 });
   const [stickActive, setStickActive] = useState(false);
+  const [shootHeld, setShootHeld] = useState(false);
+  const [cancelHover, setCancelHover] = useState(false);
 
   const clampCenter = (cx: number, cy: number, width: number, height: number) => {
     const padX = Math.min(RING_HALF + 8, width * 0.5);
@@ -123,22 +128,36 @@ export function TouchControls({
   const resetStick = () => {
     stickPidRef.current = null;
     setStickActive(false);
-    if (knobRef.current) {
-      knobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
-    }
+    if (knobRef.current) knobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
     placeRingAtRest(true);
     onJoystick(0, 0, false);
   };
 
+  const checkCancelHover = (clientX: number, clientY: number) => {
+    const el = cancelRef.current;
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width * 0.5;
+    const cy = r.top + r.height * 0.5;
+    return Math.hypot(clientX - cx, clientY - cy) <= 46;
+  };
+
+  const endShoot = (pid?: number) => {
+    if (shootPidRef.current === null) return;
+    if (pid !== undefined && pid !== shootPidRef.current) return;
+    const wasCancel = hoverCancelRef.current;
+    shootPidRef.current = null;
+    hoverCancelRef.current = false;
+    setShootHeld(false);
+    setCancelHover(false);
+    if (wasCancel && onCancelShoot) onCancelShoot();
+    else onAction('shoot', false);
+  };
+
   useEffect(() => {
     placeRingAtRest(false);
-    const onResize = () => {
-      if (stickPidRef.current === null) placeRingAtRest(false);
-    };
-    const onBlur = () => {
-      resetStick();
-      onClearAll();
-    };
+    const onResize = () => { if (stickPidRef.current === null) placeRingAtRest(false); };
+    const onBlur = () => { resetStick(); endShoot(); onClearAll(); };
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -154,15 +173,12 @@ export function TouchControls({
     let dy = clientY - originRef.current.y;
     let dist = Math.hypot(dx, dy);
 
-    // Floating follow: gently slide origin toward thumb if dragged beyond outer rim
     if (zone && dist > FOLLOW_RADIUS) {
       const rect = zone.getBoundingClientRect();
       const pull = dist - FOLLOW_RADIUS;
-      const nx = dx / dist;
-      const ny = dy / dist;
       const next = clampCenter(
-        localOriginRef.current.x + nx * pull,
-        localOriginRef.current.y + ny * pull,
+        localOriginRef.current.x + (dx / dist) * pull,
+        localOriginRef.current.y + (dy / dist) * pull,
         rect.width,
         rect.height,
       );
@@ -175,73 +191,38 @@ export function TouchControls({
 
     const clamped = Math.min(dist, STICK_RADIUS);
     const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
-    const kx = Math.cos(angle) * clamped;
-    const ky = Math.sin(angle) * clamped;
-
     if (knobRef.current) {
-      knobRef.current.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0)`;
+      knobRef.current.style.transform = `translate3d(${(Math.cos(angle) * clamped).toFixed(1)}px, ${(Math.sin(angle) * clamped).toFixed(1)}px, 0)`;
     }
-
     const norm = clamped / STICK_RADIUS;
-    if (norm < 0.14) {
-      onJoystick(0, 0, false);
-      return;
-    }
+    if (norm < 0.14) { onJoystick(0, 0, false); return; }
     const scaled = (norm - 0.14) / 0.86;
     onJoystick(Math.cos(angle) * scaled, Math.sin(angle) * scaled, norm > 0.9);
   };
 
   return (
-    <div
-      data-testid="touch-controls"
-      className="pointer-events-none fixed inset-0 z-20 select-none"
-    >
-      {/* Dynamic Floating Left Joystick Zone (activates from anywhere inside left lower area) */}
+    <div data-testid="touch-controls" className="pointer-events-none fixed inset-0 z-20 select-none">
+      {/* Dynamic Floating Left Joystick */}
       <div
         ref={zoneRef}
         data-testid="touch-joystick-zone"
         onPointerDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
+          e.preventDefault(); e.stopPropagation();
           if (stickPidRef.current !== null) return;
           stickPidRef.current = e.pointerId;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore synthetic pointer capture failures
-          }
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
           const rect = e.currentTarget.getBoundingClientRect();
-          const { cx, cy } = clampCenter(
-            e.clientX - rect.left,
-            e.clientY - rect.top,
-            rect.width,
-            rect.height,
-          );
+          const { cx, cy } = clampCenter(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
           originRef.current = { x: rect.left + cx, y: rect.top + cy };
           applyRingPos(cx, cy, false);
           setStickActive(true);
           updateStickFromPointer(e.clientX, e.clientY);
         }}
-        onPointerMove={(e) => {
-          if (stickPidRef.current !== e.pointerId) return;
-          e.preventDefault();
-          updateStickFromPointer(e.clientX, e.clientY);
-        }}
-        onPointerUp={(e) => {
-          if (stickPidRef.current !== e.pointerId) return;
-          e.preventDefault();
-          resetStick();
-        }}
-        onPointerCancel={(e) => {
-          if (stickPidRef.current !== e.pointerId) return;
-          e.preventDefault();
-          resetStick();
-        }}
-        onLostPointerCapture={(e) => {
-          if (stickPidRef.current !== e.pointerId) return;
-          resetStick();
-        }}
-        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[40vw] max-w-[360px] h-[64vh] max-h-[420px]"
+        onPointerMove={(e) => { if (stickPidRef.current !== e.pointerId) return; e.preventDefault(); updateStickFromPointer(e.clientX, e.clientY); }}
+        onPointerUp={(e) => { if (stickPidRef.current !== e.pointerId) return; e.preventDefault(); resetStick(); }}
+        onPointerCancel={(e) => { if (stickPidRef.current !== e.pointerId) return; e.preventDefault(); resetStick(); }}
+        onLostPointerCapture={(e) => { if (stickPidRef.current !== e.pointerId) return; resetStick(); }}
+        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[38vw] max-w-[330px] h-[58vh] max-h-[360px]"
       >
         <div
           ref={ringRef}
@@ -256,90 +237,86 @@ export function TouchControls({
           <div
             ref={knobRef}
             className={`absolute w-[48px] h-[48px] rounded-full border-2 shadow-[0_4px_16px_rgba(0,0,0,0.55)] will-change-transform ${
-              stickActive
-                ? 'bg-emerald-400/92 border-white text-[#04130d]'
-                : 'bg-white/24 border-white/60'
+              stickActive ? 'bg-emerald-400/92 border-white' : 'bg-white/24 border-white/60'
             }`}
           />
         </div>
       </div>
 
-      {/* Right Ergonomic Action Buttons */}
+      {/* Right Ergonomic Non-Overlapping Pad (228x196px) + Floating ML-style X Cancel */}
       <div
         data-testid="touch-actions"
-        className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(14px,env(safe-area-inset-bottom))] w-[200px] h-[166px]"
+        className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(12px,env(safe-area-inset-bottom))] w-[228px] h-[196px]"
       >
-        {/* Switch (Top-Left of pad) */}
-        <ActionPadButton
-          action="sw"
-          label="SW"
-          onAction={onAction}
-          className="absolute left-[6px] top-1 w-[42px] h-[42px] bg-[#070d16]/74 border-white/30 text-slate-100 text-[11px]"
-        />
+        {/* Mobile Legends-style Drag-to-Cancel Shoot (X) */}
+        <div
+          ref={cancelRef}
+          data-testid="touch-cancel-shoot"
+          className={`pointer-events-none absolute right-1 bottom-[198px] w-[56px] h-[56px] rounded-full border-2 flex flex-col items-center justify-center transition-all duration-100 ${
+            shootHeld
+              ? cancelHover
+                ? 'opacity-100 scale-115 bg-rose-500 border-white text-white shadow-[0_0_26px_rgba(244,63,94,0.85)]'
+                : 'opacity-92 scale-100 bg-[#1a0a12]/88 border-rose-400/85 text-rose-200'
+              : 'opacity-0 scale-75'
+          }`}
+        >
+          <X className="w-6 h-6 stroke-[3]" />
+          <span className="text-[7px] font-bold uppercase tracking-wider leading-none -mt-0.5">Fake</span>
+        </div>
 
-        {/* Sprint (Top-Right of pad) */}
-        <ActionPadButton
-          action="sprint"
-          label="RUN"
-          onAction={onAction}
-          className="absolute right-0 top-0 w-[46px] h-[46px] bg-amber-500/25 border-amber-300/65 text-amber-200 text-[11px]"
-        />
+        {/* Row 3 (Top): Switch */}
+        <ActionPadButton action="sw" label="SW" onAction={onAction} className="absolute right-[58px] bottom-[122px] w-[42px] h-[42px] bg-[#070d16]/76 border-white/30 text-slate-100 text-[11px]" />
 
-        {/* Shield / Stand Tackle (Mid-Left) */}
-        <ActionPadButton
-          action="shield"
-          label="SHD"
-          onAction={onAction}
-          className="absolute left-0 bottom-[60px] w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]"
-        />
+        {/* Sprint */}
+        <ActionPadButton action="sprint" label="RUN" onAction={onAction} className="absolute right-0 bottom-[78px] w-[46px] h-[46px] bg-amber-500/25 border-amber-300/65 text-amber-200 text-[11px]" />
 
-        {/* Knock-On Space Button */}
-        <ActionPadButton
-          action="knockon"
-          label="KO"
-          onAction={onAction}
-          className="absolute right-[112px] bottom-[114px] w-[40px] h-[40px] bg-cyan-500/25 border-cyan-300/65 text-cyan-100 text-[10px]"
-        />
+        {/* Row 2 (Mid arc): KO (Knock-On / Celah Dribble), SKL (7 Skills), LOB (Chip/Slide) */}
+        <ActionPadButton action="knockon" label="KO" onAction={onAction} className="absolute right-[164px] bottom-[62px] w-[44px] h-[44px] bg-cyan-500/28 border-cyan-300/75 text-cyan-100 text-[11px]" />
+        <ActionPadButton action="skill" label="SKL" onAction={onAction} className="absolute right-[112px] bottom-[64px] w-[44px] h-[44px] bg-fuchsia-500/28 border-fuchsia-300/70 text-fuchsia-100 text-[11px]" />
+        <ActionPadButton action="chip" label="LOB" onAction={onAction} className="absolute right-[58px] bottom-[62px] w-[44px] h-[44px] bg-[#070d16]/76 border-white/30 text-slate-100 text-[11px]" />
 
-        {/* Smart Skill Move (E) */}
-        <ActionPadButton
-          action="skill"
-          label="SKL"
-          onAction={onAction}
-          className="absolute right-[110px] bottom-[64px] w-[42px] h-[42px] bg-fuchsia-500/25 border-fuchsia-300/65 text-fuchsia-100 text-[10px]"
-        />
+        {/* Row 1 (Bottom arc): SHD (Shield), THR (Through), PASS, SHOT (Drag -> X to Fake/Cancel!) */}
+        <ActionPadButton action="shield" label="SHD" onAction={onAction} className="absolute right-[178px] bottom-2 w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]" />
+        <ActionPadButton action="through" label="THR" onAction={onAction} className="absolute right-[126px] bottom-2 w-[44px] h-[44px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-[11px]" />
+        <ActionPadButton action="pass" label={isReplay ? 'SKIP' : 'PASS'} onAction={onAction} className="absolute right-[70px] bottom-0.5 w-[50px] h-[50px] bg-emerald-500/32 border-emerald-300/80 text-white text-xs" />
 
-        {/* Chip / Lob (Upper-Mid) */}
-        <ActionPadButton
-          action="chip"
-          label="LOB"
-          onAction={onAction}
-          className="absolute right-[58px] bottom-[70px] w-[44px] h-[44px] bg-[#070d16]/74 border-white/30 text-slate-100 text-[11px]"
-        />
-
-        {/* Through (Bottom-Left) */}
-        <ActionPadButton
-          action="through"
-          label="THR"
-          onAction={onAction}
-          className="absolute right-[126px] bottom-2 w-[44px] h-[44px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-[11px]"
-        />
-
-        {/* Pass / Skip Replay (Bottom-Mid) */}
-        <ActionPadButton
-          action="pass"
-          label={isReplay ? 'SKIP' : 'PASS'}
-          onAction={onAction}
-          className="absolute right-[68px] bottom-0.5 w-[50px] h-[50px] bg-emerald-500/30 border-emerald-300/80 text-white text-xs"
-        />
-
-        {/* Primary Shoot / Slide Tackle (Bottom-Right) */}
-        <ActionPadButton
-          action="shoot"
-          label="SHOT"
-          onAction={onAction}
-          className="absolute right-0 bottom-1 w-[60px] h-[60px] bg-emerald-400/90 border-white text-[#04130d] text-sm shadow-[0_10px_28px_rgba(16,185,129,0.45)]"
-        />
+        {/* Custom SHOT Button with Drag-to-X Cancel */}
+        <button
+          type="button"
+          data-touch-btn="shoot"
+          onPointerDown={(e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (shootPidRef.current !== null) return;
+            shootPidRef.current = e.pointerId;
+            hoverCancelRef.current = false;
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            setShootHeld(true);
+            setCancelHover(false);
+            onAction('shoot', true);
+          }}
+          onPointerMove={(e) => {
+            if (shootPidRef.current !== e.pointerId) return;
+            e.preventDefault();
+            const over = checkCancelHover(e.clientX, e.clientY);
+            if (over !== hoverCancelRef.current) {
+              hoverCancelRef.current = over;
+              setCancelHover(over);
+              if (over) { try { navigator.vibrate?.(18); } catch { /* ignore */ } }
+            }
+          }}
+          onPointerUp={(e) => { e.preventDefault(); endShoot(e.pointerId); }}
+          onPointerCancel={(e) => { e.preventDefault(); endShoot(e.pointerId); }}
+          onLostPointerCapture={(e) => { endShoot(e.pointerId); }}
+          className={`touch-none select-none flex items-center justify-center rounded-full border font-display font-extrabold uppercase tracking-wider transition-transform duration-75 absolute right-0 bottom-1 w-[62px] h-[62px] text-sm shadow-[0_10px_28px_rgba(16,185,129,0.45)] ${
+            shootHeld
+              ? cancelHover
+                ? 'scale-92 bg-rose-500 border-white text-white'
+                : 'scale-92 brightness-125 bg-emerald-400 border-white text-[#04130d]'
+              : 'bg-emerald-400/92 border-white text-[#04130d]'
+          }`}
+        >
+          {shootHeld && cancelHover ? '✕' : 'SHOT'}
+        </button>
       </div>
     </div>
   );
