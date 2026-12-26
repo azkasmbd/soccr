@@ -285,7 +285,7 @@ export function SettingsModal({
                 </p>
               </div>
 
-              {/* Ball Speed & Gravity Tuning (AUTO / MANUAL Ratio) */}
+              {/* Ball Speed & Gravity Tuning (Shifted range: 1.00x = 1.30x internal) */}
               <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-col">
@@ -293,14 +293,14 @@ export function SettingsModal({
                       Ball Speed &amp; Gravity
                     </span>
                     <span className="text-[10px] text-slate-400 mt-0.5">
-                      Default: AUTO · Speed 1.08x · Gravity 1.18x (Rasio 1 : 1.09)
+                      Default: AUTO · Speed 1.00x · Gravity 1.18x · Rasio 1 : 1.00
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
-                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.08, ballGravity: 1.18, ballRatio: 1.09 })
+                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 })
                       }
                       className="px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
                     >
@@ -315,13 +315,8 @@ export function SettingsModal({
                           onClick={() =>
                             onUpdateConfig(
                               m === 'auto'
-                                ? { ballPhysMode: 'auto', ballSpeed: 1.08, ballGravity: 1.18 }
-                                : {
-                                    ballPhysMode: 'manual',
-                                    ballGravity: Number(
-                                      Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * ballCfg.ballRatio)).toFixed(2),
-                                    ),
-                                  },
+                                ? { ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 }
+                                : { ballPhysMode: 'manual', ballSpeed: 1.0, ballRatio: 1.0, ballGravity: 1.18 },
                             )
                           }
                           className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
@@ -339,9 +334,9 @@ export function SettingsModal({
 
                 {ballCfg.ballPhysMode === 'auto' ? (
                   <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2.5">
-                    <span className="text-slate-300 font-semibold">Auto Natural Profile</span>
+                    <span className="text-slate-300 font-semibold">Auto Normal</span>
                     <span className="font-display font-bold text-emerald-300 tabular-nums">
-                      Speed 1.00x · Gravity 1.00x
+                      Speed 1.00x · Gravity 1.18x
                     </span>
                   </div>
                 ) : (
@@ -350,18 +345,18 @@ export function SettingsModal({
                       <div className="flex justify-between">
                         <span className="text-slate-300 font-semibold">Ball Speed (x)</span>
                         <span className="font-display font-bold text-sky-300 tabular-nums">
-                          {ballCfg.ballSpeed.toFixed(2)}x
+                          {ballCfg.ballSpeedUi.toFixed(2)}x
                         </span>
                       </div>
                       <input
-                        type="range" aria-label="Ball Speed" min={0.75} max={1.65} step={0.02}
-                        value={ballCfg.ballSpeed}
+                        type="range" aria-label="Ball Speed" min={0.50} max={1.50} step={0.05}
+                        value={ballCfg.ballSpeedUi}
                         onChange={(e) => {
-                          const nextSpd = Number(e.target.value);
+                          const uiSpd = Number(e.target.value);
                           onUpdateConfig({
-                            ballSpeed: nextSpd,
+                            ballSpeed: uiSpd,
                             ballGravity: Number(
-                              Math.min(1.8, Math.max(0.7, nextSpd * ballCfg.ballRatio)).toFixed(2),
+                              Math.min(2.2, Math.max(0.7, uiSpd * ballCfg.ballRatio * 1.18)).toFixed(2),
                             ),
                           });
                         }}
@@ -372,18 +367,18 @@ export function SettingsModal({
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × rasio)</span>
                         <span className="font-display font-bold text-sky-300 tabular-nums">
-                          {ballCfg.ballSpeed.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
+                          {ballCfg.ballSpeedUi.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
                         </span>
                       </div>
                       <input
-                        type="range" aria-label="Ball Gravity Ratio" min={0.6} max={1.5} step={0.05}
+                        type="range" aria-label="Ball Gravity Ratio" min={0.60} max={1.50} step={0.05}
                         value={ballCfg.ballRatio}
                         onChange={(e) => {
                           const nextRatio = Number(e.target.value);
                           onUpdateConfig({
                             ballRatio: nextRatio,
                             ballGravity: Number(
-                              Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * nextRatio)).toFixed(2),
+                              Math.min(2.2, Math.max(0.7, ballCfg.ballSpeedUi * nextRatio * 1.18)).toFixed(2),
                             ),
                           });
                         }}
@@ -395,7 +390,7 @@ export function SettingsModal({
                             key={pr.label} type="button"
                             onClick={() => onUpdateConfig({
                               ballRatio: pr.val,
-                              ballGravity: Number(Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * pr.val)).toFixed(2)),
+                              ballGravity: Number(Math.min(2.2, Math.max(0.7, ballCfg.ballSpeedUi * pr.val * 1.18)).toFixed(2)),
                             })}
                             className={`py-1 text-[10px] font-bold border cursor-pointer transition-colors ${
                               Math.abs(ballCfg.ballRatio - pr.val) < 0.02
@@ -412,7 +407,7 @@ export function SettingsModal({
                 )}
 
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  Variasi alami tiap teknik (Backheel 14–20 · Chip 16–20 · Finesse 19–24.5 · Low/Poke 22–27 · Power 29–35 · Knuckle 31–37 m/s).
+                  Skala normal 1.00x sudah digeser dari basis 1.30x agar terasa pas (range 0.50x–1.50x).
                 </p>
               </div>
 
@@ -629,18 +624,34 @@ export function SettingsModal({
                   </label>
                 </div>
 
-                {/* SFX & Crowd Volume */}
-                <label className="flex flex-col gap-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="font-bold uppercase tracking-widest text-slate-400">
-                      SFX &amp; Crowd Volume
+                {/* SFX Volume (Separated from Crowd!) */}
+                <div className="flex flex-col gap-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold uppercase tracking-widest text-slate-300">
+                      SFX Volume (Kick, Air, Whistle)
                     </span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">
-                      {Math.round(cfg.vol * 100)}%
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-display font-bold text-emerald-300 tabular-nums">
+                        {Math.round(cfg.vol * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="sfx-test-btn"
+                        disabled={cfg.mute}
+                        onClick={() => {
+                          SFX.volume = cfg.vol;
+                          SFX.muted = cfg.mute;
+                          SFX.testKick();
+                        }}
+                        className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-400 hover:text-[#04130d] text-emerald-200 disabled:opacity-40 cursor-pointer transition-colors"
+                      >
+                        Test SFX
+                      </button>
+                    </div>
                   </div>
                   <input
                     type="range"
+                    data-testid="sfx-vol-slider"
                     min={0}
                     max={1}
                     step={0.05}
@@ -648,7 +659,7 @@ export function SettingsModal({
                     onChange={(e) => onUpdateConfig({ vol: Number(e.target.value) })}
                     className="pitch-slider"
                   />
-                </label>
+                </div>
 
                 <div className="h-px bg-white/10" />
 
