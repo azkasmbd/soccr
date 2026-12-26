@@ -10,7 +10,8 @@ import {
   normalizeAudioConfig,
   normalizeBallConfig,
   normalizeBetaPosture,
-  normalizeBetaRealisticShooting,
+  normalizeBetaRealisticBall,
+  normalizeBetaRealisticLegs,
   normalizeGraphicsConfig,
   PRESET_NAMES,
   type AIAssistLevel,
@@ -57,7 +58,8 @@ export function SettingsModal({
   const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
   const gfx = normalizeGraphicsConfig(cfg);
   const betaProPosture = normalizeBetaPosture(cfg);
-  const betaRealisticShooting = normalizeBetaRealisticShooting(cfg);
+  const betaRealisticBall = normalizeBetaRealisticBall(cfg);
+  const betaRealisticLegs = normalizeBetaRealisticLegs(cfg);
   const ballCfg = normalizeBallConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
@@ -219,9 +221,9 @@ export function SettingsModal({
                 </p>
               </div>
 
-              {/* Beta: Realistic Shooting Biomechanics & 3D Aerodynamics */}
+              {/* Beta 2A: Realistic Ball & Kicks */}
               <div
-                data-testid="beta-realistic-shooting-card"
+                data-testid="beta-realistic-ball-card"
                 className="flex flex-col gap-2.5 bg-[#0d1828] border border-cyan-400/35 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -230,72 +232,192 @@ export function SettingsModal({
                       BETA
                     </span>
                     <span className="text-xs font-bold uppercase tracking-widest text-cyan-200 truncate">
-                      Realistic Shooting
+                      Realistic Ball &amp; Kicks
                     </span>
                   </div>
                   <button
                     type="button"
-                    data-testid="beta-realistic-shooting-toggle"
-                    onClick={() => onUpdateConfig({ betaRealisticShooting: !betaRealisticShooting })}
+                    data-testid="beta-realistic-ball-toggle"
+                    onClick={() => onUpdateConfig({ betaRealisticBall: !betaRealisticBall })}
                     className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                      betaRealisticShooting
+                      betaRealisticBall
                         ? 'bg-cyan-400 text-[#04130d] border-cyan-300'
                         : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
                     }`}
                   >
-                    {betaRealisticShooting ? 'ON' : 'OFF'}
+                    {betaRealisticBall ? 'ON' : 'OFF'}
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-300/85 leading-snug">
-                  1-button shooting (0.05–0.85s hold, double-tap &lt;0.25s Chip, 0.35s First-Time buffer, Pass fake shot): Inside Foot (Finesse ±82°), Instep Power/Knuckle (-48°), Trivela, Toe Poke, Backheel, Aerials, -11.2 m/s² 3D Magnus/drag, 0.62 skid bounce, 1.85 m/s² rolling friction, 0.80 post &amp; 92% net damping.
+                  1-button kick styles (Finesse, Instep, Trivela, Toe Poke, Backheel, Chip, Aerials), 0.35s First-Time buffer, natural spinning ball mesh, 0.80 post bounce &amp; 92% net damping. All shots &amp; passes strictly follow the aim marker.
                 </p>
               </div>
 
-              {/* Ball Speed & Gravity Tuning */}
-              <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
-                <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                  Ball Speed &amp; Gravity
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="flex flex-col gap-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-300 font-semibold">Ball Speed</span>
-                      <span className="font-display font-bold text-sky-300 tabular-nums">
-                        {ballCfg.ballSpeed.toFixed(2)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Ball Speed"
-                      min={0.75}
-                      max={1.65}
-                      step={0.02}
-                      value={ballCfg.ballSpeed}
-                      onChange={(e) => onUpdateConfig({ ballSpeed: Number(e.target.value) })}
-                      className="pitch-slider"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-300 font-semibold">Ball Gravity</span>
-                      <span className="font-display font-bold text-sky-300 tabular-nums">
-                        {ballCfg.ballGravity.toFixed(2)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Ball Gravity"
-                      min={0.75}
-                      max={1.65}
-                      step={0.02}
-                      value={ballCfg.ballGravity}
-                      onChange={(e) => onUpdateConfig({ ballGravity: Number(e.target.value) })}
-                      className="pitch-slider"
-                    />
-                  </label>
+              {/* Beta 2B: Realistic Legs & Locomotion */}
+              <div
+                data-testid="beta-realistic-legs-card"
+                className="flex flex-col gap-2.5 bg-[#0d1828] border border-violet-400/35 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-violet-400 text-[#04130d]">
+                      BETA
+                    </span>
+                    <span className="text-xs font-bold uppercase tracking-widest text-violet-200 truncate">
+                      Realistic Legs &amp; Motion
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="beta-realistic-legs-toggle"
+                    onClick={() => onUpdateConfig({ betaRealisticLegs: !betaRealisticLegs })}
+                    className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
+                      betaRealisticLegs
+                        ? 'bg-violet-400 text-[#04130d] border-violet-300'
+                        : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
+                    }`}
+                  >
+                    {betaRealisticLegs ? 'ON' : 'OFF'}
+                  </button>
                 </div>
+                <p className="text-[11px] text-slate-300/85 leading-snug">
+                  Forward / Jockey / Backpedal blending, hip bob, torso lean (0–24°), banking roll (≤20°), spine counter-rotation (±12°), 82° sprint elbows, 35–50° arm spread, ±65° gaze scan (0.4s/0.8s) &amp; angled kick footwork.
+                </p>
+              </div>
+
+              {/* Ball Speed & Gravity Tuning (AUTO / MANUAL Ratio) */}
+              <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
+                    Ball Speed &amp; Gravity
+                  </span>
+                  <div className="flex border border-white/15">
+                    {(['auto', 'manual'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        data-testid={`ball-mode-${m}`}
+                        onClick={() =>
+                          onUpdateConfig(
+                            m === 'auto'
+                              ? { ballPhysMode: 'auto', ballGravity: 1.0 }
+                              : {
+                                  ballPhysMode: 'manual',
+                                  ballGravity: Number(
+                                    Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * ballCfg.ballRatio)).toFixed(2),
+                                  ),
+                                },
+                          )
+                        }
+                        className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                          ballCfg.ballPhysMode === m
+                            ? 'bg-sky-400 text-[#04130d]'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Ball Speed (x) — always adjustable */}
+                <label className="flex flex-col gap-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-300 font-semibold">Ball Speed (x)</span>
+                    <span className="font-display font-bold text-sky-300 tabular-nums">
+                      {ballCfg.ballSpeed.toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Ball Speed"
+                    min={0.75}
+                    max={1.65}
+                    step={0.02}
+                    value={ballCfg.ballSpeed}
+                    onChange={(e) => {
+                      const nextSpd = Number(e.target.value);
+                      onUpdateConfig(
+                        ballCfg.ballPhysMode === 'manual'
+                          ? {
+                              ballSpeed: nextSpd,
+                              ballGravity: Number(
+                                Math.min(1.8, Math.max(0.7, nextSpd * ballCfg.ballRatio)).toFixed(2),
+                              ),
+                            }
+                          : { ballSpeed: nextSpd, ballGravity: 1.0 },
+                      );
+                    }}
+                    className="pitch-slider"
+                  />
+                </label>
+
+                {ballCfg.ballPhysMode === 'auto' ? (
+                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2">
+                    <span className="text-slate-400 font-semibold">Ball Gravity (y)</span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      1.00x · Natural (Auto)
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2 bg-[#08101c] border border-sky-400/20 p-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × rasio)</span>
+                      <span className="font-display font-bold text-sky-300 tabular-nums">
+                        {ballCfg.ballSpeed.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Ball Gravity Ratio"
+                      min={0.6}
+                      max={1.5}
+                      step={0.05}
+                      value={ballCfg.ballRatio}
+                      onChange={(e) => {
+                        const nextRatio = Number(e.target.value);
+                        onUpdateConfig({
+                          ballRatio: nextRatio,
+                          ballGravity: Number(
+                            Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * nextRatio)).toFixed(2),
+                          ),
+                        });
+                      }}
+                      className="pitch-slider"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { label: '1 : 0.85', val: 0.85 },
+                        { label: '1 : 1.00', val: 1.0 },
+                        { label: '1 : 1.15', val: 1.15 },
+                      ].map((pr) => (
+                        <button
+                          key={pr.label}
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig({
+                              ballRatio: pr.val,
+                              ballGravity: Number(
+                                Math.min(1.8, Math.max(0.7, ballCfg.ballSpeed * pr.val)).toFixed(2),
+                              ),
+                            })
+                          }
+                          className={`py-1 text-[10px] font-bold border cursor-pointer transition-colors ${
+                            Math.abs(ballCfg.ballRatio - pr.val) < 0.02
+                              ? 'bg-sky-400 text-[#04130d] border-sky-300'
+                              : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
+                          }`}
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  Higher speed makes power shots &amp; passes zip sharper. Higher gravity drops airborne balls faster to the grass.
+                  All shots &amp; passes follow the aim marker. In AUTO, gravity stays natural (1.00x). In MANUAL, gravity scales proportionally with ball speed (y = x × ratio).
                 </p>
               </div>
 
