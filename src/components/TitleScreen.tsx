@@ -1,4 +1,4 @@
-import { Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
+import { Dumbbell, Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
 import { teamOvrSummary } from '../game/physics';
 import { formatKey, type Difficulty, type GameConfig, type KeyBindings, type TeamDef } from '../game/types';
 
@@ -10,6 +10,7 @@ interface TitleScreenProps {
   onStartSolo: () => void;
   onStartLocal2P: () => void;
   onStartPenalty: () => void;
+  onStartPractice: () => void;
   onOpenOnline: () => void;
   onOpenCup: () => void;
   onOpenSquad: () => void;
@@ -30,6 +31,7 @@ export function TitleScreen({
   onStartSolo,
   onStartLocal2P,
   onStartPenalty,
+  onStartPractice,
   onOpenOnline,
   onOpenCup,
   onOpenSquad,
@@ -239,6 +241,15 @@ export function TitleScreen({
               >
                 <Target className="w-4 h-4 text-rose-400" />
                 Penalties
+              </button>
+              <button
+                type="button"
+                data-testid="btn-practice"
+                onClick={onStartPractice}
+                className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/88 hover:bg-fuchsia-500/20 border border-fuchsia-400/45 hover:border-fuchsia-300 px-4 py-2 text-xs font-bold uppercase tracking-wider text-fuchsia-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Dumbbell className="w-4 h-4" />
+                Practice
               </button>
             </div>
           </div>

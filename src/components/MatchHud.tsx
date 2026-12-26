@@ -116,6 +116,10 @@ export function MatchHud({
                 <span className="font-display font-bold text-sm sm:text-base tracking-wider text-amber-300 uppercase">
                   PEN
                 </span>
+              ) : hud.mode === 'PRACTICE' ? (
+                <span className="font-display font-bold text-sm sm:text-base tracking-wider text-fuchsia-300 uppercase">
+                  PRAC
+                </span>
               ) : (
                 <>
                   <span className="font-display font-bold text-xs sm:text-sm tracking-wider text-emerald-400">
@@ -324,7 +328,7 @@ export function MatchHud({
             <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
               {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
               {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
-              E/Space Skill · F Shield
+              E Skill · Space Knock-On · F Shield
             </div>
           ) : null}
         </div>

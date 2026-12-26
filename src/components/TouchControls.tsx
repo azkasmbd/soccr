@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-export type TouchActionName = 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield';
+export type TouchActionName = 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'knockon' | 'shield';
 
 interface TouchControlsProps {
   isReplay: boolean;
@@ -293,7 +293,15 @@ export function TouchControls({
           className="absolute left-0 bottom-[60px] w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]"
         />
 
-        {/* Skill Move (Center-Arc) */}
+        {/* Knock-On Space Button */}
+        <ActionPadButton
+          action="knockon"
+          label="KO"
+          onAction={onAction}
+          className="absolute right-[112px] bottom-[114px] w-[40px] h-[40px] bg-cyan-500/25 border-cyan-300/65 text-cyan-100 text-[10px]"
+        />
+
+        {/* Smart Skill Move (E) */}
         <ActionPadButton
           action="skill"
           label="SKL"
