@@ -643,8 +643,8 @@ export function computeGKProfile(diff: Difficulty, isHumanTeam: boolean, gkDefSt
   if (isHumanTeam) {
     // Player's own keeper ("bagian kita") is ultra-sharp, adaptive, and eagle-eyed!
     return {
-      reactDelay: 0.036 - defN * 0.016,
-      moveSpeed: 232 + defN * 42,
+      reactDelay: 0.025 - defN * 0.012,
+      moveSpeed: 248 + defN * 42,
       reachMult: 1.28 + defN * 0.16,
       diveSpeed: 590 + defN * 50,
       baseStopChance: 0.96 + defN * 0.03,
@@ -667,8 +667,8 @@ export function computeGKProfile(diff: Difficulty, isHumanTeam: boolean, gkDefSt
   }
   if (diff === 'Medium') {
     return {
-      reactDelay: 0.11,
-      moveSpeed: 176 + defN * 28,
+      reactDelay: 0.08,
+      moveSpeed: 194 + defN * 32,
       reachMult: 1.09 + defN * 0.12,
       diveSpeed: 505,
       baseStopChance: 0.89,
@@ -678,8 +678,8 @@ export function computeGKProfile(diff: Difficulty, isHumanTeam: boolean, gkDefSt
   }
   // Hard: elite shot-stopper right from the first minute
   return {
-    reactDelay: 0.055 - defN * 0.02,
-    moveSpeed: 205 + defN * 36,
+    reactDelay: 0.038 - defN * 0.015,
+    moveSpeed: 226 + defN * 36,
     reachMult: 1.18 + defN * 0.14,
     diveSpeed: 560,
     baseStopChance: 0.95,
@@ -708,8 +708,8 @@ export function predictGKIntercept(
   gkTeam: number,
 ): GKInterceptPlan {
   const dGoal = Math.abs(ball.x - goalX);
-  const towardGoal = goalX === 0 ? ball.vx < -125 : ball.vx > 125;
-  const ballHeadingIn = towardGoal && dGoal < 760 && ball.ow < 0;
+  const towardGoal = goalX === 0 ? ball.vx < -105 : ball.vx > 105;
+  const ballHeadingIn = towardGoal && dGoal < 820 && ball.ow < 0;
 
   if (ballHeadingIn) {
     const lineX = goalX + atkDir * 24;
@@ -720,7 +720,7 @@ export function predictGKIntercept(
       return {
         targetX: lineX,
         targetY: clampedY,
-        shouldDive: Math.abs(dy) > 16 && pred.t < 0.68,
+        shouldDive: Math.abs(dy) > 24 && pred.t < 0.56,
         diveDeltaY: dy,
         shouldRush: false,
         crossingTime: pred.t,
@@ -1349,6 +1349,7 @@ export function stepWeightedVelocity(
   dt: number,
   lockFacing = false,
   weightScale = 1,
+  sprinting = false,
 ): WeightedMoveResult {
   const pp = C.pl;
   const dM = pSt(dri);
@@ -1382,7 +1383,8 @@ export function stepWeightedVelocity(
     // Human stride biomechanics: crisp initial push-off, natural taper near top speed
     const strideTaper = 1.0 - speedFrac * 0.26;
     const revFactor = dot < -0.15 ? pp.revMult : dot < 0.45 ? 1.16 : 1.0;
-    const acc = pp.acc * dM * invMass * revFactor * clamp(strideTaper, 0.58, 1.06);
+    const spBoost = sprinting ? 1.32 : 1.0;
+    const acc = pp.acc * dM * invMass * revFactor * spBoost * clamp(strideTaper, 0.58, 1.06);
     vFwd += acc * dt;
 
     // Recombine velocity

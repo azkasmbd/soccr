@@ -2404,17 +2404,24 @@ export class ApexPitchEngine {
     const mov = mx * mx + my * my > 0.04;
     const sMax = pp.stMax * phM;
     let sp = false;
-    if (wSp && mov && p.st >= (p.st < pp.minSp ? pp.minSp : 0.5)) {
+    let tiredSp = false;
+    if (this.M.mode === 'PRACTICE') {
+      p.st = sMax;
+      if (wSp && mov) sp = true;
+    } else if (wSp && mov && p.st >= 0.8) {
       sp = true;
       p.st = Math.max(0, p.st - pp.stDrain * dt);
+    } else if (wSp && mov) {
+      tiredSp = true;
+      p.st = Math.min(sMax, p.st + pp.stReg * 0.45 * phM * dt);
     } else {
       p.st = Math.min(sMax, p.st + pp.stReg * phM * dt);
     }
-    // EQUALIZED RUN SPEED: off-ball matches dribbling identically!
     const wScale = this.cfg.weight;
-    const mxS = computeMaxSpeed(p.pac, p.dri, sp, has, wScale);
-    // Tangible body weight, stride inertia, sharp-cut speed scrub & natural stopping glide
-    const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0, wScale);
+    const mxS = tiredSp
+      ? computeMaxSpeed(p.pac, p.dri, false, has, wScale) * 1.22
+      : computeMaxSpeed(p.pac, p.dri, sp, has, wScale);
+    const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0, wScale, sp);
     p.vx = res.vx;
     p.vy = res.vy;
     p.fac = res.fac;
@@ -3301,8 +3308,8 @@ export class ApexPitchEngine {
         if (spec.isAerialFlick && !o.skillReleased && prog >= spec.releaseAt) {
           o.skillReleased = true;
           this.bl.ow = -1;
-          this.bl.pCd = 0.28;
-          o.noT = 0.34;
+          this.bl.pCd = 0.18;
+          o.noT = 0.20;
           let nearOppD = 999;
           const oBase = (1 - o.tm) * TS;
           for (let j = 0; j < TS; j++) {
@@ -3543,12 +3550,14 @@ export class ApexPitchEngine {
     this.bl.headStreak = 0; this.bl.airHeadTime = 0; this.bl.sideSpin = 0; this.bl.topSpin = 0; this.bl.realistic = false;
     SFX.bumpCrowdExcitement(0.45);
 
-    if (spd < 630 || !oppShot) {
+    const latDist = Math.abs(this.bl.y - p.y);
+    const catchChance = spd < 780 ? 1.0 : clamp(0.76 - (spd - 780) / 680 - latDist / 68 + (p.def - 75) * 0.006, 0.30, 0.90);
+    if (!oppShot || spd < 780 || (this.bl.z < 44 && Math.random() < catchChance)) {
       this.bl.ow = p.id; this.bl.pCd = 0.1; this.bl.vz = 0;
       if (oppShot && spd > 220) {
         this.M.st.sv[p.tm]++;
         if (this.pStats[p.id]) this.pStats[p.id].saves++;
-        this.pop(p.x, p.y, 44, this.hasHum(p.tm) ? 'SAVED! M/L KICK' : 'SAVED!', '#34d399');
+        this.pop(p.x, p.y, 44, this.hasHum(p.tm) ? 'CLEAN CATCH!' : 'SAVED!', '#34d399');
         SFX.gloveSave(false);
         if (this.M.mode !== 'DEMO') COMMENTATOR.say('save', { keeper: p.name });
       } else if (this.hasHum(p.tm)) {
@@ -3557,25 +3566,25 @@ export class ApexPitchEngine {
       return;
     }
 
-    const rv = spd * 0.62;
+    const rv = spd * 0.56;
     const side = this.bl.y - p.y >= 0 ? 1 : -1;
     const postY = side > 0 ? GB : GT;
     const smart = Math.random() < prof.parrySmartness;
     this.bl.ow = -1;
     let tipOver = false;
-    if (smart && this.bl.z > 30 && Math.random() < 0.5) {
+    if (smart && this.bl.z > 40 && Math.random() < 0.35) {
       tipOver = true;
       this.bl.vx = -d * rv * 0.4; this.bl.vy *= 0.25; this.bl.vz = 335;
       this.pop(p.x, p.y, 54, 'TIPPED OVER!', '#38bdf8');
-    } else if (smart && Math.abs(this.bl.y - HH) > GW * 0.2) {
+    } else if (smart && Math.abs(this.bl.y - HH) > GW * 0.36 && Math.random() < 0.45) {
       const ax = gx - this.bl.x; const ay = postY + side * 80 - this.bl.y; const l = Math.hypot(ax, ay) || 1;
       this.bl.vx = (ax / l) * rv; this.bl.vy = (ay / l) * rv; this.bl.vz = 115;
       this.pop(p.x, p.y, 50, 'PUSHED WIDE!', '#38bdf8');
     } else {
-      const ny = clamp((this.bl.y - p.y) / 34, -1, 1) + side * 0.4;
-      const nx = d * (0.55 + Math.random() * 0.35);
+      const ny = side * (0.68 + Math.random() * 0.24);
+      const nx = d * (0.62 + Math.random() * 0.28);
       const l = Math.hypot(nx, ny) || 1;
-      this.bl.vx = (nx / l) * rv; this.bl.vy = (ny / l) * rv; this.bl.vz = 110 + Math.random() * 110;
+      this.bl.vx = (nx / l) * rv; this.bl.vy = (ny / l) * rv; this.bl.vz = 95 + Math.random() * 85;
       this.pop(p.x, p.y, 46, 'PARRY!', '#38bdf8');
     }
     p.parT = 0.5; p.gkD = side; this.bl.pCd = 0.22; p.noT = 0.3;
@@ -3596,7 +3605,7 @@ export class ApexPitchEngine {
     const isHum = this.hasHum(p.tm);
     const prof = computeGKProfile(this.cfg.diff, isHum, p.def);
     const ch = clamp(
-      prof.baseStopChance - Math.max(0, spd - 580) / 1450 - Math.abs(this.bl.spin) * 0.055 - (this.pl[this.bl.ltI].sho - 78) * 0.0035,
+      prof.baseStopChance - Math.max(0, spd - 740) / 1450 - Math.abs(this.bl.spin) * 0.055 - (this.pl[this.bl.ltI].sho - 78) * 0.0035,
       isHum ? 0.45 : 0.34,
       0.98,
     );

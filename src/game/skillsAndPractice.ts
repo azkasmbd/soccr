@@ -39,7 +39,7 @@ export const SKILL_SPECS: Record<Exclude<SkillMoveId, 'NONE'>, SkillSpec> = {
   },
   RAINBOW_FLICK: {
     id: 'RAINBOW_FLICK', label: 'RAINBOW FLICK!', color: '#e879f9',
-    duration: 0.52, freezeRadiusPx: 115, freezeDur: 0.55, isAerialFlick: true, releaseAt: 0.38,
+    duration: 0.42, freezeRadiusPx: 120, freezeDur: 0.65, isAerialFlick: true, releaseAt: 0.34,
   },
   MARSEILLE_ROULETTE: {
     id: 'MARSEILLE_ROULETTE', label: 'ROULETTE 360°!', color: '#38bdf8',
@@ -103,13 +103,16 @@ export function selectIntelligentSkill(ctx: SkillContext): SkillDecision {
   const rightY = cosF;
   const speed = Math.hypot(ctx.playerVx, ctx.playerVy);
   const inLen = Math.hypot(ctx.inputX, ctx.inputY);
-  const inFwd = inLen > 0.2 ? (ctx.inputX / inLen) * cosF + (ctx.inputY / inLen) * sinF : 0.4;
-  const inLat = inLen > 0.2 ? (ctx.inputX / inLen) * rightX + (ctx.inputY / inLen) * rightY : 0;
+  const inX = inLen > 0.2 ? ctx.inputX / inLen : cosF;
+  const inY = inLen > 0.2 ? ctx.inputY / inLen : sinF;
+  const inFwd = inLen > 0.2 ? inX * cosF + inY * sinF : 0.6;
+  const inLat = inLen > 0.2 ? inX * rightX + inY * rightY : 0;
 
   let nearDistPx = 9999;
   let nearAngDeg = 0;
   let nearLat = 0;
   let closeCount = 0;
+  let frontCount = 0;
   let leftBlock = 0;
   let rightBlock = 0;
 
@@ -119,11 +122,15 @@ export function selectIntelligentSkill(ctx: SkillContext): SkillDecision {
     const dx = o.x - ctx.playerX;
     const dy = o.y - ctx.playerY;
     const d = Math.hypot(dx, dy);
-    if (d < 115) {
+    if (d < 125) {
       closeCount++;
-      const lat = (dx * rightX + dy * rightY) / (d || 1);
-      if (lat < -0.15) leftBlock += 1 / Math.max(25, d);
-      else if (lat > 0.15) rightBlock += 1 / Math.max(25, d);
+      const ndx = dx / (d || 1);
+      const ndy = dy / (d || 1);
+      const fwdDot = ndx * cosF + ndy * sinF;
+      const lat = ndx * rightX + ndy * rightY;
+      if (fwdDot > 0.35) frontCount++;
+      if (lat < -0.12) leftBlock += 1 / Math.max(20, d);
+      else if (lat > 0.12) rightBlock += 1 / Math.max(20, d);
     }
     if (d < nearDistPx) {
       nearDistPx = d;
@@ -134,81 +141,71 @@ export function selectIntelligentSkill(ctx: SkillContext): SkillDecision {
     }
   }
 
-  const openSide: 1 | -1 = Math.abs(inLat) > 0.28
+  const openSide: 1 | -1 = Math.abs(inLat) > 0.25
     ? (inLat >= 0 ? 1 : -1)
     : (rightBlock <= leftBlock ? 1 : -1);
 
   const nearDistM = nearDistPx * 0.04;
+  const nearWing = ctx.playerY < 165 || ctx.playerY > 835;
   let chosen: Exclude<SkillMoveId, 'NONE'>;
   let reason = '1v1';
 
-  if (ctx.isPracticeEmpty || nearDistM > 5.2) {
+  if (ctx.isPracticeEmpty || nearDistM > 5.0) {
     chosen = FREESTYLE_ORDER[Math.abs(ctx.freestyleCycle) % FREESTYLE_ORDER.length];
     reason = ctx.isPracticeEmpty ? 'Freestyle' : 'Open Space';
   } else if (closeCount >= 2 && inFwd >= -0.15) {
-    // Surrounded: Rainbow Flick priority to break forward over defenders!
     chosen = 'RAINBOW_FLICK';
-    reason = 'Break Double Press';
-  } else if (inFwd < -0.25 && nearDistM <= 3.2) {
+    reason = 'Break Crowd';
+  } else if (inFwd < -0.35 || (nearAngDeg >= 125 && nearDistM <= 2.8)) {
     chosen = 'NEYMAR_FLICK';
-    reason = 'Reverse Showboat';
-  } else if (nearAngDeg < 52 && nearDistM <= 3.8 && closeCount === 1) {
-    const pool: Exclude<SkillMoveId, 'NONE'>[] = ['ELASTICO', 'HOCUS_POCUS', 'AKKA_3000', 'MARSEILLE_ROULETTE'];
-    const filtered = pool.filter((x) => x !== ctx.lastSkill);
-    chosen = filtered[Math.abs(ctx.freestyleCycle) % filtered.length];
-    reason = '1v1 Bypass';
-  } else {
-    const scores: Record<Exclude<SkillMoveId, 'NONE'>, { score: number; why: string }> = {
-      ELASTICO: {
-        score: (nearAngDeg < 48 && nearDistM >= 1.2 && nearDistM <= 4.0 ? 82 : 45) + (Math.abs(leftBlock - rightBlock) > 0.004 ? 18 : 0),
-        why: '1v1 Front Cut',
-      },
-      RAINBOW_FLICK: {
-        score: (nearAngDeg < 34 && nearDistM >= 0.9 && nearDistM <= 3.3 ? 84 : 30) + (speed > 130 ? 16 : 0) + (ctx.playerDri >= 76 ? 10 : -18),
-        why: 'Tight Front Gap',
-      },
-      MARSEILLE_ROULETTE: {
-        score: (closeCount >= 2 ? 98 : 48) + (nearAngDeg >= 25 && nearAngDeg <= 95 ? 24 : 0),
-        why: closeCount >= 2 ? 'Double Press' : 'Diagonal Turn',
-      },
-      AKKA_3000: {
-        score: (speed >= 150 && nearDistM >= 1.3 && nearDistM <= 3.8 ? 80 : 38) + (Math.abs(inLat) > 0.25 ? 18 : 0),
-        why: 'Fast Lateral Gap',
-      },
-      HOCUS_POCUS: {
-        score: (nearAngDeg >= 42 && nearAngDeg <= 120 && nearDistM <= 3.4 ? 86 : 36) + (Math.abs(inLat) > 0.3 ? 14 : 0),
-        why: 'Side Pressure',
-      },
-      BOLASIE_FLICK: {
-        score: (speed < 185 && nearDistM <= 3.1 && nearAngDeg < 60 ? 84 : 32) + (ctx.playerY < 170 || ctx.playerY > 830 ? 22 : 0),
-        why: 'Tight Wing Escape',
-      },
-      NEYMAR_FLICK: {
-        score: (inFwd < -0.25 && nearDistM <= 3.0 ? 96 : nearDistM <= 2.4 && closeCount === 1 && ctx.playerDri >= 82 ? 78 : 22),
-        why: inFwd < -0.25 ? 'Reverse Showboat' : 'Close Flair',
-      },
-    };
-    if (ctx.lastSkill !== 'NONE') scores[ctx.lastSkill].score -= 26;
-
-    let bestId: Exclude<SkillMoveId, 'NONE'> = 'ELASTICO';
-    let bestScore = -1e9;
-    for (const id of FREESTYLE_ORDER) {
-      const sc = scores[id].score + (ctx.playerDri - 75) * 0.2;
-      if (sc > bestScore) { bestScore = sc; bestId = id; reason = scores[id].why; }
+    reason = 'Back Escape';
+  } else if (nearAngDeg >= 54 && nearAngDeg < 125) {
+    if (Math.abs(inLat) > 0.35 && inLat * nearLat < 0) {
+      chosen = 'HOCUS_POCUS';
+      reason = 'Opposite Cut';
+    } else {
+      chosen = 'MARSEILLE_ROULETTE';
+      reason = '360° Side Turn';
     }
-    chosen = bestId;
+  } else {
+    if (nearAngDeg < 14 && leftBlock > 0.008 && rightBlock > 0.008) {
+      chosen = 'RAINBOW_FLICK';
+      reason = 'Center Wall Lob';
+    } else if (nearWing || (speed < 155 && nearDistM < 2.8)) {
+      chosen = 'BOLASIE_FLICK';
+      reason = 'Tight Escape';
+    } else if (speed >= 185 && Math.abs(leftBlock - rightBlock) > 0.004) {
+      chosen = 'AKKA_3000';
+      reason = 'Sprint Diagonal Gap';
+    } else if (ctx.lastSkill === 'ELASTICO' && frontCount === 1) {
+      chosen = 'HOCUS_POCUS';
+      reason = '1v1 Quick Whip';
+    } else {
+      chosen = 'ELASTICO';
+      reason = '1v1 Snappy Cut';
+    }
   }
 
-  let exitDx = cosF * 0.78 + rightX * openSide * 0.62;
-  let exitDy = sinF * 0.78 + rightY * openSide * 0.62;
+  let exitDx = cosF * 0.84 + rightX * openSide * 0.54;
+  let exitDy = sinF * 0.84 + rightY * openSide * 0.54;
   if (chosen === 'RAINBOW_FLICK' || chosen === 'BOLASIE_FLICK') {
-    exitDx = cosF; exitDy = sinF;
+    exitDx = inLen > 0.25 ? inX * 0.7 + cosF * 0.3 : cosF;
+    exitDy = inLen > 0.25 ? inY * 0.7 + sinF * 0.3 : sinF;
+  } else if (chosen === 'AKKA_3000') {
+    exitDx = cosF * 0.88 + rightX * openSide * 0.48;
+    exitDy = sinF * 0.88 + rightY * openSide * 0.48;
   } else if (chosen === 'NEYMAR_FLICK') {
-    exitDx = -cosF * 0.92 + rightX * openSide * 0.35;
-    exitDy = -sinF * 0.92 + rightY * openSide * 0.35;
+    if (inLen > 0.25) {
+      exitDx = inX;
+      exitDy = inY;
+    } else {
+      exitDx = -cosF * 0.90 + rightX * openSide * 0.42;
+      exitDy = -sinF * 0.90 + rightY * openSide * 0.42;
+    }
   } else if (chosen === 'HOCUS_POCUS') {
-    exitDx = cosF * 0.55 - Math.sign(nearLat || 1) * rightX * 0.84;
-    exitDy = sinF * 0.55 - Math.sign(nearLat || 1) * rightY * 0.84;
+    const awaySign = nearLat !== 0 ? -Math.sign(nearLat) : openSide;
+    exitDx = cosF * 0.76 + rightX * awaySign * 0.65;
+    exitDy = sinF * 0.76 + rightY * awaySign * 0.65;
   }
   const el = Math.hypot(exitDx, exitDy) || 1;
   return { id: chosen, reason, side: openSide, exitDx: exitDx / el, exitDy: exitDy / el };
@@ -243,11 +240,12 @@ export function sampleSkillBallOffset(
     return { fwd: -14 + 42 * s, lat: side * (12 - 38 * s), z: 6 * Math.sin(k * Math.PI) };
   }
   if (id === 'AKKA_3000') {
-    if (p < 0.5) {
-      const k = p / 0.5;
-      return { fwd: 16 + 4 * k, lat: side * 20 * k, z: 9 * Math.sin(k * Math.PI) };
+    if (p < 0.48) {
+      const k = p / 0.48;
+      return { fwd: 16 + 4 * k, lat: -side * 20 * k, z: 4 * Math.sin(k * Math.PI) };
     }
-    return { fwd: 20, lat: side * 20, z: 6 };
+    const k = (p - 0.48) / 0.52;
+    return { fwd: 20 + 6 * k, lat: side * (-20 + 42 * k), z: 7 * k };
   }
   if (id === 'RAINBOW_FLICK') {
     const k = Math.min(1, p / 0.38);
@@ -581,10 +579,10 @@ export function computeSkillFlickLaunch(
   const g = Math.max(360, gravPxPerS2);
   const pSpd = Math.max(0, playerSpeedPx);
   const vz =
-    sk === 'RAINBOW_FLICK' ? 355 + clamp(pSpd * 0.14, 0, 50)
-      : sk === 'BOLASIE_FLICK' ? 325 + clamp(pSpd * 0.14, 0, 45)
-        : sk === 'AKKA_3000' ? 245 + clamp(pSpd * 0.10, 0, 32)
-          : 350;
+    sk === 'RAINBOW_FLICK' ? 285 + clamp(pSpd * 0.08, 0, 28)
+      : sk === 'BOLASIE_FLICK' ? 265 + clamp(pSpd * 0.08, 0, 25)
+        : sk === 'AKKA_3000' ? 165 + clamp(pSpd * 0.06, 0, 20)
+          : 275;
 
   const estAirT = (vz + Math.sqrt(Math.max(0, vz * vz + 2 * g * Math.max(0, startZ)))) / g;
 
@@ -622,7 +620,7 @@ export function computeSkillFlickLaunch(
   let leadDist = Math.hypot(targetX - playerX, targetY - playerY);
   if (passMateId < 0) {
     const oppClear = nearestOppDistPx < 155 ? Math.max(92, nearestOppDistPx + 78) : 118;
-    const maxSelfReach = clamp(Math.max(210, pSpd * estAirT * 0.90), 145, 290);
+    const maxSelfReach = clamp(Math.max(175, pSpd * estAirT * 0.86), 125, 235);
     leadDist = sk === 'NEYMAR_FLICK'
       ? clamp(128 + pSpd * 0.16, 128, 210)
       : clamp(Math.max(oppClear, pSpd * estAirT * 0.76), 112, maxSelfReach);
