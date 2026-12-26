@@ -35,6 +35,7 @@ export interface NetCallbacks {
     sh: number;
     sp: number;
     c: number[];
+    q?: [number, number];
   }) => void;
   onPlayerLeft: (slot: number) => void;
   onRoomClosed: (reason: string) => void;
@@ -76,8 +77,11 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ],
+  iceCandidatePoolSize: 6,
 };
 
 function makeRandomCode(): string {
@@ -1106,7 +1110,7 @@ export class MultiplayerClient {
           if (changed) this.broadcastCloudLobbyState();
         }
       }
-    }, 1500);
+    }, 2500);
   }
 
   private stopHeartbeat(): void {
@@ -1244,6 +1248,7 @@ export class MultiplayerClient {
         sh: Number(msg.sh),
         sp: Number(msg.sp),
         c: (msg.c as number[]) || [0, 0, 0, 0, 0, 0, 0],
+        q: Array.isArray(msg.q) ? [Number(msg.q[0] || 0), Number(msg.q[1] || 0)] : undefined,
       });
     }
   }
@@ -1464,7 +1469,31 @@ export class MultiplayerClient {
     return false;
   }
 
-  sendSnapshot(snap: Record<string, unknown>): void {
+  public getTransportStats(): { isDirect: boolean; isRtc: boolean; bufferedBytes: number } {
+    if (this.transport === 'local-ws') {
+      return { isDirect: true, isRtc: false, bufferedBytes: this.ws?.bufferedAmount || 0 };
+    }
+    if (this.state.role === 'guest') {
+      const isRtc = Boolean(this.guestDc && this.guestDc.readyState === 'open');
+      const bufferedBytes = isRtc ? (this.guestDc?.bufferedAmount || 0) : (this.mqttWs?.bufferedAmount || 0);
+      return { isDirect: isRtc, isRtc, bufferedBytes };
+    }
+    if (this.cloudHostRoom) {
+      let allRtc = false;
+      let first = true;
+      let bufferedBytes = 0;
+      for (const peer of this.cloudHostRoom.peers.values()) {
+        const dcOpen = Boolean(peer.dc && peer.dc.readyState === 'open');
+        if (first) { allRtc = dcOpen; first = false; }
+        else allRtc = allRtc && dcOpen;
+        bufferedBytes = Math.max(bufferedBytes, dcOpen ? (peer.dc?.bufferedAmount || 0) : (this.mqttWs?.bufferedAmount || 0));
+      }
+      return { isDirect: allRtc, isRtc: allRtc, bufferedBytes };
+    }
+    return { isDirect: false, isRtc: false, bufferedBytes: 0 };
+  }
+
+  sendSnapshot(snap: Record<string, unknown>, forceNow = false): void {
     if (this.transport === 'local-ws') {
       this.sendLocalRaw({ type: 'game:snap', ...snap });
       return;
@@ -1478,15 +1507,14 @@ export class MultiplayerClient {
 
     for (const peer of room.peers.values()) {
       if (peer.dc && peer.dc.readyState === 'open') {
-        if (peer.dc.bufferedAmount < 64 * 1024) {
+        if (forceNow || peer.dc.bufferedAmount < 32 * 1024) {
           try {
             peer.dc.send(json);
             continue;
           } catch {
-            // fallback for this peer
+            // fallback to MQTT for this peer
           }
         } else {
-          // Drop stale frame rather than buffering old state on congested link
           continue;
         }
       }
@@ -1495,11 +1523,10 @@ export class MultiplayerClient {
 
     if (needMqttFallback) {
       const now = performance.now();
-      // EMQX public backup rate-limits >10 msg/s; shiftr & hivemq handle 30Hz cleanly
       const brokerUrl = CLOUD_MQTT_BROKERS[this.activeBrokerIdx]?.url || '';
-      const minIntervalMs = brokerUrl.includes('emqx') ? 65 : 22;
-      if (now - this.cloudSnapLastMs >= minIntervalMs) {
-        if (!this.mqttWs || this.mqttWs.bufferedAmount < 64 * 1024) {
+      const minIntervalMs = brokerUrl.includes('emqx') ? 60 : 20;
+      if (forceNow || now - this.cloudSnapLastMs >= minIntervalMs) {
+        if (forceNow || !this.mqttWs || this.mqttWs.bufferedAmount < 24 * 1024) {
           this.cloudSnapLastMs = now;
           this.mqttPublish(topicRoomSnap(room.code), json);
         }
@@ -1507,13 +1534,29 @@ export class MultiplayerClient {
     }
   }
 
-  sendGuestInput(seq: number, mx: number, my: number, sh: boolean, sp: boolean, counters: number[]): void {
-    const payload = { type: 'game:input', seq, mx, my, sh: sh ? 1 : 0, sp: sp ? 1 : 0, c: counters };
+  sendGuestInput(
+    seq: number,
+    mx: number,
+    my: number,
+    sh: boolean,
+    sp: boolean,
+    counters: number[],
+    q?: [number, number],
+  ): void {
+    const payload: Record<string, unknown> = {
+      type: 'game:input',
+      seq,
+      mx: Math.round(mx * 100) * 0.01,
+      my: Math.round(my * 100) * 0.01,
+      sh: sh ? 1 : 0,
+      sp: sp ? 1 : 0,
+      c: counters,
+    };
+    if (q) payload.q = q;
     if (this.transport === 'local-ws') {
       this.sendLocalRaw(payload);
       return;
     }
-
     if (this.guestDc && this.guestDc.readyState === 'open') {
       try {
         this.guestDc.send(JSON.stringify(payload));

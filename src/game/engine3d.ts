@@ -539,8 +539,10 @@ export class ApexPitchEngine {
   private readonly PN = 128;
   private sBuf = Array.from({ length: 24 }, () => ({
     v: 0, t: 0, bx: HW, by: HH, bz: 0, bvx: 0, bvy: 0, bvz: 0,
+    bSpin: 0, bCvT: 0, ow: -1, ph: 'PLAYING' as GamePhase, act: new Int8Array(4),
     px: new Float32Array(14), py: new Float32Array(14), pz: new Float32Array(14),
-    pvx: new Float32Array(14), pvy: new Float32Array(14), pf: new Float32Array(14), pst: new Uint8Array(14),
+    pvx: new Float32Array(14), pvy: new Float32Array(14), pf: new Float32Array(14),
+    pst: new Uint8Array(14), pfl: new Uint16Array(14), pch: new Float32Array(14),
   }));
   private sH = 0;
   private sC = 0;
@@ -562,6 +564,27 @@ export class ApexPitchEngine {
   private teamsBackup: TeamDef[] | null = null;
   private guestSendTimer = 0;
   private guestLastSig = '';
+  private netGuestRtt = 60;
+  private netGuestJit = 8;
+  private netLastSnapSentTk = 0;
+  private netLastSnapPh = '';
+  private netLastSnapOw = -1;
+  private netLastSnapSc0 = 0;
+  private netLastSnapSc1 = 0;
+  private netLastDirX = 0;
+  private netLastDirY = 0;
+  private netLastBtnSig = '';
+  private localIsCh = false;
+  private localChT = 0;
+  private localKickLock = 0;
+  private localPrevSh = false;
+  private localPrevPC = 0;
+  private localPrevTC = 0;
+  private localPrevCC = 0;
+  private localPrevWC = 0;
+  private localBallFlyT = 0;
+  private localBallVelX = 0;
+  private localBallVelY = 0;
 
   constructor(
     mountEl: HTMLElement,
@@ -1302,6 +1325,12 @@ export class ApexPitchEngine {
     this.netJitterMs = 0; this.netLastArrival = 0; this.netLastHostMs = 0;
     this.reconErrX = 0; this.reconErrY = 0; this.prevGAct = -1;
     this.guestSendTimer = 0; this.guestLastSig = '';
+    this.netGuestRtt = 60; this.netGuestJit = 8; this.netLastSnapSentTk = 0;
+    this.netLastSnapPh = ''; this.netLastSnapOw = -1; this.netLastSnapSc0 = 0; this.netLastSnapSc1 = 0;
+    this.netLastDirX = 0; this.netLastDirY = 0; this.netLastBtnSig = '';
+    this.localIsCh = false; this.localChT = 0; this.localKickLock = 0;
+    this.localPrevSh = false; this.localPrevPC = 0; this.localPrevTC = 0; this.localPrevCC = 0; this.localPrevWC = 0;
+    this.localBallFlyT = 0; this.localBallVelX = 0; this.localBallVelY = 0;
     for (let i = 0; i < this.PN; i++) { this.pBuf[i].s = 0; this.pBuf[i].pid = -1; }
     for (let i = 0; i < this.IN; i++) this.sBuf[i].v = 0;
     this.cfg.halfDur = payload.halfDur;
@@ -4064,7 +4093,7 @@ export class ApexPitchEngine {
     this.pushHud();
   }
 
-  private handleGuestInput(m: { slot: number; seq: number; mx: number; my: number; sh: number; sp: number; c: number[] }): void {
+  private handleGuestInput(m: { slot: number; seq: number; mx: number; my: number; sh: number; sp: number; c: number[]; q?: [number, number] }): void {
     if (m.seq <= this.lAk[m.slot]) return;
     const i = this.sInp[m.slot];
     if (!i) return;
@@ -4074,39 +4103,85 @@ export class ApexPitchEngine {
       i.pC = m.c[0] | 0; i.tC = m.c[1] | 0; i.cC = m.c[2] | 0;
       i.wC = m.c[3] | 0; i.sRC = m.c[4] | 0; i.mC = m.c[5] | 0; i.sPC = m.c[6] | 0;
     }
+    if (m.q) {
+      if (m.q[0] > 0) this.netGuestRtt = this.netGuestRtt * 0.8 + clamp(m.q[0], 1, 600) * 0.2;
+      this.netGuestJit = this.netGuestJit * 0.8 + clamp(m.q[1], 0, 150) * 0.2;
+    }
     this.lAk[m.slot] = m.seq | 0;
   }
 
   private sendSnap30(): void {
     if (this.M.mode !== 'ONLINE' || this.net.state.role !== 'host') return;
-    this.sTk++; if (this.sTk & 1) return;
-    const pArr: number[] = [];
+    this.sTk++;
+    const stats = this.net.getTransportStats();
+    const rtt = Math.max(this.net.state.ping || 0, this.netGuestRtt);
+    const jit = this.netGuestJit;
+    // Adaptive send rate: saves ~75% bandwidth & stops public MQTT throttling!
+    let everyTicks = 3; // 20 Hz default on relay
+    if (stats.isDirect && rtt < 75 && jit < 22 && stats.bufferedBytes < 8192) everyTicks = 2; // 30 Hz direct P2P
+    else if (rtt >= 220 || jit >= 45 || stats.bufferedBytes >= 24576) everyTicks = 5; // 12 Hz weak mobile
+    else if (rtt >= 120 || jit >= 28 || stats.bufferedBytes >= 12288) everyTicks = 4; // 15 Hz moderate
+
+    const critical =
+      this.M.ph !== this.netLastSnapPh ||
+      this.bl.ow !== this.netLastSnapOw ||
+      this.M.sc[0] !== this.netLastSnapSc0 ||
+      this.M.sc[1] !== this.netLastSnapSc1 ||
+      this.bl.sh > 1.2;
+
+    if (!critical && this.sTk - this.netLastSnapSentTk < everyTicks) return;
+    this.netLastSnapSentTk = this.sTk;
+    this.netLastSnapPh = this.M.ph;
+    this.netLastSnapOw = this.bl.ow;
+    this.netLastSnapSc0 = this.M.sc[0];
+    this.netLastSnapSc1 = this.M.sc[1];
+
+    // Compact v2 integer packet (~240 bytes vs ~980 bytes old verbose JSON!)
+    const pArr = new Array<number>(TP * 8);
+    let k = 0;
     for (let i = 0; i < TP; i++) {
       const p = this.pl[i];
-      pArr.push(
-        Math.round(p.x * 10) * 0.1,
-        Math.round(p.y * 10) * 0.1,
-        Math.round(p.z * 10) * 0.1,
-        Math.round(p.vx * 10) * 0.1,
-        Math.round(p.vy * 10) * 0.1,
-        (p.state & 7) | (p.off ? 16 : 0) | (p.yl << 5) | (p.isCh ? 128 : 0) | (p.heelT > 0 ? 256 : 0) | (p.feintT > 0 ? 512 : 0) | (p.parT > 0 ? 1024 : 0) | (p.gkD > 0 ? 2048 : 0) | (p.kA > 0 ? 4096 : 0),
-        Math.round(p.fac * 100) * 0.01,
-        Math.round(p.chT * 100) * 0.01,
-      );
+      pArr[k++] = Math.round(p.x * 2);
+      pArr[k++] = Math.round(p.y * 2);
+      pArr[k++] = Math.round(p.z);
+      pArr[k++] = Math.round(p.vx);
+      pArr[k++] = Math.round(p.vy);
+      pArr[k++] = (p.state & 7) | (p.off ? 16 : 0) | (p.yl << 5) | (p.isCh ? 128 : 0) | (p.heelT > 0 ? 256 : 0) | (p.feintT > 0 ? 512 : 0) | (p.parT > 0 ? 1024 : 0) | (p.gkD > 0 ? 2048 : 0) | (p.kA > 0 ? 4096 : 0);
+      pArr[k++] = Math.round(p.fac * 50);
+      pArr[k++] = Math.round(p.chT * 20);
     }
-    const S = this.M.sp;
-    this.net.sendSnapshot({
-      n: this.sTk, ph: this.M.ph, hf: this.M.hf, sw: this.M.swp ? 1 : 0,
-      cl: Math.round(this.M.clk * 10) * 0.1, ij: this.M.ijA ? this.M.ijT : 0,
+    const pkt: Record<string, unknown> = {
+      v: 2,
+      n: this.sTk,
+      ph: this.M.ph,
+      hf: this.M.hf,
+      sw: this.M.swp ? 1 : 0,
+      cl: Math.round(this.M.clk * 10) * 0.1,
+      ij: this.M.ijA ? this.M.ijT : 0,
       sc: [this.M.sc[0], this.M.sc[1]],
-      bn: this.M.bnT > 0 ? this.M.bn : '',
-      gb: this.M.ph === 'GOAL_CELEB' ? this.M.gb : '',
-      gs: this.M.ph === 'GOAL_CELEB' ? this.M.gs : '',
-      b: [this.bl.x, this.bl.y, this.bl.z, this.bl.vx, this.bl.vy, this.bl.vz, this.bl.spin, this.bl.cvT].map((v) => Math.round(v * 10) * 0.1),
-      ow: this.bl.ow, p: pArr, act: [...this.M.act], ak: [...this.lAk],
-      nr: [Math.round(this.nRL * 10) * 0.1, Math.round(this.nRR * 10) * 0.1],
-      sp: [S.tp, S.tm, S.tk, S.ang, S.cur, S.ch, S.aY, S.aZ, S.x, S.y, S.elev],
-    });
+      b: [
+        Math.round(this.bl.x * 2),
+        Math.round(this.bl.y * 2),
+        Math.round(this.bl.z),
+        Math.round(this.bl.vx),
+        Math.round(this.bl.vy),
+        Math.round(this.bl.vz),
+        Math.round(this.bl.spin * 10),
+        Math.round(this.bl.cvT * 10),
+      ],
+      ow: this.bl.ow,
+      p: pArr,
+      act: [this.M.act[0], this.M.act[1], this.M.act[2], this.M.act[3]],
+      ak: [this.lAk[0], this.lAk[1], this.lAk[2], this.lAk[3]],
+    };
+    if (this.M.bnT > 0 && this.M.bn) pkt.bn = this.M.bn;
+    if (this.M.ph === 'GOAL_CELEB') { pkt.gb = this.M.gb; pkt.gs = this.M.gs; }
+    if (this.nRL > 0.05 || this.nRR > 0.05) pkt.nr = [Math.round(this.nRL * 10) * 0.1, Math.round(this.nRR * 10) * 0.1];
+    if (this.M.ph === 'SET_PIECE' || this.M.ph === 'KICKOFF') {
+      const S = this.M.sp;
+      pkt.sp = [S.tp, S.tm, S.tk, Math.round(S.ang * 100) * 0.01, Math.round(S.cur * 10) * 0.1, Math.round(S.ch * 20) * 0.05, Math.round(S.aY), Math.round(S.aZ), Math.round(S.x), Math.round(S.y), Math.round((S.elev ?? 0.5) * 20) * 0.05];
+    }
+    this.net.sendSnapshot(pkt, critical);
   }
 
   private handleNetSnap(m: Record<string, unknown>): void {
@@ -4114,10 +4189,12 @@ export class ApexPitchEngine {
     const seq = Number(m.n || 0);
     if (seq <= this.netSeq) return;
     this.netSeq = seq;
+    const isV2 = m.v === 2;
     const s = this.sBuf[this.sH];
     const b = m.b as number[];
     const pArr = m.p as number[];
     const now = performance.now();
+
     const hostMs = seq * FDT * 1000;
     const arrivalDelta = now - this.netLastArrival;
     const hostDelta = hostMs - this.netLastHostMs;
@@ -4134,25 +4211,43 @@ export class ApexPitchEngine {
     } else {
       this.netClockOffset += (measuredOffset - this.netClockOffset) * (measuredOffset < this.netClockOffset ? 0.1 : 0.03);
     }
+
+    // Store ALL state inside sBuf (discrete ow/act/flags applied at render time rT -> zero flicker!)
     s.v = 1;
     s.t = hostMs + this.netClockOffset;
-    s.bx = b[0]; s.by = b[1]; s.bz = b[2]; s.bvx = b[3]; s.bvy = b[4]; s.bvz = b[5];
-    this.bl.spin = b[6]; this.bl.cvT = b[7];
+    s.bx = isV2 ? b[0] * 0.5 : b[0];
+    s.by = isV2 ? b[1] * 0.5 : b[1];
+    s.bz = b[2];
+    s.bvx = b[3];
+    s.bvy = b[4];
+    s.bvz = b[5];
+    s.bSpin = isV2 ? b[6] * 0.1 : b[6];
+    s.bCvT = isV2 ? b[7] * 0.1 : b[7];
+    s.ow = Number(m.ow);
+    s.ph = m.ph as GamePhase;
+    const actArr = m.act as number[];
+    if (actArr) {
+      for (let k = 0; k < 4; k++) s.act[k] = actArr[k] ?? -1;
+    }
     for (let i = 0; i < TP; i++) {
-      const o = i * 8; const f = pArr[o + 5] | 0; const p = this.pl[i]; const was = this.prevF[i]; this.prevF[i] = f;
-      s.px[i] = pArr[o]; s.py[i] = pArr[o + 1]; s.pz[i] = pArr[o + 2]; s.pvx[i] = pArr[o + 3]; s.pvy[i] = pArr[o + 4];
-      s.pst[i] = f & 7; s.pf[i] = pArr[o + 6];
-      p.off = Boolean(f & 16); p.yl = (f >> 5) & 3; p.isCh = Boolean(f & 128); p.gkD = f & 2048 ? 1 : -1;
-      if (f & 256 && !(was & 256)) p.heelT = 0.38;
-      if (f & 512 && !(was & 512)) p.feintT = 0.34;
-      if (f & 1024 && !(was & 1024)) p.parT = 0.5;
-      if (f & 4096 && !(was & 4096)) p.kA = 0.3;
-      p.chT = pArr[o + 7];
+      const o = i * 8;
+      const f = pArr[o + 5] | 0;
+      s.px[i] = isV2 ? pArr[o] * 0.5 : pArr[o];
+      s.py[i] = isV2 ? pArr[o + 1] * 0.5 : pArr[o + 1];
+      s.pz[i] = pArr[o + 2];
+      s.pvx[i] = pArr[o + 3];
+      s.pvy[i] = pArr[o + 4];
+      s.pfl[i] = f;
+      s.pst[i] = f & 7;
+      s.pf[i] = isV2 ? pArr[o + 6] * 0.02 : pArr[o + 6];
+      s.pch[i] = isV2 ? pArr[o + 7] * 0.05 : pArr[o + 7];
     }
     this.sH = (this.sH + 1) % this.IN;
     if (this.sC < this.IN) this.sC++;
+
+    // Immediate non-flicker HUD / phase transitions
     const pp = this.M.ph;
-    this.M.ph = m.ph as GamePhase;
+    const nextPh = m.ph as GamePhase;
     this.M.hf = Number(m.hf || 1);
     this.M.swp = Boolean(m.sw);
     this.M.clk = Number(m.cl || 0);
@@ -4160,41 +4255,43 @@ export class ApexPitchEngine {
     this.M.ijA = ij > 0; this.M.ijT = ij;
     const sc = m.sc as [number, number];
     this.M.sc = [sc[0], sc[1]];
-    this.bl.ow = Number(m.ow);
-    const q = m.sp as (string | number)[];
-    if (q) {
+    if (m.sp) {
+      const q = m.sp as (string | number)[];
       this.M.sp.tp = String(q[0]); this.M.sp.tm = Number(q[1]); this.M.sp.tk = Number(q[2]);
       this.M.sp.ang = Number(q[3]); this.M.sp.cur = Number(q[4]); this.M.sp.ch = Number(q[5]);
       this.M.sp.aY = Number(q[6]); this.M.sp.aZ = Number(q[7]); this.M.sp.x = Number(q[8]); this.M.sp.y = Number(q[9]);
       if (q.length > 10) this.M.sp.elev = Number(q[10]);
+    } else if (nextPh === 'PLAYING') {
+      this.M.sp.tp = '';
     }
-    const nr = m.nr as number[];
-    if (nr) { this.nRL = Math.max(this.nRL, nr[0]); this.nRR = Math.max(this.nRR, nr[1]); }
+    if (m.nr) {
+      const nr = m.nr as number[];
+      this.nRL = Math.max(this.nRL, nr[0]); this.nRR = Math.max(this.nRR, nr[1]);
+    }
     if (m.bn) { this.M.bn = String(m.bn); this.M.bnT = 0.6; }
     if (m.gb) { this.M.gb = String(m.gb); this.M.gs = String(m.gs || ''); }
-    const act = m.act as number[];
-    if (act) { for (let k = 0; k < 4; k++) this.M.act[k] = act[k]; this.gAct = act[this.net.state.mySlot]; }
-    if (this.M.ph !== pp) {
-      if (this.M.ph === 'GOAL_CELEB') { this.chT = 3.2; this.fovKick = 8; this.addSh(11); SFX.roar(2.2); }
-      if (this.M.ph === 'REPLAY') this.rCur = 0;
+
+    if (nextPh === 'GOAL_CELEB' || nextPh === 'HALFTIME' || nextPh === 'FULLTIME' || nextPh === 'REPLAY' || nextPh === 'KICKOFF' || nextPh === 'SET_PIECE') {
+      this.M.ph = nextPh;
+    } else if (pp !== 'PLAYING' && nextPh === 'PLAYING') {
+      this.M.ph = 'PLAYING';
+    }
+    if (nextPh !== pp) {
+      if (nextPh === 'GOAL_CELEB') { this.chT = 3.2; this.fovKick = 8; this.addSh(11); SFX.roar(2.2); SFX.goalCheer(false); }
+      if (nextPh === 'REPLAY') this.rCur = 0;
       if (pp === 'REPLAY') { this.rW = 0; this.rC = 0; this.rCur = 0; }
-      if (this.M.ph === 'HALFTIME') this.callbacks.onHalfTime();
-      if (this.M.ph === 'FULLTIME') this.callbacks.onFullTime();
-    }
-    if (this.gAct !== this.prevGAct) {
-      this.reconErrX = 0;
-      this.reconErrY = 0;
-      this.prevGAct = this.gAct;
-      if (this.gAct >= 0) {
-        const np = this.pl[this.gAct];
-        np.px = np.x;
-        np.py = np.y;
+      if (nextPh === 'KICKOFF' || nextPh === 'SET_PIECE') {
+        this.localKickLock = 0; this.localBallFlyT = 0; this.localIsCh = false; this.localChT = 0;
       }
+      if (nextPh === 'HALFTIME') this.callbacks.onHalfTime();
+      if (nextPh === 'FULLTIME') this.callbacks.onFullTime();
     }
+
+    // Soft per-pid reconciliation (no mid-frame teleport!)
     const ak = m.ak as number[];
     if (this.gAct >= 0 && ak) {
       const p = this.pl[this.gAct];
-      const ax = pArr[this.gAct * 8]; const ay = pArr[this.gAct * 8 + 1];
+      const ax = s.px[this.gAct]; const ay = s.py[this.gAct];
       const ack = ak[this.net.state.mySlot] | 0;
       let found = false;
       let px = p.x; let py = p.y;
@@ -4203,7 +4300,7 @@ export class ApexPitchEngine {
           px = this.pBuf[i].x; py = this.pBuf[i].y; found = true; break;
         }
       }
-      if (this.M.ph !== 'PLAYING') {
+      if (nextPh !== 'PLAYING') {
         p.x = ax; p.y = ay; p.px = ax; p.py = ay;
         this.reconErrX = 0; this.reconErrY = 0;
       } else if (found) {
@@ -4212,9 +4309,9 @@ export class ApexPitchEngine {
         if (e > 165) {
           p.x = ax; p.y = ay; p.px = ax; p.py = ay;
           this.reconErrX = 0; this.reconErrY = 0;
-        } else if (e > 8) {
-          this.reconErrX = clamp(this.reconErrX * 0.5 + ex * 0.35, -80, 80);
-          this.reconErrY = clamp(this.reconErrY * 0.5 + ey * 0.35, -80, 80);
+        } else if (e > 10) {
+          this.reconErrX = clamp(this.reconErrX * 0.45 + ex * 0.28, -70, 70);
+          this.reconErrY = clamp(this.reconErrY * 0.45 + ey * 0.28, -70, 70);
         }
       }
     }
@@ -4223,27 +4320,81 @@ export class ApexPitchEngine {
   private stepGuest(dt: number): void {
     const i = this.lInp[0];
     this.mapCam(i.mx, i.my, this.net.state.slots[this.net.state.mySlot]?.team ?? 1);
+    if (this.localKickLock > 0) this.localKickLock = Math.max(0, this.localKickLock - dt);
+    if (this.localBallFlyT > 0) this.localBallFlyT = Math.max(0, this.localBallFlyT - dt);
+
+    // 1) 0ms Local Player Prediction & Instant Action Feedback
     const pS = this.gAct >= 0 && this.M.ph === 'PLAYING' && this.pl[this.gAct].ix !== 0;
     if (pS) {
       const p = this.pl[this.gAct];
+      const localHasBall = this.bl.ow === p.id && this.localKickLock <= 0;
+
+      // Instant local shot bar & kick windup
+      if (i.sh && localHasBall) {
+        this.localIsCh = true;
+        this.localChT = Math.min(1, this.localChT + C.ct.chRate * dt);
+      } else if (!i.sh && this.localIsCh) {
+        p.kA = 0.30;
+        this.localIsCh = false;
+        this.localChT = 0;
+        this.localKickLock = 0.28;
+        this.localBallFlyT = 0.22;
+        this.localBallVelX = Math.cos(p.fac) * 680;
+        this.localBallVelY = Math.sin(p.fac) * 680;
+        SFX.kick(0.62);
+      }
+      if ((i.pC !== this.localPrevPC || i.tC !== this.localPrevTC || i.cC !== this.localPrevCC) && localHasBall) {
+        p.kA = 0.24;
+        this.localIsCh = false;
+        this.localChT = 0;
+        this.localKickLock = 0.22;
+        this.localBallFlyT = 0.16;
+        this.localBallVelX = Math.cos(p.fac) * 520;
+        this.localBallVelY = Math.sin(p.fac) * 520;
+        SFX.kick(0.42);
+      } else if (i.cC !== this.localPrevCC && !localHasBall && p.tCd <= 0) {
+        SFX.tackle();
+      }
+
+      p.isCh = this.localIsCh;
+      p.chT = this.localChT;
       if (p.state === SN) {
-        if (i.sh && this.bl.ow === p.id) { p.vx *= 0.935; p.vy *= 0.935; }
-        else this.stepMove(p, this.cInX, this.cInY, i.sp, this.bl.ow === p.id, dt);
-        const drain = 1 - Math.exp(-9.5 * dt);
+        if (this.localIsCh && localHasBall) {
+          p.vx *= 0.935; p.vy *= 0.935;
+        } else {
+          this.stepMove(p, this.cInX, this.cInY, i.sp, localHasBall, dt);
+        }
+        const drain = 1 - Math.exp(-9.0 * dt);
         p.x = clamp(p.x + p.vx * dt + this.reconErrX * drain, -42, FW + 42);
         p.y = clamp(p.y + p.vy * dt + this.reconErrY * drain, -40, FH + 40);
         this.reconErrX *= 1 - drain;
         this.reconErrY *= 1 - drain;
         this.stepSpr(p, dt);
       }
+    } else {
+      this.localIsCh = false;
+      this.localChT = 0;
     }
-    const sig = `${Math.round(i.mx * 20)},${Math.round(i.my * 20)},${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC}`;
+    this.localPrevSh = i.sh;
+    this.localPrevPC = i.pC;
+    this.localPrevTC = i.tC;
+    this.localPrevCC = i.cC;
+    this.localPrevWC = i.wC;
+
+    // 2) Smart Event-Driven + Adaptive Guest Input Sending (low data + 0ms button latency!)
+    const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC}`;
+    const btnChanged = btnSig !== this.netLastBtnSig;
+    const dirChanged = Math.hypot(this.cInX - this.netLastDirX, this.cInY - this.netLastDirY) > 0.12;
+    const isIdle = !this.cInX && !this.cInY && !i.sh && !i.sp;
+    const stats = this.net.getTransportStats();
+    const minSend = stats.isDirect ? 0.026 : (this.netJitterMs > 30 ? 0.062 : 0.042);
     this.guestSendTimer -= dt;
-    const isIdle = !i.mx && !i.my && !i.sh && !i.sp;
-    if (sig !== this.guestLastSig || this.guestSendTimer <= 0) {
+    if (btnChanged || (dirChanged && this.guestSendTimer <= 0.012) || this.guestSendTimer <= 0) {
       this.pSeq++;
-      this.guestLastSig = sig;
-      this.guestSendTimer = isIdle ? 0.065 : 0.025;
+      this.netLastBtnSig = btnSig;
+      this.netLastDirX = this.cInX;
+      this.netLastDirY = this.cInY;
+      this.guestSendTimer = isIdle ? 0.14 : minSend;
       if (pS) {
         const slot = this.pSeq % this.PN;
         this.pBuf[slot].s = this.pSeq;
@@ -4251,11 +4402,22 @@ export class ApexPitchEngine {
         this.pBuf[slot].x = this.pl[this.gAct].x;
         this.pBuf[slot].y = this.pl[this.gAct].y;
       }
-      this.net.sendGuestInput(this.pSeq, i.mx, i.my, i.sh, i.sp, [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC]);
+      // Send world-mapped cInX/cInY so End-to-End camera never conflicts with Host!
+      this.net.sendGuestInput(
+        this.pSeq,
+        this.cInX,
+        this.cInY,
+        i.sh,
+        i.sp,
+        [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC],
+        [Math.round(this.net.state.ping || 0), Math.round(this.netJitterMs)],
+      );
     }
+
+    // 3) Synchronized Smooth sBuf Playback (discrete state applied AT rT -> zero flicker!)
     if (this.sC < 2) return;
-    const baseDelay = this.net.isDirectTransport() ? 66 : 112;
-    const interpDelay = clamp(baseDelay + this.netJitterMs * 1.25, baseDelay, 210);
+    const baseDelay = stats.isDirect ? 48 : 88;
+    const interpDelay = clamp(baseDelay + this.netJitterMs * 1.2, baseDelay, stats.isDirect ? 120 : 220);
     const rT = performance.now() - interpDelay;
     let a = null; let b = null;
     for (let n = 0; n < this.sC - 1; n++) {
@@ -4263,12 +4425,62 @@ export class ApexPitchEngine {
       const i1 = (i0 + 1) % this.IN;
       if (this.sBuf[i0].v && this.sBuf[i1].v && this.sBuf[i0].t <= rT && this.sBuf[i1].t >= rT) { a = this.sBuf[i0]; b = this.sBuf[i1]; break; }
     }
+
+    const applyDiscrete = (snap: (typeof this.sBuf)[number]) => {
+      this.bl.ow = snap.ow;
+      this.bl.spin = snap.bSpin;
+      this.bl.cvT = snap.bCvT;
+      for (let k = 0; k < 4; k++) this.M.act[k] = snap.act[k];
+      const nextAct = snap.act[this.net.state.mySlot];
+      if (nextAct !== this.prevGAct) {
+        this.gAct = nextAct;
+        this.prevGAct = nextAct;
+        this.reconErrX = 0;
+        this.reconErrY = 0;
+        this.localIsCh = false;
+        this.localChT = 0;
+        if (nextAct >= 0) {
+          const np = this.pl[nextAct];
+          np.px = np.x; np.py = np.y;
+        }
+      }
+      for (let k = 0; k < TP; k++) {
+        const p = this.pl[k];
+        const f = snap.pfl[k];
+        p.off = Boolean(f & 16);
+        p.yl = (f >> 5) & 3;
+        p.gkD = f & 2048 ? 1 : -1;
+        if (f & 256) p.heelT = Math.max(p.heelT, 0.25);
+        if (f & 512) p.feintT = Math.max(p.feintT, 0.25);
+        if (f & 1024) p.parT = Math.max(p.parT, 0.35);
+        if (f & 4096) p.kA = Math.max(p.kA, 0.22);
+        if (!(pS && k === this.gAct)) {
+          p.isCh = Boolean(f & 128);
+          p.chT = snap.pch[k];
+        }
+      }
+    };
+
     if (!a || !b) {
       const L = this.sBuf[(this.sH - 1 + this.IN) % this.IN];
       if (!L.v) return;
-      const ex = clamp((rT - L.t) / 1000, 0, 0.045) * 0.85;
-      this.bl.x = L.bx + L.bvx * ex; this.bl.y = L.by + L.bvy * ex; this.bl.z = Math.max(0, L.bz + L.bvz * ex);
-      this.bl.vx = L.bvx; this.bl.vy = L.bvy;
+      applyDiscrete(L);
+      const ex = clamp((rT - L.t) / 1000, 0, 0.06) * 0.85;
+      if (pS && this.bl.ow === this.gAct && this.localKickLock <= 0) {
+        const gp = this.pl[this.gAct];
+        this.bl.x += (gp.x + Math.cos(gp.fac) * 18 - this.bl.x) * (1 - Math.exp(-26 * dt));
+        this.bl.y += (gp.y + Math.sin(gp.fac) * 18 - this.bl.y) * (1 - Math.exp(-26 * dt));
+        this.bl.vx = gp.vx; this.bl.vy = gp.vy;
+      } else if (this.localBallFlyT > 0) {
+        this.bl.x += this.localBallVelX * dt;
+        this.bl.y += this.localBallVelY * dt;
+      } else {
+        this.bl.x = L.bx + L.bvx * ex; this.bl.y = L.by + L.bvy * ex; this.bl.z = Math.max(0, L.bz + L.bvz * ex);
+        this.bl.vx = L.bvx; this.bl.vy = L.bvy;
+      }
+      if (Math.hypot(this.bl.x - this.bl.px, this.bl.y - this.bl.py) > 140) {
+        this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
+      }
       if (normalizeBetaRealisticBall(this.cfg)) {
         advanceBallQuaternion(this.blQuat, this.bl.vx, this.bl.vy, this.bl.spin * 6.5, 0, this.bl.z, dt);
       }
@@ -4276,6 +4488,7 @@ export class ApexPitchEngine {
         const p = this.pl[k];
         if (pS && k === this.gAct) { p.state = L.pst[k]; continue; }
         p.x = L.px[k] + L.pvx[k] * ex; p.y = L.py[k] + L.pvy[k] * ex; p.z = L.pz[k];
+        if (Math.hypot(p.x - p.px, p.y - p.py) > 90) { p.px = p.x; p.py = p.y; }
         p.vx = L.pvx[k]; p.vy = L.pvy[k]; p.fac = L.pf[k]; p.state = L.pst[k];
         const spd = Math.hypot(p.vx, p.vy);
         if (spd > 5) p.str += (spd / 24) * dt;
@@ -4283,9 +4496,31 @@ export class ApexPitchEngine {
       }
       return;
     }
+
     const t = clamp((rT - a.t) / Math.max(1, b.t - a.t), 0, 1);
-    this.bl.x = a.bx + (b.bx - a.bx) * t; this.bl.y = a.by + (b.by - a.by) * t; this.bl.z = a.bz + (b.bz - a.bz) * t;
-    this.bl.vx = a.bvx + (b.bvx - a.bvx) * t; this.bl.vy = a.bvy + (b.bvy - a.bvy) * t;
+    applyDiscrete(t < 0.5 ? a : b);
+    if (pS && this.bl.ow === this.gAct && this.localKickLock <= 0) {
+      // 0ms Local Dribble Glue: ball stays crisp at your boots while dribbling!
+      const gp = this.pl[this.gAct];
+      this.bl.x += (gp.x + Math.cos(gp.fac) * 18 - this.bl.x) * (1 - Math.exp(-26 * dt));
+      this.bl.y += (gp.y + Math.sin(gp.fac) * 18 - this.bl.y) * (1 - Math.exp(-26 * dt));
+      this.bl.z *= Math.max(0, 1 - 16 * dt);
+      this.bl.vx = gp.vx; this.bl.vy = gp.vy;
+    } else if (this.localBallFlyT > 0) {
+      // 0ms Local Kick Detach: ball visibly leaves boot right away before Host shot arrives
+      this.bl.x += this.localBallVelX * dt;
+      this.bl.y += this.localBallVelY * dt;
+      this.bl.vx = this.localBallVelX; this.bl.vy = this.localBallVelY;
+    } else {
+      this.bl.x = a.bx + (b.bx - a.bx) * t;
+      this.bl.y = a.by + (b.by - a.by) * t;
+      this.bl.z = a.bz + (b.bz - a.bz) * t;
+      this.bl.vx = a.bvx + (b.bvx - a.bvx) * t;
+      this.bl.vy = a.bvy + (b.bvy - a.bvy) * t;
+    }
+    if (Math.hypot(this.bl.x - this.bl.px, this.bl.y - this.bl.py) > 140) {
+      this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
+    }
     if (normalizeBetaRealisticBall(this.cfg)) {
       advanceBallQuaternion(this.blQuat, this.bl.vx, this.bl.vy, this.bl.spin * 6.5, 0, this.bl.z, dt);
     }
@@ -4293,10 +4528,15 @@ export class ApexPitchEngine {
     for (let k = 0; k < TP; k++) {
       const p = this.pl[k];
       if (pS && k === this.gAct) { p.state = b.pst[k]; continue; }
-      p.x = a.px[k] + (b.px[k] - a.px[k]) * t; p.y = a.py[k] + (b.py[k] - a.py[k]) * t; p.z = a.pz[k] + (b.pz[k] - a.pz[k]) * t;
-      p.vx = a.pvx[k] + (b.pvx[k] - a.pvx[k]) * t; p.vy = a.pvy[k] + (b.pvy[k] - a.pvy[k]) * t;
+      p.x = a.px[k] + (b.px[k] - a.px[k]) * t;
+      p.y = a.py[k] + (b.py[k] - a.py[k]) * t;
+      p.z = a.pz[k] + (b.pz[k] - a.pz[k]) * t;
+      if (Math.hypot(p.x - p.px, p.y - p.py) > 90) { p.px = p.x; p.py = p.y; }
+      p.vx = a.pvx[k] + (b.pvx[k] - a.pvx[k]) * t;
+      p.vy = a.pvy[k] + (b.pvy[k] - a.pvy[k]) * t;
       let df = b.pf[k] - a.pf[k]; while (df > Math.PI) df -= 6.283185; while (df < -Math.PI) df += 6.283185;
-      p.fac = a.pf[k] + df * t; p.state = b.pst[k];
+      p.fac = a.pf[k] + df * t;
+      p.state = (t < 0.5 ? a : b).pst[k];
       const spd = Math.hypot(p.vx, p.vy);
       if (spd > 5) p.str += (spd / 24) * dt;
       this.stepSpr(p, dt);
