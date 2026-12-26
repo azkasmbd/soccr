@@ -1351,3 +1351,29 @@ test('long-range INSTEP power shot stays flat & fast instead of ballooning high'
   assert.ok(farPower.speedMs >= 36, `Expected fast power shot >= 36 m/s, got ${farPower.speedMs}`);
   assert.ok(farPower.vz <= 11.8 * 25 + 1, `Power shot vz too high (floaty!): ${farPower.vz / 25} m/s`);
 });
+
+
+import { normalizeBetaRealisticBall, normalizeBetaRealisticLegs } from './types';
+
+test('split beta toggles (ball vs legs) work independently and migrate legacy saves', () => {
+  assert.equal(normalizeBetaRealisticBall({}), true);
+  assert.equal(normalizeBetaRealisticLegs({}), true);
+  assert.equal(normalizeBetaRealisticBall({ betaRealisticBall: false, betaRealisticLegs: true }), false);
+  assert.equal(normalizeBetaRealisticLegs({ betaRealisticBall: false, betaRealisticLegs: true }), true);
+  assert.equal(normalizeBetaRealisticBall({ betaRealisticShooting: false }), false);
+  assert.equal(normalizeBetaRealisticLegs({ betaRealisticShooting: false }), false);
+});
+
+test('ball physics AUTO keeps natural gravity 1.0x and MANUAL scales gravity proportionally to speed', () => {
+  const autoCfg = normalizeBallConfig({ ballPhysMode: 'auto', ballSpeed: 1.4, ballRatio: 1.3 });
+  assert.equal(autoCfg.ballPhysMode, 'auto');
+  assert.equal(autoCfg.ballSpeed, 1.4);
+  assert.equal(autoCfg.ballGravity, 1.0);
+
+  const manualEq = normalizeBallConfig({ ballPhysMode: 'manual', ballSpeed: 1.24, ballRatio: 1.0 });
+  assert.equal(manualEq.ballPhysMode, 'manual');
+  assert.equal(manualEq.ballGravity, 1.24);
+
+  const manualProp = normalizeBallConfig({ ballPhysMode: 'manual', ballSpeed: 1.2, ballRatio: 1.25 });
+  assert.equal(manualProp.ballGravity, 1.5);
+});
