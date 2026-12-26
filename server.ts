@@ -86,7 +86,9 @@ interface ClientSlot {
 
 interface Room {
   code: string;
-  format: '1v1' | '2v2';
+  roomName: string;
+  scope: 'local' | 'global';
+  format: '1v1';
   hostTeamId: number;
   awayTeamId: number;
   status: 'lobby' | 'playing';
@@ -121,21 +123,22 @@ function safeSend(ws: WebSocket, payload: unknown): void {
 }
 
 function serializeLobby(room: Room) {
-  const maxSlots = room.format === '2v2' ? 4 : 2;
   const slots = [];
-  for (let s = 0; s < maxSlots; s++) {
+  for (let s = 0; s < 2; s++) {
     const c = room.clients.get(s);
     slots.push({
       slot: s,
       connected: Boolean(c),
       label: c ? c.name : s === 0 ? 'Host' : 'Open',
-      team: c ? c.team : (s % 2) as 0 | 1,
+      team: (s === 0 ? 0 : 1) as 0 | 1,
     });
   }
   return {
     type: 'room:state',
     code: room.code,
-    format: room.format,
+    roomName: room.roomName,
+    scope: room.scope,
+    format: '1v1',
     status: room.status,
     hostTeamId: room.hostTeamId,
     awayTeamId: room.awayTeamId,
@@ -208,12 +211,14 @@ async function startServer() {
     const openRooms = [];
     for (const room of rooms.values()) {
       const maxSlots = room.format === '2v2' ? 4 : 2;
-      if (room.status === 'lobby' && room.clients.size < maxSlots) {
+      if (room.status === 'lobby' && room.clients.size < 2) {
         openRooms.push({
           code: room.code,
-          format: room.format,
+          roomName: room.roomName,
+          scope: room.scope,
+          format: '1v1',
           players: room.clients.size,
-          maxPlayers: maxSlots,
+          maxPlayers: 2,
           hostTeamId: room.hostTeamId,
           awayTeamId: room.awayTeamId,
         });
@@ -598,14 +603,18 @@ async function startServer() {
 
       if (type === 'room:create') {
         removeClient(ws);
-        const format: '1v1' | '2v2' = msg.format === '2v2' ? '2v2' : '1v1';
         const hostTeamId = Number.isInteger(msg.hostTeamId) ? Math.max(0, Math.min(9, Number(msg.hostTeamId))) : 0;
-        const awayTeamId = Number.isInteger(msg.awayTeamId) ? Math.max(0, Math.min(9, Number(msg.awayTeamId))) : 1;
-        const name = String(msg.name || 'Host').slice(0, 18);
+        let awayTeamId = Number.isInteger(msg.awayTeamId) ? Math.max(0, Math.min(9, Number(msg.awayTeamId))) : 1;
+        if (awayTeamId === hostTeamId) awayTeamId = (hostTeamId + 1) % 10;
+        const name = String(msg.name || 'Host').trim().slice(0, 18) || 'Host';
         const code = generateRoomCode();
+        const roomName = String(msg.roomName || '').trim().slice(0, 24) || `Room ${code}`;
+        const scope = msg.scope === 'global' ? 'global' : 'local';
         const room: Room = {
           code,
-          format,
+          roomName,
+          scope,
+          format: '1v1',
           hostTeamId,
           awayTeamId,
           status: 'lobby',
@@ -616,7 +625,7 @@ async function startServer() {
         };
         rooms.set(code, room);
         wsMeta.set(ws, { roomCode: code, slot: 0 });
-        safeSend(ws, { type: 'room:joined', role: 'host', slot: 0, code });
+        safeSend(ws, { type: 'room:joined', role: 'host', slot: 0, code, roomName, scope });
         safeSend(ws, serializeLobby(room));
         return;
       }
@@ -646,7 +655,7 @@ async function startServer() {
         const team = (openSlot % 2) as 0 | 1;
         room.clients.set(openSlot, { ws, slot: openSlot, name, team, lastSeen: Date.now() });
         wsMeta.set(ws, { roomCode: code, slot: openSlot });
-        safeSend(ws, { type: 'room:joined', role: 'guest', slot: openSlot, code });
+        safeSend(ws, { type: 'room:joined', role: 'guest', slot: openSlot, code, roomName: room.roomName, scope: room.scope });
         broadcastRoom(room, serializeLobby(room));
         return;
       }
@@ -662,11 +671,10 @@ async function startServer() {
       if (!room) return;
 
       if (type === 'room:config' && meta.slot === 0) {
-        if (msg.format === '1v1' || msg.format === '2v2') {
-          room.format = msg.format;
-        }
+        if (typeof msg.roomName === 'string' && msg.roomName.trim()) room.roomName = msg.roomName.trim().slice(0, 24);
         if (Number.isInteger(msg.hostTeamId)) room.hostTeamId = Math.max(0, Math.min(9, Number(msg.hostTeamId)));
         if (Number.isInteger(msg.awayTeamId)) room.awayTeamId = Math.max(0, Math.min(9, Number(msg.awayTeamId)));
+        if (room.awayTeamId === room.hostTeamId) room.awayTeamId = (room.hostTeamId + 1) % 10;
         broadcastRoom(room, serializeLobby(room));
         return;
       }
@@ -712,6 +720,7 @@ async function startServer() {
             sh: msg.sh,
             sp: msg.sp,
             c: msg.c,
+            q: msg.q,
           });
         }
         return;
