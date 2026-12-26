@@ -310,10 +310,14 @@ export function MatchHud({
               <button
                 type="button"
                 onClick={onSkipReplay}
-                className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/92 hover:bg-emerald-500 text-white hover:text-[#04130d] border border-white/25 px-4 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                className={`clip-tag min-h-[44px] flex items-center gap-1.5 border px-4 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                  hud.isNetGuest
+                    ? 'bg-[#070d16]/85 border-amber-400/40 text-amber-200/90 hover:border-amber-300'
+                    : 'bg-[#070d16]/92 hover:bg-emerald-500 text-white hover:text-[#04130d] border-white/25'
+                }`}
               >
                 <FastForward className="w-3.5 h-3.5" />
-                Skip · M
+                {hud.isNetGuest ? 'Skip (Host)' : 'Skip · M'}
               </button>
             </div>
           ) : !showTouch ? (

@@ -214,7 +214,7 @@ export function TitleScreen({
                 className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/90 hover:bg-emerald-500/20 border border-emerald-400/45 hover:border-emerald-300 px-4 py-2 text-xs font-bold uppercase tracking-wider text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Wifi className="w-4 h-4" />
-                Online
+                Multiplayer
               </button>
               <button
                 type="button"
