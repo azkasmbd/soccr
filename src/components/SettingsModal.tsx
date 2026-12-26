@@ -293,14 +293,14 @@ export function SettingsModal({
                       Ball Speed &amp; Gravity
                     </span>
                     <span className="text-[10px] text-slate-400 mt-0.5">
-                      Default: AUTO · Speed 1.00x · Gravity 1.00x (Rasio 1 : 1.00)
+                      Default: AUTO · Speed 1.08x · Gravity 1.18x (Rasio 1 : 1.09)
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
-                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.0, ballRatio: 1.0 })
+                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.08, ballGravity: 1.18, ballRatio: 1.09 })
                       }
                       className="px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
                     >
@@ -315,7 +315,7 @@ export function SettingsModal({
                           onClick={() =>
                             onUpdateConfig(
                               m === 'auto'
-                                ? { ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.0 }
+                                ? { ballPhysMode: 'auto', ballSpeed: 1.08, ballGravity: 1.18 }
                                 : {
                                     ballPhysMode: 'manual',
                                     ballGravity: Number(
