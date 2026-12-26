@@ -883,13 +883,13 @@ export class ApexPitchEngine {
     this.trMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.trMesh);
 
-    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399 }), 22);
+    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.36, depthWrite: false }), 22);
     this.spDots.frustumCulled = false;
     for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, zeroM);
     this.spDots.instanceMatrix.needsUpdate = true;
     this.scene.add(this.spDots);
 
-    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.92, depthWrite: false }), 12);
+    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.34, depthWrite: false }), 12);
     this.passArcDots.frustumCulled = false;
     for (let i = 0; i < 12; i++) this.passArcDots.setMatrixAt(i, zeroM);
     this.passArcDots.instanceMatrix.needsUpdate = true;
@@ -897,7 +897,7 @@ export class ApexPitchEngine {
 
     this.passRing = new THREE.Mesh(
       new THREE.RingGeometry(0.54, 0.84, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }), // passRing opacity 0.38
     );
     this.passRing.rotation.x = -Math.PI / 2;
     this.passRing.position.y = 0.06;
@@ -906,7 +906,7 @@ export class ApexPitchEngine {
 
     this.bounceRing = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 0.66, 24),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false }), // bounceRing opacity 0.30
     );
     this.bounceRing.rotation.x = -Math.PI / 2;
     this.bounceRing.position.y = 0.055;
@@ -915,7 +915,7 @@ export class ApexPitchEngine {
 
     this.targetRing = new THREE.Mesh(
       new THREE.RingGeometry(0.55, 0.88, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }), // targetRing opacity 0.38
     );
     this.targetRing.rotation.x = -Math.PI / 2;
     this.targetRing.position.y = 0.05;
@@ -926,7 +926,7 @@ export class ApexPitchEngine {
     dropGeo.setAttribute('position', new THREE.BufferAttribute(this.aimDropPos, 3));
     this.aimDropLine = new THREE.Line(
       dropGeo,
-      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.72 }),
+      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.28 }), // aimDropLine opacity 0.28
     );
     this.aimDropLine.frustumCulled = false;
     this.aimDropLine.visible = false;
@@ -2505,7 +2505,9 @@ export class ApexPitchEngine {
     this.bl.ow = -1;
     this.bl.vx = sol.vx;
     this.bl.vy = sol.vy;
-    this.bl.vz = isHdrHeight ? Math.min(sol.vz, 65) : sol.vz;
+    if (isHdrHeight) this.bl.vz = Math.min(sol.vz, 65);
+    else if (best.type === 'CLINICAL_FINISH') this.bl.vz = Math.min(sol.vz, isAirHeight ? 130 : 210);
+    else this.bl.vz = sol.vz;
     this.bl.spin = best.spin;
     this.bl.dip = best.dip;
     this.bl.knk = best.knk;
@@ -2611,7 +2613,7 @@ export class ApexPitchEngine {
     this.bl.topSpin = kind === 'C' ? -5.0 : 0;
     this.bl.realistic = false;
     const pBallCfg = normalizeBallConfig(this.cfg);
-    const passMul = clamp(0.86 + (pBallCfg.ballSpeed - 1) * 0.65, 0.8, 1.36);
+    const passMul = clamp(0.96 + (pBallCfg.ballSpeed - 1) * 0.65, 0.85, 1.42);
     this.bl.vx = plan.vx * passMul;
     this.bl.vy = plan.vy * passMul;
     this.bl.vz = plan.vz;
@@ -3316,15 +3318,15 @@ export class ApexPitchEngine {
       }
 
       // Goalposts & crossbar cylinders (restitution = 0.80 when realistic shooting is ON)
-      for (let i = 0; i < GCYL.length; i += 7) {
+      if (this.bl.x >= -1.5 && this.bl.x <= FW + 1.5) for (let i = 0; i < GCYL.length; i += 7) {
         const res = resolveBallPostCylinder(
           this.bl.x, this.bl.y, this.bl.z,
           this.bl.vx, this.bl.vy, this.bl.vz,
           GCYL[i], GCYL[i + 1], GCYL[i + 2],
           GCYL[i + 3], GCYL[i + 4], GCYL[i + 5],
           this.bl.postCd,
-          4.2,
-          7.8,
+          3.2,
+          4.8,
           useRealAero ? REAL_POST_RESTITUTION : 0.72,
         );
         if (!res.hit) continue;
@@ -3683,15 +3685,19 @@ export class ApexPitchEngine {
 
   private chkGoals(): void {
     const inG = this.bl.y > GT + 2 && this.bl.y < GB - 2;
-    if (this.bl.x < -4.5 && this.bl.px >= -4.5 && inG && this.bl.z < GH + 2) {
+    const isScoringPlay = this.M.ph === 'PLAYING';
+    if (isScoringPlay && this.bl.x < -1.0 && inG && this.bl.z < GH + 1) {
       this.onGoal(this.aDir(0) === -1 ? 0 : 1, true); return;
     }
-    if (this.bl.x > FW + 4.5 && this.bl.px <= FW + 4.5 && inG && this.bl.z < GH + 2) {
+    if (isScoringPlay && this.bl.x > FW + 1.0 && inG && this.bl.z < GH + 1) {
       this.onGoal(this.aDir(0) === 1 ? 0 : 1, false); return;
     }
     if (this.M.mode === 'DEMO' || this.M.mode === 'PRACTICE') {
-      if (this.bl.x < 9) { this.bl.x = 9; this.bl.vx = Math.abs(this.bl.vx) * 0.7; }
-      if (this.bl.x > FW - 9) { this.bl.x = FW - 9; this.bl.vx = -Math.abs(this.bl.vx) * 0.7; }
+      const inGoalMouth = inG && this.bl.z < GH + 2;
+      if (!inGoalMouth) {
+        if (this.bl.x < 9) { this.bl.x = 9; this.bl.vx = Math.abs(this.bl.vx) * 0.7; }
+        if (this.bl.x > FW - 9) { this.bl.x = FW - 9; this.bl.vx = -Math.abs(this.bl.vx) * 0.7; }
+      }
       if (this.bl.y < 9) { this.bl.y = 9; this.bl.vy = Math.abs(this.bl.vy) * 0.7; }
       if (this.bl.y > FH - 9) { this.bl.y = FH - 9; this.bl.vy = -Math.abs(this.bl.vy) * 0.7; }
       return;

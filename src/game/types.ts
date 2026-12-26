@@ -363,9 +363,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   aiAssist: 'Pro',
   weight: 1.15,
   ballPhysMode: 'auto',
-  ballSpeed: 1.0,
-  ballGravity: 1.0,
-  ballRatio: 1.0,
+  ballSpeed: 1.08,
+  ballGravity: 1.18,
+  ballRatio: 1.09,
   mood: 'Night',
   touchControls: 'auto',
   betaProPosture: true,
@@ -386,11 +386,11 @@ export function normalizeBallConfig(
   const ballPhysMode: BallPhysMode = cfg.ballPhysMode === 'manual' ? 'manual' : 'auto';
   const rawSpeed = clampR(cfg.ballSpeed, 0.75, 1.65, DEFAULT_CONFIG.ballSpeed);
   const ballRatio = clampR(cfg.ballRatio, 0.60, 1.50, DEFAULT_CONFIG.ballRatio);
-  const effSpeed = ballPhysMode === 'auto' ? 1.0 : rawSpeed;
+  const effSpeed = ballPhysMode === 'auto' ? 1.08 : rawSpeed;
   const ballGravity =
     ballPhysMode === 'manual'
-      ? Math.round(clampR(effSpeed * ballRatio, 0.70, 1.80, 1.0) * 100) / 100
-      : 1.0;
+      ? Math.round(clampR(effSpeed * ballRatio, 0.70, 2.00, 1.18) * 100) / 100
+      : 1.18;
   return { ballPhysMode, ballSpeed: effSpeed, ballGravity, ballRatio };
 }
 

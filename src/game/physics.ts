@@ -2158,7 +2158,7 @@ export function resolveBallPostCylinder(
   const nx = d > 0.001 ? dx / d : (bx < HW ? 1 : -1);
   const ny = d > 0.001 ? dy / d : 0;
   const nz = d > 0.001 ? dz / d : 0;
-  const pushDist = mD + 1.5;
+  const pushDist = postRadius <= 5 ? mD + 0.35 : mD + 1.5;
   const x = cx + nx * pushDist;
   const y = cy + ny * pushDist;
   const z = Math.max(0, cz + nz * pushDist);
