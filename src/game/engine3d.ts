@@ -1098,6 +1098,29 @@ export class ApexPitchEngine {
     }
   }
 
+  public touchCancelShoot(): void {
+    this.vIn.sh = false;
+    this.isDoubleTapChip = false;
+    this.rsHoldSec = 0;
+    const inp = this.lInp[0];
+    inp.lsr = inp.sRC;
+    inp.bufS = 0;
+    const pid = this.M.act[0];
+    if (pid >= 0 && this.pl[pid]) {
+      const p = this.pl[pid];
+      if (p.isCh) {
+        p.isCh = false;
+        p.chT = 0;
+        p.chB = true;
+        if (this.M.ph === 'PLAYING' && this.bl.ow === p.id) {
+          this.doFeint(p, this.cInX, this.cInY, true);
+        } else {
+          this.pop(p.x, p.y, 40, 'CANCEL', '#f43f5e');
+        }
+      }
+    }
+  }
+
   public clearTouchInput(): void {
     if (this.vIn.sh) this.lInp[0].sRC++;
     this.vIn.mx = 0;
@@ -2619,6 +2642,7 @@ export class ApexPitchEngine {
         betaProPosture: beta,
         ballSpeedScale: sBallCfg.ballSpeed,
         ballGravityScale: sBallCfg.ballGravity,
+        barZone: air ? undefined : getShotBarZone(pw).id,
       },
     );
 
@@ -3427,8 +3451,8 @@ export class ApexPitchEngine {
           GCYL[i], GCYL[i + 1], GCYL[i + 2],
           GCYL[i + 3], GCYL[i + 4], GCYL[i + 5],
           this.bl.postCd,
-          9,
-          7.5,
+          4.2,
+          7.8,
           useRealAero ? REAL_POST_RESTITUTION : 0.72,
         );
         if (!res.hit) continue;
@@ -5056,18 +5080,29 @@ export class ApexPitchEngine {
       );
       const kickHit = !skHit && applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY);
       if (skHit || kickHit) {
-        rig.hipPivot.position.y = kp.hipY;
-        rig.pelvisGroup.rotation.set(0, kp.pelvisYaw, 0);
-        rig.torsoPivot.rotation.set(kp.torsoRoll, kp.spineYaw, -kp.torsoPitch);
-        rig.neckPivot.rotation.set(rp.headRoll, kp.headYaw, kp.headPitch);
-        rig.hipL.position.z = kp.hipLPosZ; rig.hipR.position.z = kp.hipRPosZ;
-        rig.hipL.rotation.set(kp.hipLX, 0, kp.hipLZ); rig.kneeL.rotation.set(0, 0, kp.kneeLZ);
-        rig.bootL.rotation.set(kp.bootLX, kp.bootLY, kp.bootLZ);
-        rig.hipR.rotation.set(kp.hipRX, 0, kp.hipRZ); rig.kneeR.rotation.set(0, 0, kp.kneeRZ);
-        rig.bootR.rotation.set(kp.bootRX, kp.bootRY, kp.bootRZ);
-        rig.shoulderL.rotation.set(kp.armSpreadL, 0, kp.armSwingL);
-        rig.shoulderR.rotation.set(-kp.armSpreadR, 0, kp.armSwingR);
-        rig.elbowL.rotation.z = kp.elbowBendL; rig.elbowR.rotation.z = kp.elbowBendR;
+        const rawK = kA > 0 ? clamp(1 - kA / 0.34, 0, 1) : 1;
+        const kEnv = skHit
+          ? 1
+          : p.isCh
+            ? clamp(p.chT * 4, 0.28, 1)
+            : (rawK < 0.14 ? rawK / 0.14 : rawK > 0.72 ? (1 - rawK) / 0.28 : 1);
+        const kSmooth = kEnv * kEnv * (3 - 2 * kEnv);
+        const lv = (a: number, b: number) => a + (b - a) * kSmooth;
+        rig.hipPivot.position.y = lv(rp.hipY, kp.hipY);
+        rig.pelvisGroup.rotation.set(0, lv(rp.pelvisYaw, kp.pelvisYaw), 0);
+        rig.torsoPivot.rotation.set(lv(rp.torsoRoll, kp.torsoRoll), lv(rp.spineYaw, kp.spineYaw), -lv(rp.torsoPitch, kp.torsoPitch));
+        rig.neckPivot.rotation.set(rp.headRoll, lv(rp.headYaw, kp.headYaw), lv(rp.headPitch, kp.headPitch));
+        rig.hipL.position.z = lv(rp.plantHipZOffsetL, kp.hipLPosZ); rig.hipR.position.z = lv(rp.plantHipZOffsetR, kp.hipRPosZ);
+        rig.hipL.rotation.set(lv(rp.hipLX, kp.hipLX), 0, lv(rp.hipLZ, kp.hipLZ));
+        rig.kneeL.rotation.set(0, 0, lv(rp.kneeLZ, kp.kneeLZ));
+        rig.bootL.rotation.set(lv(rp.footRollL, kp.bootLX), lv(rp.footYawL, kp.bootLY), lv(rp.footPitchL, kp.bootLZ));
+        rig.hipR.rotation.set(lv(rp.hipRX, kp.hipRX), 0, lv(rp.hipRZ, kp.hipRZ));
+        rig.kneeR.rotation.set(0, 0, lv(rp.kneeRZ, kp.kneeRZ));
+        rig.bootR.rotation.set(lv(rp.footRollR, kp.bootRX), lv(rp.footYawR, kp.bootRY), lv(rp.footPitchR, kp.bootRZ));
+        rig.shoulderL.rotation.set(lv(rp.armSpreadL, kp.armSpreadL), 0, lv(rp.armSwingL, kp.armSwingL));
+        rig.shoulderR.rotation.set(-lv(rp.armSpreadR, kp.armSpreadR), 0, lv(rp.armSwingR, kp.armSwingR));
+        rig.elbowL.rotation.z = lv(rp.elbowBendL, kp.elbowBendL);
+        rig.elbowR.rotation.z = lv(rp.elbowBendR, kp.elbowBendR);
       } else {
         rig.shoulderL.rotation.set(rp.armSpreadL, 0, rp.armSwingL);
         rig.shoulderR.rotation.set(-rp.armSpreadR, 0, rp.armSwingR);
@@ -5571,15 +5606,61 @@ export class ApexPitchEngine {
         }
         this._lastSpActive = true;
       }
-    } else if (this._lastSpActive) {
-      this._m4.makeScale(0, 0, 0);
-      for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, this._m4);
-      this.spDots.instanceMatrix.needsUpdate = true;
-      if (!pgShow) {
-        this.targetRing.visible = false;
-        this.aimDropLine.visible = false;
+    } else {
+      const showSkillDrop =
+        !isR &&
+        !pgShow &&
+        this.bl.ow < 0 &&
+        this.M.mode !== 'DEMO' &&
+        this.bl.z > 8 &&
+        (this.skillLobT > 0 || this.bl.z > 28);
+      if (showSkillDrop) {
+        const dropCol = this.skillLobT > 0 ? 0xe879f9 : 0x38bdf8;
+        const tr = traceBallArc(
+          this.bl.x, this.bl.y, this.bl.z,
+          this.bl.vx, this.bl.vy, this.bl.vz,
+          this.bl.spin, this.bl.dip, this.bl.knk,
+          this._simBall, this._spPts,
+          {
+            goalX: null,
+            maxSteps: 160,
+            maxReachPx: 1400,
+            stopOnBounce: true,
+            minBounceStep: 2,
+            gravScale: normalizeBallConfig(this.cfg).ballGravity,
+          },
+        );
+        (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
+        for (let i = 0; i < 22; i++) {
+          const pt = this._spPts[i];
+          this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
+          this._q.identity();
+          const sc = i === 21 ? 1.15 : 0.88 - (i / 22) * 0.36;
+          this._sc.set(sc, sc, sc);
+          this._m4.compose(this._v, this._q, this._sc);
+          this.spDots.setMatrixAt(i, this._m4);
+        }
+        this.spDots.instanceMatrix.needsUpdate = true;
+        const sx = wx(tr.endX); const sz = wz(tr.endY);
+        this.targetRing.position.set(sx, 0.08, sz);
+        (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
+        this.targetRing.visible = true;
+        this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
+        this.aimDropPos[3] = wx(this.bl.x); this.aimDropPos[4] = Math.max(0.18, wy(this.bl.z)); this.aimDropPos[5] = wz(this.bl.y);
+        (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(dropCol);
+        this.aimDropLine.visible = true;
+        this._lastSpActive = true;
+      } else if (this._lastSpActive) {
+        this._m4.makeScale(0, 0, 0);
+        for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, this._m4);
+        this.spDots.instanceMatrix.needsUpdate = true;
+        if (!pgShow) {
+          this.targetRing.visible = false;
+          this.aimDropLine.visible = false;
+        }
+        this._lastSpActive = false;
       }
-      this._lastSpActive = false;
     }
 
     // Penalty aim reticle

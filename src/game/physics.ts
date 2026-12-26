@@ -1610,10 +1610,11 @@ export function computeShotAimPreview(
   else if (sweetCurve) kickStyle = 'FINESSE';
 
   // Exact same target formula used by both shot marker and fireShot!
+  // Aim safely INSIDE the inner goalpost faces (visual inner frame ~ ±72px)
   const targetY =
     Math.abs(stick) > 0.2
-      ? HH + Math.sign(stick) * GW * (0.34 + Math.min(1, Math.abs(stick)) * 0.08)
-      : HH + (playerY < HH ? 1 : -1) * GW * 0.36;
+      ? HH + Math.sign(stick) * GW * (0.27 + Math.min(1, Math.abs(stick)) * 0.07)
+      : HH + (playerY < HH ? 1 : -1) * GW * 0.30;
 
   let targetH: number;
   if (d <= 300) {
@@ -1683,36 +1684,45 @@ export function computeShotAimPreview(
       dip = Math.max(dip, 0.24 + 0.14 * sweetQ);
     }
   }
-  // Bar-zone unified trajectory sync (matches shot bar UI 100%!)
-  if (opts.barZone && !heel && !wantChip && !air) {
+  // Distinct realistic speed & height bands per bar zone (1 m/s = 25 px/s)
+  const spdScale = clamp(opts.ballSpeedScale ?? 1, 0.75, 1.65);
+  if (heel) {
+    force = (350 + pw * 145) * spdScale; // 14-20 m/s cheeky backheel
+    targetH = clamp(3 + pw * 6, 2, 10);
+    knk = 0; mag = 0.04; dip = 0.12;
+  } else if (wantChip) {
+    force = (400 + pw * 95) * spdScale; // 16-20 m/s delicate chip
+    targetH = clamp(24 + pw * 14, 24, 40);
+    knk = 0; mag = 0.12; dip = 0;
+  } else if (opts.barZone && !air) {
     if (opts.barZone === 'LOW_POKE') {
       kickStyle = 'LOW_DRIVEN';
-      targetH = clamp(4 + pw * 10, 3, 14);
-      force *= 0.96;
-      knk = 0; mag = 0.08; dip = 0.12;
+      force = (555 + pw * 120) * spdScale; // 22.2-27 m/s
+      targetH = clamp(3 + pw * 9, 3, 12);
+      knk = 0; mag = 0.06; dip = 0.12;
     } else if (opts.barZone === 'FINESSE') {
       kickStyle = 'FINESSE';
-      targetH = clamp(15 + pw * 20, 14, 38);
-      force *= 1.04;
+      force = (475 + pw * 138) * spdScale; // 19-24.5 m/s smooth curling finesse
+      targetH = clamp(11 + pw * 16, 11, 28);
       knk = 0;
       const oppRightWing = goalX > ballX ? ballY < HH : ballY > HH;
       cur = aLat > 0.25 ? (oppRightWing ? 1 : -1) : (held || (playerY < HH ? 1 : -1));
-      mag = Math.max(mag, 1.52);
-      dip = Math.max(dip, 0.24);
+      mag = Math.max(mag, 1.55);
+      dip = Math.max(dip, 0.22);
     } else if (opts.barZone === 'POWER') {
       kickStyle = 'POWER';
-      targetH = clamp(15 + pw * 24, 14, 42);
-      force *= 1.16;
-      knk = 0; mag = 0.10; dip = Math.max(dip, 0.34);
+      force = (725 + pw * 150) * spdScale; // 29-35 m/s instep rocket
+      targetH = clamp(12 + pw * 19, 12, 32);
+      knk = 0; mag = 0.08; dip = Math.max(dip, 0.34);
     } else if (opts.barZone === 'KNUCKLE') {
       kickStyle = 'POWER';
-      targetH = clamp(18 + pw * 24, 18, 44);
-      force *= 1.24;
-      knk = 440; mag = 0; dip = 0.26;
+      force = (775 + pw * 150) * spdScale; // 31-37 m/s wobble laser
+      targetH = clamp(15 + pw * 17, 15, 34);
+      knk = 440; mag = 0; dip = 0.28;
     } else if (opts.barZone === 'OVERHIT') {
       kickStyle = 'POWER';
-      targetH = clamp(42 + pw * 26, 40, 68);
-      force *= 1.26;
+      force = (800 + pw * 150) * spdScale; // 32-38 m/s risky loft
+      targetH = clamp(28 + pw * 28, 28, 56);
       knk = 0; mag = 0.18; dip = 0.06;
     }
   }
