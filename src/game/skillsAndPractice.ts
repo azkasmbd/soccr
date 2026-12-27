@@ -646,3 +646,179 @@ export function computeSkillFlickLaunch(
     targetX, targetY, passMateId, isPass: passMateId >= 0,
   };
 }
+
+
+export interface AimedSkillFlickPlan {
+  id: Exclude<SkillMoveId, 'NONE'>;
+  label: string;
+  color: string;
+  barLabel: string;
+  side: 1 | -1;
+  dirX: number;
+  dirY: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  airT: number;
+  chaseSpd: number;
+  targetX: number;
+  targetY: number;
+  passMateId: number;
+  passMateName: string;
+  isPass: boolean;
+  charge: number;
+}
+
+export function createSkillFlickPlan(): AimedSkillFlickPlan {
+  return {
+    id: 'RAINBOW_FLICK',
+    label: 'RAINBOW FLICK!',
+    color: '#e879f9',
+    barLabel: 'RAINBOW · LEWATI BEK',
+    side: 1,
+    dirX: 1,
+    dirY: 0,
+    vx: 300,
+    vy: 0,
+    vz: 270,
+    airT: 0.65,
+    chaseSpd: 320,
+    targetX: 800,
+    targetY: 500,
+    passMateId: -1,
+    passMateName: '',
+    isPass: false,
+    charge: 0,
+  };
+}
+
+/**
+ * Interactive Aimed Skill Solver (called live every frame while holding E or dragging SKL!):
+ * - charge 0.00..0.55: self-bypass flick distance (95..235px) to clear defenders & retrieve
+ * - charge 0.55..1.00: long flick / teammate pass (235..450px), snapping to open teammate in aim cone!
+ */
+export function computeAimedSkillFlick(
+  playerX: number,
+  playerY: number,
+  playerFac: number,
+  playerSpeedPx: number,
+  aimDx: number,
+  aimDy: number,
+  charge01: number,
+  startZ: number,
+  gravPxPerS2: number,
+  teammates: ReadonlyArray<{ id: number; name: string; x: number; y: number; vx: number; vy: number; off: boolean }>,
+  out: AimedSkillFlickPlan = createSkillFlickPlan(),
+): AimedSkillFlickPlan {
+  const g = Math.max(360, gravPxPerS2);
+  const ch = clamp(charge01, 0.06, 1);
+  const al = Math.hypot(aimDx, aimDy) || 1;
+  const dx = aimDx / al;
+  const dy = aimDy / al;
+
+  const cosF = Math.cos(playerFac);
+  const sinF = Math.sin(playerFac);
+  const rightX = -sinF;
+  const rightY = cosF;
+  const aimFwd = dx * cosF + dy * sinF;
+  const aimLat = dx * rightX + dy * rightY;
+  const side: 1 | -1 = aimLat >= 0 ? 1 : -1;
+
+  // Distance strictly governed by hold/drag duration bar!
+  const desiredDist =
+    ch < 0.55
+      ? 95 + (ch / 0.55) * 140 // 95..235px (Self-Bypass)
+      : 235 + ((ch - 0.55) / 0.45) * 215; // 235..450px (Pass / Deep Space)
+
+  // Detect teammate in aimed corridor (stronger snap in 55-100% Pass zone, subtle snap down to 46%)
+  let passMateId = -1;
+  let passMateName = '';
+  let bestScore = -1e9;
+  let targetX = clamp(playerX + dx * desiredDist, 46, 1554);
+  let targetY = clamp(playerY + dy * desiredDist, 46, 954);
+
+  const roughAirT = clamp(0.45 + desiredDist / 480, 0.42, 1.05);
+  if (ch >= 0.46) {
+    const coneMinDot = ch >= 0.55 ? 0.72 : 0.84;
+    for (let i = 0; i < teammates.length; i++) {
+      const m = teammates[i];
+      if (m.off) continue;
+      const mx = clamp(m.x + m.vx * roughAirT * 0.82, 48, 1552);
+      const my = clamp(m.y + m.vy * roughAirT * 0.82, 48, 952);
+      const mdx = mx - playerX;
+      const mdy = my - playerY;
+      const md = Math.hypot(mdx, mdy);
+      if (md < 110 || md > 540) continue;
+      const dot = (mdx * dx + mdy * dy) / md;
+      if (dot < coneMinDot) continue;
+      const distMatch = 1 - Math.min(1, Math.abs(md - desiredDist) / 220);
+      const sc = dot * 120 + distMatch * 80;
+      if (sc > bestScore) {
+        bestScore = sc;
+        passMateId = m.id;
+        passMateName = m.name;
+        targetX = mx;
+        targetY = my;
+      }
+    }
+  }
+
+  const isPass = passMateId >= 0;
+  const realDist = Math.hypot(targetX - playerX, targetY - playerY) || 1;
+  const rDx = (targetX - playerX) / realDist;
+  const rDy = (targetY - playerY) / realDist;
+
+  // Choose visual skill style matching aim angle & purpose
+  let id: Exclude<SkillMoveId, 'NONE'>;
+  if (aimFwd < -0.35) {
+    id = 'NEYMAR_FLICK';
+  } else if (isPass) {
+    id = Math.abs(aimLat) > 0.42 ? 'BOLASIE_FLICK' : 'RAINBOW_FLICK';
+  } else if (ch < 0.34 && Math.abs(aimLat) > 0.40) {
+    id = 'AKKA_3000';
+  } else if (Math.abs(aimLat) > 0.45 && ch < 0.55) {
+    id = 'BOLASIE_FLICK';
+  } else {
+    id = 'RAINBOW_FLICK';
+  }
+
+  const vz = id === 'AKKA_3000'
+    ? clamp(160 + realDist * 0.25, 165, 240)
+    : clamp(225 + realDist * 0.38, 235, 385);
+
+  const estAirT = (vz + Math.sqrt(Math.max(0, vz * vz + 2 * g * Math.max(0, startZ)))) / g;
+  let vx = ((targetX - playerX) / Math.max(0.24, estAirT)) * 1.15;
+  let vy = ((targetY - playerY) / Math.max(0.24, estAirT)) * 1.15;
+  let finalAirT = estAirT;
+  for (let it = 0; it < 4; it++) {
+    const drop = simFlickDropXY(playerX, playerY, startZ, vx, vy, vz, g);
+    finalAirT = drop.t;
+    vx += ((targetX - drop.x) / Math.max(0.2, drop.t)) * 0.9;
+    vy += ((targetY - drop.y) / Math.max(0.2, drop.t)) * 0.9;
+  }
+
+  const chaseSpd = clamp(realDist / Math.max(0.30, finalAirT), Math.max(195, playerSpeedPx * 0.9), 415);
+  const spec = SKILL_SPECS[id];
+
+  out.id = id;
+  out.label = isPass ? `FLICK PASS!` : spec.label;
+  out.color = isPass ? '#34d399' : spec.color;
+  out.barLabel = isPass
+    ? `PASS → ${passMateName.toUpperCase()}`
+    : `${id === 'NEYMAR_FLICK' ? 'NEYMAR' : id === 'AKKA_3000' ? 'AKKA' : id === 'BOLASIE_FLICK' ? 'BOLASIE' : 'RAINBOW'} · LEWATI BEK`;
+  out.side = side;
+  out.dirX = rDx;
+  out.dirY = rDy;
+  out.vx = vx;
+  out.vy = vy;
+  out.vz = vz;
+  out.airT = finalAirT;
+  out.chaseSpd = chaseSpd;
+  out.targetX = targetX;
+  out.targetY = targetY;
+  out.passMateId = passMateId;
+  out.passMateName = passMateName;
+  out.isPass = isPass;
+  out.charge = ch;
+  return out;
+}

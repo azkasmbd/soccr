@@ -126,7 +126,10 @@ import {
 } from './realisticShooting';
 import {
   applyRealisticKickPose,
+  computeAimedSkillFlick,
   computeSkillFlickLaunch,
+  createSkillFlickPlan,
+  type AimedSkillFlickPlan,
   applySkillMovePose,
   createKickRigPoseTarget,
   getShotBarZone,
@@ -251,6 +254,7 @@ interface PlayerEnt extends SimpleActor {
   skillExitDx: number;
   skillExitDy: number;
   skillSlipT: number;
+  skCustomPlan: boolean;
 }
 
 interface InputBuf {
@@ -401,6 +405,16 @@ export class ApexPitchEngine {
   private lastUsedSkill: SkillMoveId = 'NONE';
   private practiceCfg: PracticeConfig = { teammates: 0, opponents: 0, useGk: false };
   private shZoneLabelEl!: HTMLDivElement;
+  private shTicks: HTMLElement[] = [];
+  private skHeld = false;
+  private skHoldT = 0;
+  private skPendingRelease = false;
+  private skMobHeld = false;
+  private skMobAx = 0;
+  private skMobAy = 0;
+  private skMobDrag01 = 0;
+  private skMobRelease = false;
+  private skAimPlan: AimedSkillFlickPlan = createSkillFlickPlan();
   private lastShootTapAt = -10;
   private isDoubleTapChip = false;
   private rsHoldSec = 0;
@@ -784,7 +798,7 @@ export class ApexPitchEngine {
         trapT: 0, standTackleT: 0, shielding: false,
         kickStyle: 'NONE', skillType: 'NONE', skillT: 0, gkSaveType: 'NONE', knockOnCd: 0,
         rsStyle: 'NONE', rsKickSide: 1, rsPlantOffM: 0.32, headCd: 0,
-        activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0, skillSlipT: 0,
+        activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0, skillSlipT: 0, skCustomPlan: false,
       };
     });
   }
@@ -984,6 +998,7 @@ export class ApexPitchEngine {
     const t4 = document.createElement('span'); t4.className = 'zone-tick'; t4.style.left = '94%';
     this.shZoneLabelEl = document.createElement('div');
     this.shZoneLabelEl.className = 'zone-label';
+    this.shTicks = [t1, t2, t3, t4];
     this.shBar.append(this.shFill, this.shSweet, t1, t2, t3, t4);
     this.overlayEl.appendChild(this.shBar);
     this.shBar.style.overflow = 'visible';
@@ -1043,7 +1058,11 @@ export class ApexPitchEngine {
         if (e.code === k.chip) i.cC++;
         if (e.code === k.sw) i.wC++;
       }
-      if (e.code === 'KeyE') this.lInp[0].skC++;
+      if (e.code === 'KeyE' && !e.repeat) {
+        this.skHeld = true;
+        this.skHoldT = 0;
+        this.skPendingRelease = false;
+      }
       if (e.code === 'Space') this.lInp[0].koC++;
       if (e.code === 'KeyR' && !e.repeat && this.M.mode === 'PRACTICE') this.practiceResetBall();
       if (e.code === 'KeyF' || e.code === 'ShiftLeft') this.lInp[0].sdC++;
@@ -1056,6 +1075,10 @@ export class ApexPitchEngine {
       for (let p = 0; p < 2; p++) {
         const k = p ? this.keys.p2 : this.keys.p1;
         if (e.code === k.shoot) this.lInp[p].sRC++;
+      }
+      if (e.code === 'KeyE' && this.skHeld) {
+        this.skHeld = false;
+        this.skPendingRelease = true;
       }
     }
   };
@@ -1133,6 +1156,29 @@ export class ApexPitchEngine {
     }
   }
 
+  public touchSkillAim(phase: 'start' | 'move' | 'end', ax: number, ay: number, drag01: number): void {
+    SFX.unlock();
+    COMMENTATOR.unlock();
+    if (phase === 'start') {
+      this.skMobHeld = true;
+      this.skHoldT = 0;
+      this.skMobAx = 0;
+      this.skMobAy = 0;
+      this.skMobDrag01 = 0;
+      this.skMobRelease = false;
+    } else if (phase === 'move') {
+      this.skMobAx = ax;
+      this.skMobAy = ay;
+      this.skMobDrag01 = clamp(drag01, 0, 1);
+    } else {
+      this.skMobHeld = false;
+      this.skMobAx = ax;
+      this.skMobAy = ay;
+      this.skMobDrag01 = clamp(drag01, 0, 1);
+      this.skMobRelease = true;
+    }
+  }
+
   public clearTouchInput(): void {
     if (this.vIn.sh) this.lInp[0].sRC++;
     this.vIn.mx = 0;
@@ -1141,6 +1187,9 @@ export class ApexPitchEngine {
     this.vIn.sh = false;
     this.vIn.sp = false;
     this.vIn.shd = false;
+    this.skHeld = false; this.skPendingRelease = false;
+    this.skMobHeld = false; this.skMobRelease = false;
+    this.skHoldT = 0; this.skMobDrag01 = 0;
   }
 
   private handleResize = () => {
@@ -1682,7 +1731,7 @@ export class ApexPitchEngine {
       p.gkR = 0; p.chB = false; p.wall = false; p.isCh = false; p.chT = 0; p.bicT = 0; p.kdT = 0; p.celT = 0;
       p.trapT = 0; p.standTackleT = 0; p.shielding = false; p.kickStyle = 'NONE';
       p.skillType = 'NONE'; p.skillT = 0; p.gkSaveType = 'NONE'; p.knockOnCd = 0;
-      p.rsStyle = 'NONE'; p.rsKickSide = 1; p.rsPlantOffM = 0.32; p.headCd = 0; p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false; p.skillSlipT = 0;
+      p.rsStyle = 'NONE'; p.rsKickSide = 1; p.rsPlantOffM = 0.32; p.headCd = 0; p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false; p.skillSlipT = 0; p.skCustomPlan = false;
       p.hP = 0; p.hR = 0; p.hVP = 0; p.hVR = 0; p.hdP = 0; p.hdR = 0; p.hdVP = 0; p.hdVR = 0;
       p.aiW = 0; p.aiWT = -1; p.aiHold = 0;
     }
@@ -2085,6 +2134,37 @@ export class ApexPitchEngine {
     SFX.dribble(1);
   }
 
+  private executeAimedSkillFlick(p: PlayerEnt, plan: AimedSkillFlickPlan): void {
+    if (p.activeSkill !== 'NONE') return;
+    const spec = SKILL_SPECS[plan.id];
+    p.activeSkill = plan.id;
+    p.skillDur = spec.duration;
+    p.skillElapsed = 0;
+    p.skillSide = plan.side;
+    p.skillReleased = false;
+    p.skCustomPlan = true;
+    p.skillExitDx = plan.dirX;
+    p.skillExitDy = plan.dirY;
+    p.feintT = Math.max(spec.duration, 0.52);
+    p.skillT = spec.duration;
+    p.skillSlipT = spec.duration + 0.16;
+    p.skillType = 'LANE_CHANGE';
+
+    const oBase = (1 - p.tm) * TS;
+    for (let k = 0; k < TS; k++) {
+      const q = this.pl[oBase + k];
+      if (q && !q.off && q.ix !== 0 && Math.hypot(q.x - p.x, q.y - p.y) < spec.freezeRadiusPx) {
+        q.frz = Math.max(q.frz, spec.freezeDur * (0.85 + pSt(p.dri) * 0.2));
+      }
+    }
+    if (p.z <= 1) p.vz = plan.id === 'AKKA_3000' ? 110 : 88;
+    this.pop(p.x, p.y, 48, plan.label, plan.color);
+    this.callbacks.onSkillUsed?.(`${plan.label} · ${plan.isPass ? `Pass → ${plan.passMateName}` : 'Aimed Flick'}`);
+    SFX.trap(0.9);
+    if (this.pStats[p.id]) this.pStats[p.id].feints++;
+    this.burst(p.x, p.y, 4, 9, 76, 48, 0.3, 3, parseInt(plan.color.slice(1), 16) || 0xe879f9, 1);
+  }
+
   private doIntelligentSkill(p: PlayerEnt, mx: number, my: number): void {
     if (p.activeSkill !== 'NONE') return;
     const opps: Array<{ x: number; y: number; off: boolean; ix: number }> = [];
@@ -2109,6 +2189,7 @@ export class ApexPitchEngine {
     p.skillElapsed = 0;
     p.skillSide = dec.side;
     p.skillReleased = false;
+    p.skCustomPlan = false;
     p.skillExitDx = dec.exitDx;
     p.skillExitDy = dec.exitDy;
     p.feintT = Math.max(spec.duration, 0.52);
@@ -2252,14 +2333,95 @@ export class ApexPitchEngine {
     // Shielding / Body Balance when carrying the ball
     p.shielding = beta && has && !p.isCh && inp.shd;
 
+    const skAiming = sl === 0 && has && !p.isCh && p.activeSkill === 'NONE' && (this.skHeld || this.skMobHeld);
+    if (skAiming) {
+      this.skHoldT = Math.min(0.80, this.skHoldT + dt);
+      const skCharge = clamp(Math.max(this.skHoldT / 0.78, this.skMobDrag01 * 0.92), 0.06, 1);
+      let aimX = Math.cos(p.fac);
+      let aimY = Math.sin(p.fac);
+      if (this.skMobHeld && this.skMobDrag01 >= 0.14 && (this.skMobAx !== 0 || this.skMobAy !== 0)) {
+        if (C.camPresets[this.cfg.camP]?.e2e && p.tm === this.myCT()) {
+          const d = this.aDir(p.tm);
+          aimX = -this.skMobAy * d; aimY = this.skMobAx * d;
+        } else {
+          aimX = this.skMobAx; aimY = this.skMobAy;
+        }
+      } else if (Math.hypot(mx, my) > 0.15) {
+        aimX = mx; aimY = my;
+      }
+      const mBase = p.tm * TS;
+      this._shotMatesScratch.length = 0;
+      for (let k = 0; k < TS; k++) {
+        const q = this.pl[mBase + k];
+        if (!q.off && q.id !== p.id) this._shotMatesScratch.push(q);
+      }
+      const gravEff = C.bl.grav * normalizeBallConfig(this.cfg).ballGravity;
+      computeAimedSkillFlick(
+        p.x, p.y, p.fac, Math.hypot(p.vx, p.vy), aimX, aimY, skCharge,
+        this.bl.z, gravEff, this._shotMatesScratch, this.skAimPlan,
+      );
+    }
+
     if (p.isCh) {
       const k = Math.pow(0.935, dt * 60);
+      p.vx *= k; p.vy *= k;
+      p.str += (Math.hypot(p.vx, p.vy) * dt) / 45;
+    } else if (skAiming && (this.skHoldT >= 0.16 || this.skMobDrag01 >= 0.22) && this.skHeld) {
+      // Desktop holding E: let WASD steer the skill marker smoothly while holding pace steady
+      const k = Math.pow(0.93, dt * 60);
       p.vx *= k; p.vy *= k;
       p.str += (Math.hypot(p.vx, p.vy) * dt) / 45;
     } else if (p.shielding) {
       this.stepMove(p, mx * 0.58, my * 0.58, false, has, dt);
     } else {
       this.stepMove(p, mx, my, inp.sp, has, dt);
+    }
+
+    if (sl === 0 && (this.skPendingRelease || this.skMobRelease)) {
+      const wasMob = this.skMobRelease;
+      const isQuickTap = wasMob
+        ? (this.skHoldT < 0.18 && this.skMobDrag01 < 0.22)
+        : (this.skHoldT < 0.16);
+      this.skPendingRelease = false;
+      this.skMobRelease = false;
+      const relHold = this.skHoldT;
+      const relDrag = this.skMobDrag01;
+      this.skHoldT = 0;
+      this.skMobDrag01 = 0;
+      if (has && !p.isCh && p.activeSkill === 'NONE') {
+        if (isQuickTap) {
+          this.doIntelligentSkill(p, mx, my);
+        } else {
+          // Recompute exact final aim on release
+          const skCharge = clamp(Math.max(relHold / 0.78, relDrag * 0.92), 0.12, 1);
+          let aimX = Math.cos(p.fac);
+          let aimY = Math.sin(p.fac);
+          if (wasMob && relDrag >= 0.14 && (this.skMobAx !== 0 || this.skMobAy !== 0)) {
+            if (C.camPresets[this.cfg.camP]?.e2e && p.tm === this.myCT()) {
+              const d = this.aDir(p.tm);
+              aimX = -this.skMobAy * d; aimY = this.skMobAx * d;
+            } else {
+              aimX = this.skMobAx; aimY = this.skMobAy;
+            }
+          } else if (Math.hypot(mx, my) > 0.15) {
+            aimX = mx; aimY = my;
+          }
+          const mBase = p.tm * TS;
+          this._shotMatesScratch.length = 0;
+          for (let k = 0; k < TS; k++) {
+            const q = this.pl[mBase + k];
+            if (!q.off && q.id !== p.id) this._shotMatesScratch.push(q);
+          }
+          const gravEff = C.bl.grav * normalizeBallConfig(this.cfg).ballGravity;
+          computeAimedSkillFlick(
+            p.x, p.y, p.fac, Math.hypot(p.vx, p.vy), aimX, aimY, skCharge,
+            this.bl.z, gravEff, this._shotMatesScratch, this.skAimPlan,
+          );
+          this.executeAimedSkillFlick(p, this.skAimPlan);
+        }
+        inp.lm = inp.mC;
+        return;
+      }
     }
 
     // Skill Move trigger (E / Space / Touch SKL) or Aerial Header Jump off-ball
@@ -3310,6 +3472,25 @@ export class ApexPitchEngine {
           this.bl.ow = -1;
           this.bl.pCd = 0.18;
           o.noT = 0.20;
+          if (o.skCustomPlan) {
+            const ap = this.skAimPlan;
+            this.skillLobT = Math.min(1.2, ap.airT + 0.08);
+            this.bl.vx = ap.vx; this.bl.vy = ap.vy; this.bl.vz = ap.vz;
+            this.bl.spin = 0; this.bl.headStreak = 0;
+            this.bl.ltT = o.tm; this.bl.ltI = o.id;
+            if (ap.isPass && ap.passMateId >= 0) {
+              const L = this.M.pL;
+              L.a = true; L.rec = ap.passMateId; L.tm = o.tm; L.sl = 0;
+              L.tx = ap.targetX; L.ty = ap.targetY; L.t = 2.0;
+            } else {
+              o.vx = ap.dirX * ap.chaseSpd;
+              o.vy = ap.dirY * ap.chaseSpd;
+              if (sk === 'NEYMAR_FLICK') o.fac = Math.atan2(ap.dirY, ap.dirX);
+            }
+            o.skCustomPlan = false;
+            SFX.kick(0.52, false, 'CHIP');
+            continue;
+          }
           let nearOppD = 999;
           const oBase = (1 - o.tm) * TS;
           for (let j = 0; j < TS; j++) {
@@ -5397,11 +5578,26 @@ export class ApexPitchEngine {
         np.el.style.display = 'none';
       }
 
-      if (!isR && p.isCh && cS >= 0 && !bSh) {
+      const showSkBar = !isR && !p.isCh && cS === 0 && this.bl.ow === p.id && p.activeSkill === 'NONE' && (this.skHeld || this.skMobHeld) && (this.skHoldT >= 0.10 || this.skMobDrag01 >= 0.16);
+      if (!isR && (p.isCh || showSkBar) && cS >= 0 && !bSh) {
         bSh = true;
         this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
         const sx = Math.round((this._v.x * 0.5 + 0.5) * vw);
         const sy = Math.round((-this._v.y * 0.5 + 0.5) * vh + 18);
+        if (showSkBar) {
+          for (let ti = 0; ti < this.shTicks.length; ti++) this.shTicks[ti].style.display = 'none';
+          this.shSweet.style.display = 'block';
+          this.shSweet.style.left = '55%';
+          this.shSweet.style.width = '45%';
+          this.shBar.style.display = 'block';
+          this.shBar.classList.toggle('is-sweet', this.skAimPlan.isPass);
+          this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, 0)`;
+          this.shFill.style.width = `${Math.round(this.skAimPlan.charge * 100)}%`;
+          this.shFill.style.background = this.skAimPlan.color;
+          this.shBar.style.borderColor = this.skAimPlan.color;
+          this.shZoneLabelEl.textContent = this.skAimPlan.barLabel;
+          this.shZoneLabelEl.style.color = this.skAimPlan.color;
+        } else {
         const isThrow = this.M.ph === 'SET_PIECE' && this.M.sp.tp === 'THROW_IN';
         const gX = this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT' ? FW : FW - this.gXOf(p.tm);
         const sZone = isThrow
@@ -5422,6 +5618,7 @@ export class ApexPitchEngine {
         this.shBar.style.display = 'block';
         this.shBar.classList.toggle('is-sweet', sweet);
         this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, 0)`;
+        for (let ti = 0; ti < this.shTicks.length; ti++) this.shTicks[ti].style.display = 'block';
         const aiBest = this._lastAimAnalysis.best;
         const pFillCol = p.chT > 0.88 ? '#ef4444' : p.chT > 0.56 ? '#f59e0b' : '#34d399';
         this.shFill.style.width = `${Math.round(p.chT * 100)}%`;
@@ -5557,6 +5754,17 @@ export class ApexPitchEngine {
         this._lastSpActive = true;
       }
     } else {
+      const skPid = this.M.act[0];
+      const showSkillAim =
+        !isR &&
+        !pgShow &&
+        this.M.mode !== 'DEMO' &&
+        this.M.ph === 'PLAYING' &&
+        skPid >= 0 &&
+        this.bl.ow === skPid &&
+        this.pl[skPid]?.activeSkill === 'NONE' &&
+        (this.skHeld || this.skMobHeld) &&
+        (this.skHoldT >= 0.10 || this.skMobDrag01 >= 0.16);
       const showSkillDrop =
         !isR &&
         !pgShow &&
@@ -5564,7 +5772,40 @@ export class ApexPitchEngine {
         this.M.mode !== 'DEMO' &&
         this.bl.z > 8 &&
         (this.skillLobT > 0 || this.bl.z > 28);
-      if (showSkillDrop) {
+      if (showSkillAim) {
+        const ap = this.skAimPlan;
+        const aimCol = ap.isPass ? 0x34d399 : 0xe879f9;
+        const tr = traceBallArc(
+          this.bl.x, this.bl.y, Math.max(4, this.bl.z),
+          ap.vx, ap.vy, ap.vz, 0, 0, 0,
+          this._simBall, this._spPts,
+          {
+            goalX: null,
+            maxSteps: 160,
+            maxReachPx: 1400,
+            stopOnBounce: true,
+            minBounceStep: 2,
+            gravScale: normalizeBallConfig(this.cfg).ballGravity,
+          },
+        );
+        (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(aimCol);
+        for (let i = 0; i < 22; i++) {
+          const pt = this._spPts[i];
+          this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
+          this._q.identity();
+          const sc = i === 21 ? 1.18 : 0.9 - (i / 22) * 0.36;
+          this._sc.set(sc, sc, sc);
+          this._m4.compose(this._v, this._q, this._sc);
+          this.spDots.setMatrixAt(i, this._m4);
+        }
+        this.spDots.instanceMatrix.needsUpdate = true;
+        const sx = wx(tr.endX); const sz = wz(tr.endY);
+        this.targetRing.position.set(sx, 0.08, sz);
+        (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimCol);
+        this.targetRing.visible = true;
+        this.aimDropLine.visible = false;
+        this._lastSpActive = true;
+      } else if (showSkillDrop) {
         const dropCol = this.skillLobT > 0 ? 0xe879f9 : 0x38bdf8;
         const tr = traceBallArc(
           this.bl.x, this.bl.y, this.bl.z,
