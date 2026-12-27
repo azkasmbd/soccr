@@ -210,8 +210,8 @@ async function startServer() {
   app.get('/api/rooms', (_req, res) => {
     const openRooms = [];
     for (const room of rooms.values()) {
-      const maxSlots = room.format === '2v2' ? 4 : 2;
-      if (room.status === 'lobby' && room.clients.size < 2) {
+      const maxSlots = 2;
+      if (room.status === 'lobby' && room.clients.size < maxSlots) {
         openRooms.push({
           code: room.code,
           roomName: room.roomName,
@@ -638,7 +638,7 @@ async function startServer() {
           safeSend(ws, { type: 'room:error', message: `Room "${code}" not found` });
           return;
         }
-        const maxSlots = room.format === '2v2' ? 4 : 2;
+        const maxSlots = 2;
         let openSlot = -1;
         for (let s = 1; s < maxSlots; s++) {
           if (!room.clients.has(s)) {

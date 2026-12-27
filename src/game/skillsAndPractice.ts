@@ -485,7 +485,7 @@ export function applySkillMovePose(
     const hop = Math.sin(p * Math.PI);
     out.hipY = baseHipY + 0.16 * hop;
     out.hipRX = side * 0.38 * hop; out.hipRZ = 0.42 * hop; out.kneeRZ = -0.68 * hop;
-    out.hipLX = -0.25 * hop; out.kneeLX = 0; out.kneeLZ = -0.58 * hop;
+    out.hipLX = -0.25 * hop; out.kneeLZ = -0.58 * hop;
     out.bootRY = -side * 34 * DEG * hop; out.bootRX = side * 24 * DEG * hop;
     out.torsoRoll = side * 0.24 * Math.sin(p * Math.PI * 2);
     out.armSpreadL = 0.72; out.armSpreadR = 0.72;

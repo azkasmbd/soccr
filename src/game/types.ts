@@ -68,6 +68,10 @@ export interface KeyBindings {
   chip: string;
   sprint: string;
   sw: string;
+  skill: string;
+  knockon: string;
+  shield: string;
+  reset: string;
 }
 
 export type ShadowQuality = 'Off' | 'Med' | 'High' | 'Ultra';
@@ -116,6 +120,9 @@ export interface GameConfig {
   betaRealisticBall: boolean;
   betaRealisticLegs: boolean;
   betaRealisticShooting?: boolean; // legacy migration fallback
+  betaSiPhysics: boolean;
+  betaSiDebug: boolean;
+  siSurface: 'dry_grass' | 'wet_grass';
 }
 
 export interface HudSnapshot {
@@ -270,10 +277,12 @@ export const C = {
     p1: {
       up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
       shoot: 'KeyJ', pass: 'KeyM', through: 'KeyI', chip: 'KeyL', sprint: 'KeyP', sw: 'KeyQ',
+      skill: 'KeyE', knockon: 'Space', shield: 'KeyF', reset: 'KeyR',
     } as KeyBindings,
     p2: {
       up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
       shoot: 'Numpad1', pass: 'Numpad2', through: 'Numpad5', chip: 'Numpad3', sprint: 'ShiftRight', sw: 'Enter',
+      skill: 'Numpad4', knockon: 'Numpad0', shield: 'Numpad6', reset: 'Numpad9',
     } as KeyBindings,
   },
   banners: ['WONDERGOAL!', 'TOP BINS!', 'BULLET FINISH!', 'PURE CLASS!', 'WORLDIE!'],
@@ -371,6 +380,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   betaProPosture: true,
   betaRealisticBall: true,
   betaRealisticLegs: true,
+  betaSiPhysics: false,
+  betaSiDebug: false,
+  siSurface: 'dry_grass',
 };
 
 /**
@@ -397,24 +409,42 @@ export function normalizeBallConfig(
   return { ballPhysMode, ballSpeed, ballSpeedUi, ballGravity, ballRatio };
 }
 
-export function normalizeBetaPosture(cfg: Partial<GameConfig>): boolean {
-  return typeof cfg.betaProPosture === 'boolean' ? cfg.betaProPosture : DEFAULT_CONFIG.betaProPosture;
+// Former Beta features are now permanently enabled in the core game.
+export function normalizeBetaPosture(_cfg: Partial<GameConfig>): boolean {
+  return true;
 }
 
-export function normalizeBetaRealisticBall(cfg: Partial<GameConfig>): boolean {
-  if (typeof cfg.betaRealisticBall === 'boolean') return cfg.betaRealisticBall;
-  if (typeof cfg.betaRealisticShooting === 'boolean') return cfg.betaRealisticShooting;
-  return DEFAULT_CONFIG.betaRealisticBall;
+export function normalizeBetaRealisticBall(_cfg: Partial<GameConfig>): boolean {
+  return true;
 }
 
-export function normalizeBetaRealisticLegs(cfg: Partial<GameConfig>): boolean {
-  if (typeof cfg.betaRealisticLegs === 'boolean') return cfg.betaRealisticLegs;
-  if (typeof cfg.betaRealisticShooting === 'boolean') return cfg.betaRealisticShooting;
-  return DEFAULT_CONFIG.betaRealisticLegs;
+export function normalizeBetaRealisticLegs(_cfg: Partial<GameConfig>): boolean {
+  return true;
 }
 
-export function normalizeBetaRealisticShooting(cfg: Partial<GameConfig>): boolean {
-  return normalizeBetaRealisticBall(cfg) || normalizeBetaRealisticLegs(cfg);
+export function normalizeBetaRealisticShooting(_cfg: Partial<GameConfig>): boolean {
+  return true;
+}
+
+export const SI_BETA_AUTO_WEIGHT = 0.85;
+
+export function normalizeSiPhysicsConfig(
+  cfg: Partial<GameConfig>,
+): { betaSiPhysics: boolean; betaSiDebug: boolean; siSurface: 'dry_grass' | 'wet_grass' } {
+  return {
+    betaSiPhysics: typeof cfg.betaSiPhysics === 'boolean' ? cfg.betaSiPhysics : DEFAULT_CONFIG.betaSiPhysics,
+    betaSiDebug: typeof cfg.betaSiDebug === 'boolean' ? cfg.betaSiDebug : DEFAULT_CONFIG.betaSiDebug,
+    siSurface: cfg.siSurface === 'wet_grass' ? 'wet_grass' : 'dry_grass',
+  };
+}
+
+export function resolveEffectiveWeight(cfg: Partial<GameConfig>): number {
+  if (normalizeSiPhysicsConfig(cfg).betaSiPhysics) {
+    return SI_BETA_AUTO_WEIGHT;
+  }
+  return typeof cfg.weight === 'number' && Number.isFinite(cfg.weight)
+    ? Math.min(1.5, Math.max(0.7, cfg.weight))
+    : DEFAULT_CONFIG.weight;
 }
 
 export function normalizeAudioConfig(
@@ -472,7 +502,10 @@ export function formatKey(code: string): string {
   if (code === 'ArrowRight') return '→';
   if (code === 'ShiftRight') return 'RShift';
   if (code === 'ShiftLeft') return 'LShift';
+  if (code === 'ControlLeft') return 'LCtrl';
+  if (code === 'ControlRight') return 'RCtrl';
   if (code === 'Space') return 'Space';
   if (code === 'Enter') return 'Enter';
+  if (code === 'Tab') return 'Tab';
   return code.replace(/^Key/, '').replace(/^Numpad/, 'N');
 }

@@ -20,6 +20,7 @@ import {
   FH,
   GT,
   HH,
+  HW,
   isShotSweetSpot,
   ovrOf,
   planGKDistribution,
@@ -30,6 +31,7 @@ import {
   SHOT_SWEET_MAX_DIST,
   SHOT_SWEET_MIN,
   simToLine,
+  solveLaunch,
   stepWeightedVelocity,
   teamOvrSummary,
   traceBallArc,
@@ -1041,7 +1043,7 @@ test('HUMAN_RIG_PROPORTIONS and normalizeBetaPosture match natural athletic huma
     Number((HUMAN_RIG_PROPORTIONS.thighLengthM + HUMAN_RIG_PROPORTIONS.shinLengthM + 0.07).toFixed(2)),
   );
   assert.equal(normalizeBetaPosture({}), true);
-  assert.equal(normalizeBetaPosture({ betaProPosture: false }), false);
+  assert.equal(normalizeBetaPosture({ betaProPosture: false }), true);
   assert.equal(normalizeBetaPosture({ betaProPosture: true }), true);
 });
 
@@ -1216,7 +1218,7 @@ import { normalizeBetaRealisticShooting } from './types';
 
 test('realistic shooting selects all kick styles, aerials, and biomechanics accurately', () => {
   assert.equal(normalizeBetaRealisticShooting({}), true);
-  assert.equal(normalizeBetaRealisticShooting({ betaRealisticShooting: false }), false);
+  assert.equal(normalizeBetaRealisticShooting({ betaRealisticShooting: false }), true);
   assert.equal(REAL_GRAVITY_MS2, 27.2);
   assert.equal(REAL_POST_RESTITUTION, 0.80);
   assert.equal(REAL_NET_DAMPING, 0.92);
@@ -1356,13 +1358,13 @@ test('long-range INSTEP power shot stays flat & fast instead of ballooning high'
 
 import { normalizeBetaRealisticBall, normalizeBetaRealisticLegs } from './types';
 
-test('split beta toggles (ball vs legs) work independently and migrate legacy saves', () => {
+test('legacy beta toggles are permanently promoted to core game (always true)', () => {
   assert.equal(normalizeBetaRealisticBall({}), true);
   assert.equal(normalizeBetaRealisticLegs({}), true);
-  assert.equal(normalizeBetaRealisticBall({ betaRealisticBall: false, betaRealisticLegs: true }), false);
+  assert.equal(normalizeBetaRealisticBall({ betaRealisticBall: false, betaRealisticLegs: true }), true);
   assert.equal(normalizeBetaRealisticLegs({ betaRealisticBall: false, betaRealisticLegs: true }), true);
-  assert.equal(normalizeBetaRealisticBall({ betaRealisticShooting: false }), false);
-  assert.equal(normalizeBetaRealisticLegs({ betaRealisticShooting: false }), false);
+  assert.equal(normalizeBetaRealisticBall({ betaRealisticShooting: false }), true);
+  assert.equal(normalizeBetaRealisticLegs({ betaRealisticShooting: false }), true);
 });
 
 test('ball physics AUTO keeps natural gravity 1.0x and MANUAL scales gravity proportionally to speed', () => {
@@ -1381,3 +1383,227 @@ test('ball physics AUTO keeps natural gravity 1.0x and MANUAL scales gravity pro
   assert.equal(manualProp.ballSpeed, 1.5);
   assert.equal(manualProp.ballGravity, 1.77);
 });
+
+import {
+  applyCollisionImpulse,
+  applyStaminaBurst,
+  buildSICharacterParams,
+  computeFirstTouchVelocity,
+  computeGKDeflection,
+  computeHeadingImpulse,
+  computeKickErrorConeRad,
+  computeStaminaDegradation,
+  computeTurnRateRadS,
+  createSIBallState,
+  createSICharacterState,
+  evaluateSlideTackleFoul,
+  getSurfaceParams,
+  resolveSIShoulderDuel,
+  SI_BASELINE_CONFIG,
+  SI_BALL_INERTIA_KGM2,
+  SI_BALL_MASS_KG,
+  SI_BALL_RADIUS_M,
+  SI_MOTION_STATES,
+  stepSIBallSubstepped,
+  stepSICharacter,
+  triggerSIJump,
+  triggerSISlideTackle,
+} from './siPhysics';
+import { C, normalizeSiPhysicsConfig, resolveEffectiveWeight, SI_BETA_AUTO_WEIGHT } from './types';
+
+test('KeyBindings defaults include skill, knockon, shield, and reset', () => {
+  assert.equal(C.defaultKeys.p1.skill, 'KeyE');
+  assert.equal(C.defaultKeys.p1.knockon, 'Space');
+  assert.equal(C.defaultKeys.p1.shield, 'KeyF');
+  assert.equal(C.defaultKeys.p1.reset, 'KeyR');
+  assert.deepEqual(normalizeSiPhysicsConfig({}), {
+    betaSiPhysics: false,
+    betaSiDebug: false,
+    siSurface: 'dry_grass',
+  });
+});
+
+test('SI baseline config & character geometry/kinematics match Sections A-B-I-J', () => {
+  assert.equal(SI_BASELINE_CONFIG.simulation.character_hz, 60);
+  assert.equal(SI_BASELINE_CONFIG.simulation.ball_substeps, 4);
+  assert.equal(SI_BASELINE_CONFIG.character.id, 'sample_striker_01');
+  assert.equal(SI_MOTION_STATES.length, 13);
+
+  const c = SI_BASELINE_CONFIG.character;
+  const p = buildSICharacterParams(c.id, c.height_m, c.mass_kg, c.collider_radius_m, c.attributes);
+  assert.ok(Math.abs(p.center_of_mass_height_m - 1.82 * 0.54) < 1e-6);
+  assert.ok(Math.abs(p.inertia_yaw_kgm2 - 0.5 * 76 * 0.32 * 0.32) < 1e-6);
+  assert.ok(p.sprint_speed_ms > 9.4 && p.sprint_speed_ms <= 9.8);
+  assert.ok(computeTurnRateRadS(p, 8.0) < computeTurnRateRadS(p, 1.0));
+  assert.equal(getSurfaceParams('wet_grass').tractionMult, 0.75);
+});
+
+test('SI ball 240 Hz aerodynamics model drag crisis, Magnus curve, knuckleball, spin bounce & sleep', () => {
+  assert.ok(Math.abs(SI_BALL_INERTIA_KGM2 - (2 / 3) * SI_BALL_MASS_KG * SI_BALL_RADIUS_M ** 2) < 1e-6);
+
+  // Magnus lateral curve over 0.35s flight
+  const curved = createSIBallState(0, 0, 1.5);
+  curved.vx = 25; curved.vz = 6; curved.wz = 24; curved.sleeping = false;
+  for (let i = 0; i < 21; i++) stepSIBallSubstepped(curved, 1 / 60, 'dry_grass', 4);
+  assert.ok(Math.abs(curved.y) > 0.10, `Expected Magnus lateral deflection, got y=${curved.y}`);
+
+  // Wet grass restitution < dry grass restitution
+  assert.ok(getSurfaceParams('wet_grass').restitution < getSurfaceParams('dry_grass').restitution);
+
+  // Sleep threshold
+  const slow = createSIBallState(0, 0, SI_BALL_RADIUS_M);
+  slow.vx = 0.02; slow.wy = 0.05; slow.sleeping = false;
+  stepSIBallSubstepped(slow, 1 / 60, 'dry_grass', 4);
+  assert.equal(slow.sleeping, true);
+  assert.equal(slow.vx, 0);
+
+  // Spin-bounce coupling: strong topspin (wy*r > vx) drives forward faster than backspin check
+  const top = createSIBallState(0, 0, SI_BALL_RADIUS_M + 0.02);
+  const back = createSIBallState(0, 0, SI_BALL_RADIUS_M + 0.02);
+  top.vx = 4; top.vz = -4; top.wy = 45; top.sleeping = false;
+  back.vx = 4; back.vz = -4; back.wy = -45; back.sleeping = false;
+  stepSIBallSubstepped(top, 0.05, 'dry_grass', 4);
+  stepSIBallSubstepped(back, 0.05, 'dry_grass', 4);
+  assert.ok(top.vx > back.vx, `Topspin bounce should carry more forward speed than backspin (${top.vx} vs ${back.vx})`);
+});
+
+test('SI duels, impulses, foul angle, jump, slide tackle, stamina degradation & coupling work', () => {
+  const c = SI_BASELINE_CONFIG.character;
+  const p = buildSICharacterParams(c.id, c.height_m, c.mass_kg, c.collider_radius_m, c.attributes);
+  const st = createSICharacterState(0, 0, 0);
+
+  // Stamina degradation below 35%
+  const fresh = computeStaminaDegradation(80);
+  const tired = computeStaminaDegradation(17.5);
+  assert.equal(fresh.speedMult, 1.0);
+  assert.ok(tired.speedMult < 0.90 && tired.accelMult < 0.88 && tired.reactionDelayMult > 1.2);
+
+  // Jump & Slide tackle bursts
+  assert.equal(triggerSIJump(st, p), true);
+  assert.equal(st.motionState, 'Jumping');
+  assert.ok(st.stamina < 100);
+  st.z = 0; st.vz = 0; st.motionState = 'Idle';
+  assert.equal(triggerSISlideTackle(st, p, 1, 0), true);
+  assert.equal(st.motionState, 'SlidingTackle');
+  applyStaminaBurst(st, 'shoulder_duel');
+
+  // Step fresh character from rest forwards into sprint -> positive leanPitch
+  const spr = createSICharacterState(0, 0, 0);
+  for (let i = 0; i < 45; i++) stepSICharacter(spr, p, 1, 0, true, false, false, 1 / 60, 'dry_grass');
+  assert.ok(spr.vx > 4.0 && spr.leanPitch > 0, `Expected sprint vx>4 and leanPitch>0, got vx=${spr.vx}, pitch=${spr.leanPitch}`);
+
+  // Impulses -> stumble / knockdown
+  assert.equal(applyCollisionImpulse(spr, p, 260, 0), 'KNOCKDOWN');
+  assert.equal(spr.motionState, 'KnockedDown');
+
+  // Duel & foul detection
+  const def = buildSICharacterParams('def', 1.88, 86, 0.34, { Strength: 92, Balance: 85 });
+  const duel = resolveSIShoulderDuel(p, def, 5, 0, -2, 0, true);
+  assert.ok(duel.defImpulseNs > 0 && duel.attImpulseNs > 0);
+  assert.equal(evaluateSlideTackleFoul(1, 0, 1, 0, true).isFoul, false);
+  assert.equal(evaluateSlideTackleFoul(1, 0, 0, 1, false).isFoul, true);
+
+  // Coupling: error cone, first touch, heading impulse, GK deflection
+  assert.ok(computeKickErrorConeRad('shot', p.attrs, 1.0) > computeKickErrorConeRad('shot', p.attrs, 0.0));
+  const ft = computeFirstTouchVelocity(14, 0, 2, 0, p);
+  assert.ok(ft.vx < 6);
+  assert.ok(computeHeadingImpulse(p, 1, 0, 0).dvx > 14);
+  assert.ok(computeGKDeflection(20, 0, -2, 1, 84).vx < 0);
+});
+
+test('SI Beta match tuning: planted cleat grip eliminates drift and paceMult increases speed', () => {
+  const c = SI_BASELINE_CONFIG.character;
+  const p = buildSICharacterParams(c.id, c.height_m, c.mass_kg, c.collider_radius_m, c.attributes);
+
+  const base = createSICharacterState(0, 0, 0);
+  const tuned = createSICharacterState(0, 0, 0);
+  for (let i = 0; i < 60; i++) {
+    stepSICharacter(base, p, 1, 0, true, false, false, 1 / 60, 'dry_grass');
+    stepSICharacter(tuned, p, 1, 0, true, false, false, 1 / 60, 'dry_grass', {
+      paceMult: 1.4,
+      cleatGripMult: 2.0,
+      inputDelayScale: 0.22,
+    });
+  }
+  assert.ok(
+    tuned.vx > base.vx * 1.25,
+    `Expected tuned sprint (${tuned.vx.toFixed(2)}) > 1.25x base (${base.vx.toFixed(2)})`,
+  );
+
+  // Sharp 90-degree cut from sprint: lateral drift (residual vx) must drop much faster with cleatGripMult
+  const cutBase = createSICharacterState(0, 0, 0);
+  cutBase.vx = 9.0;
+  const cutTuned = createSICharacterState(0, 0, 0);
+  cutTuned.vx = 9.0;
+  for (let i = 0; i < 18; i++) {
+    stepSICharacter(cutBase, p, 0, 1, true, false, false, 1 / 60, 'dry_grass');
+    stepSICharacter(cutTuned, p, 0, 1, true, false, false, 1 / 60, 'dry_grass', {
+      paceMult: 1.4,
+      cleatGripMult: 2.0,
+      inputDelayScale: 0.22,
+    });
+  }
+  assert.ok(
+    Math.abs(cutTuned.vx) < Math.abs(cutBase.vx) * 0.45,
+    `Expected tuned lateral drift (${cutTuned.vx.toFixed(2)}) to decay far faster than base (${cutBase.vx.toFixed(2)})`,
+  );
+  assert.ok(cutTuned.vy > cutBase.vy * 1.5, 'Expected tuned player to accelerate into new cut direction faster');
+});
+
+test('SI Beta ball matches aim marker and shot power bar timing across full power', () => {
+  const gravScale = 1.18;
+  const dist = 550; // 22m
+  const targetH = 36;
+  const dip = 0.25;
+  const sol = solveLaunch(0, 0, 0, dist, 0, targetH, 980, 0, dip, 0, 0, 0, undefined, gravScale);
+
+  const unscaled = createSIBallState(0, 0, 0.11);
+  unscaled.vx = sol.vx * 0.04;
+  unscaled.vz = sol.vz * 0.04;
+
+  const matched = createSIBallState(0, 0, 0.11);
+  matched.vx = sol.vx * 0.04;
+  matched.vz = sol.vz * 0.04;
+
+  const bp = { x: 0, y: 0, z: 0, vx: sol.vx, vy: sol.vy, vz: sol.vz, spin: 0, dip, knk: 0, kt: 0, backspin: 0 };
+  const linHorizDrag = -Math.log(C.bl.aDrag) * 60;
+
+  let bpAtZ = -1;
+  let siAtZ = -1;
+  let bpT = 0;
+  let siT = 0;
+  let maxUnscaledZ = 0;
+  let maxMatchedZ = 0;
+
+  for (let i = 1; i <= 90; i++) {
+    ballPhys(bp, 1 / 60, gravScale);
+    const airborne = (matched.z - 0.11) * 25.0 > 2;
+    const gEffPx = C.bl.grav * gravScale * (airborne ? 1 + dip : 1);
+    const matchGravScale = gEffPx / (25.0 * 9.81);
+    stepSIBallSubstepped(unscaled, 1 / 60, 'dry_grass', 4);
+    stepSIBallSubstepped(matched, 1 / 60, 'dry_grass', 4, {
+      gravityScale: matchGravScale,
+      linearHorizontalDragPerS: linHorizDrag,
+      groundFrictionScale: 1.0,
+    });
+    maxUnscaledZ = Math.max(maxUnscaledZ, unscaled.z);
+    maxMatchedZ = Math.max(maxMatchedZ, matched.z);
+    if (bpAtZ < 0 && bp.x >= dist) { bpAtZ = bp.z; bpT = i / 60; }
+    if (siAtZ < 0 && matched.x * 25.0 >= dist) { siAtZ = (matched.z - 0.11) * 25.0; siT = i / 60; }
+  }
+
+  assert.ok(siAtZ > 0 && Math.abs(siAtZ - targetH) < 8, `Expected matched SI height (${siAtZ.toFixed(1)}) near targetH (${targetH})`);
+  assert.ok(Math.abs(siT - bpT) <= 0.05, `Expected matched SI flight time (${siT.toFixed(2)}s) synced to ballPhys (${bpT.toFixed(2)}s)`);
+  assert.ok(maxMatchedZ < maxUnscaledZ * 0.75, `Expected matched peak height (${maxMatchedZ.toFixed(2)}m) lower than unscaled (${maxUnscaledZ.toFixed(2)}m)`);
+});
+
+test('SI Beta locks effective player weight to Auto Light (0.85x) without overwriting manual config', () => {
+  assert.equal(SI_BETA_AUTO_WEIGHT, 0.85);
+  assert.equal(resolveEffectiveWeight({ betaSiPhysics: true, weight: 1.35 }), 0.85);
+  assert.equal(resolveEffectiveWeight({ betaSiPhysics: true, weight: 1.15 }), 0.85);
+  assert.equal(resolveEffectiveWeight({ betaSiPhysics: false, weight: 1.35 }), 1.35);
+  assert.equal(resolveEffectiveWeight({ betaSiPhysics: false, weight: 1.0 }), 1.0);
+});
+
+
+

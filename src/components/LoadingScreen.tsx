@@ -18,6 +18,7 @@ const MODE_LABELS: Record<GameMode, string> = {
   CUP: 'CHAMPIONS CUP',
   PENALTY: 'PENALTY SHOOTOUT',
   ONLINE: 'ONLINE MULTIPLAYER',
+  PRACTICE: 'PRACTICE ARENA',
 };
 
 export function LoadingScreen({

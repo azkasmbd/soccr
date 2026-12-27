@@ -762,6 +762,7 @@ export default function App() {
             onAction={handleTouchAction}
             onSkillTouch={(phase, ax, ay, drag01) => engineRef.current?.touchSkillAim(phase, ax, ay, drag01)}
             onCancelShoot={() => engineRef.current?.touchCancelShoot()}
+            onCancelSkill={() => engineRef.current?.touchCancelSkill()}
             onClearAll={handleTouchClear}
           />
         )}

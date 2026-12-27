@@ -18,6 +18,7 @@ interface TouchControlsProps {
   onAction: (action: TouchActionName, down: boolean) => void;
   onSkillTouch?: (phase: 'start' | 'move' | 'end', ax: number, ay: number, drag01: number) => void;
   onCancelShoot?: () => void;
+  onCancelSkill?: () => void;
   onClearAll: () => void;
 }
 
@@ -86,6 +87,7 @@ export function TouchControls({
   onAction,
   onSkillTouch,
   onCancelShoot,
+  onCancelSkill,
   onClearAll,
 }: TouchControlsProps) {
   const zoneRef = useRef<HTMLDivElement | null>(null);
@@ -100,12 +102,14 @@ export function TouchControls({
   const skillOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const skillLastVecRef = useRef<{ ax: number; ay: number; d01: number }>({ ax: 0, ay: 0, d01: 0 });
   const hoverCancelRef = useRef(false);
+  const skillHoverCancelRef = useRef(false);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const localOriginRef = useRef<{ x: number; y: number }>({ x: 76, y: 200 });
 
   const [stickActive, setStickActive] = useState(false);
   const [shootHeld, setShootHeld] = useState(false);
   const [cancelHover, setCancelHover] = useState(false);
+  const [skillCancelHover, setSkillCancelHover] = useState(false);
   const [skillHeld, setSkillHeld] = useState(false);
 
   const clampCenter = (cx: number, cy: number, width: number, height: number) => {
@@ -149,7 +153,7 @@ export function TouchControls({
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width * 0.5;
     const cy = r.top + r.height * 0.5;
-    return Math.hypot(clientX - cx, clientY - cy) <= 46;
+    return Math.hypot(clientX - cx, clientY - cy) <= 52;
   };
 
   const endShoot = (pid?: number) => {
@@ -167,12 +171,20 @@ export function TouchControls({
   const endSkill = (pid?: number) => {
     if (skillPidRef.current === null) return;
     if (pid !== undefined && pid !== skillPidRef.current) return;
+    const wasCancel = skillHoverCancelRef.current;
     skillPidRef.current = null;
+    skillHoverCancelRef.current = false;
     setSkillHeld(false);
+    setSkillCancelHover(false);
     if (skDotRef.current) skDotRef.current.style.transform = 'translate3d(0px, 0px, 0)';
     const last = skillLastVecRef.current;
-    if (onSkillTouch) onSkillTouch('end', last.ax, last.ay, last.d01);
-    else onAction('skill', false);
+    if (wasCancel && onCancelSkill) {
+      onCancelSkill();
+    } else if (onSkillTouch) {
+      onSkillTouch('end', last.ax, last.ay, last.d01);
+    } else {
+      onAction('skill', false);
+    }
     skillLastVecRef.current = { ax: 0, ay: 0, d01: 0 };
   };
 
@@ -270,20 +282,22 @@ export function TouchControls({
         data-testid="touch-actions"
         className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(12px,env(safe-area-inset-bottom))] w-[228px] h-[196px]"
       >
-        {/* Mobile Legends-style Drag-to-Cancel Shoot (X) */}
+        {/* Mobile Legends-style Drag-to-Cancel Shoot / Skill (X) */}
         <div
           ref={cancelRef}
           data-testid="touch-cancel-shoot"
           className={`pointer-events-none absolute right-1 bottom-[198px] w-[56px] h-[56px] rounded-full border-2 flex flex-col items-center justify-center transition-all duration-100 ${
-            shootHeld
-              ? cancelHover
+            shootHeld || skillHeld
+              ? cancelHover || skillCancelHover
                 ? 'opacity-100 scale-115 bg-rose-500 border-white text-white shadow-[0_0_26px_rgba(244,63,94,0.85)]'
                 : 'opacity-92 scale-100 bg-[#1a0a12]/88 border-rose-400/85 text-rose-200'
               : 'opacity-0 scale-75'
           }`}
         >
           <X className="w-6 h-6 stroke-[3]" />
-          <span className="text-[7px] font-bold uppercase tracking-wider leading-none -mt-0.5">Fake</span>
+          <span className="text-[7px] font-bold uppercase tracking-wider leading-none -mt-0.5">
+            {shootHeld ? 'Fake' : 'Cancel'}
+          </span>
         </div>
 
         {/* Row 3 (Top): Switch */}
@@ -312,14 +326,22 @@ export function TouchControls({
               const r = e.currentTarget.getBoundingClientRect();
               skillOriginRef.current = { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
               skillLastVecRef.current = { ax: 0, ay: 0, d01: 0 };
+              skillHoverCancelRef.current = false;
               try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
               setSkillHeld(true);
+              setSkillCancelHover(false);
               if (onSkillTouch) onSkillTouch('start', 0, 0, 0);
               else onAction('skill', true);
             }}
             onPointerMove={(e) => {
               if (skillPidRef.current !== e.pointerId) return;
               e.preventDefault();
+              const over = checkCancelHover(e.clientX, e.clientY);
+              if (over !== skillHoverCancelRef.current) {
+                skillHoverCancelRef.current = over;
+                setSkillCancelHover(over);
+                if (over) { try { navigator.vibrate?.(18); } catch { /* ignore */ } }
+              }
               const dx = e.clientX - skillOriginRef.current.x;
               const dy = e.clientY - skillOriginRef.current.y;
               const dist = Math.hypot(dx, dy);
@@ -339,11 +361,13 @@ export function TouchControls({
             onLostPointerCapture={(e) => { endSkill(e.pointerId); }}
             className={`touch-none select-none w-full h-full flex items-center justify-center rounded-full border font-display font-extrabold uppercase tracking-wider shadow-[0_8px_22px_rgba(0,0,0,0.48)] transition-transform duration-75 text-[11px] ${
               skillHeld
-                ? 'scale-92 brightness-125 bg-fuchsia-400 border-white text-[#04130d]'
+                ? skillCancelHover
+                  ? 'scale-92 bg-rose-500 border-white text-white'
+                  : 'scale-92 brightness-125 bg-fuchsia-400 border-white text-[#04130d]'
                 : 'bg-fuchsia-500/28 border-fuchsia-300/70 text-fuchsia-100'
             }`}
           >
-            SKL
+            {skillHeld && skillCancelHover ? '✕' : 'SKL'}
           </button>
         </div>
 

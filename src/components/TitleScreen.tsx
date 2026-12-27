@@ -275,7 +275,7 @@ export function TitleScreen({
             {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through ·{' '}
             {formatKey(p1Keys.shoot)} Shoot/Tackle ({formatKey(p1Keys.shoot)}+{formatKey(p1Keys.pass)} Fake) ·{' '}
             {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
-            E Skill · Space Knock-On (KO) · F Shield · R Reset (Practice)
+            {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.knockon)} Knock-On (KO) · {formatKey(p1Keys.shield)} Shield · {formatKey(p1Keys.reset)} Reset (Practice)
           </span>
           <span className="sm:hidden text-[10px] leading-snug text-slate-200/92">
             Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · LOB (Chip/Slide) · RUN (Sprint) · SW (Switch) · SKL (Skill) · KO (Knock-On) · SHD (Shield)

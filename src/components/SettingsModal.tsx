@@ -9,11 +9,10 @@ import {
   MOOD_NAMES,
   normalizeAudioConfig,
   normalizeBallConfig,
-  normalizeBetaPosture,
-  normalizeBetaRealisticBall,
-  normalizeBetaRealisticLegs,
   normalizeGraphicsConfig,
+  normalizeSiPhysicsConfig,
   PRESET_NAMES,
+  resolveEffectiveWeight,
   type AIAssistLevel,
   type CameraPreset,
   type GameConfig,
@@ -44,6 +43,10 @@ const KEY_ACTIONS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'chip', label: 'Chip / Lob' },
   { key: 'sprint', label: 'Sprint' },
   { key: 'sw', label: 'Switch' },
+  { key: 'skill', label: 'Skill (Tap/Hold)' },
+  { key: 'knockon', label: 'Knock-On / Burst' },
+  { key: 'shield', label: 'Shield / Tackle' },
+  { key: 'reset', label: 'Reset Ball (Prac)' },
 ];
 
 export function SettingsModal({
@@ -57,9 +60,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
   const gfx = normalizeGraphicsConfig(cfg);
-  const betaProPosture = normalizeBetaPosture(cfg);
-  const betaRealisticBall = normalizeBetaRealisticBall(cfg);
-  const betaRealisticLegs = normalizeBetaRealisticLegs(cfg);
+  const siCfg = normalizeSiPhysicsConfig(cfg);
   const ballCfg = normalizeBallConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
@@ -187,102 +188,74 @@ export function SettingsModal({
                 </p>
               </div>
 
-              {/* Beta: Pro Posture, Kicks & Aerodynamics */}
+              {/* Beta: FC 26 SI Physics & Dynamics Engine */}
               <div
-                data-testid="beta-posture-card"
-                className="flex flex-col gap-2.5 bg-[#0d1828] border border-amber-400/35 p-3.5"
+                data-testid="beta-si-physics-card"
+                className="flex flex-col gap-2.5 bg-[#0d1828] border border-emerald-400/40 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-amber-400 text-[#090d14]">
+                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-emerald-400 text-[#04130d]">
                       BETA
                     </span>
-                    <span className="text-xs font-bold uppercase tracking-widest text-amber-200 truncate">
-                      Pro Posture &amp; Ball Physics
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Beta Pro Posture">
-                    <button
-                      type="button"
-                      data-testid="beta-posture-toggle"
-                      onClick={() => onUpdateConfig({ betaProPosture: !betaProPosture })}
-                      className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                        betaProPosture
-                          ? 'bg-amber-400 text-[#090d14] border-amber-300'
-                          : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
-                      }`}
-                    >
-                      {betaProPosture ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-300/85 leading-snug">
-                  Enables dynamic stride banking, counter-rotating spine &amp; 85° arm swing, head scanning (±65°), Power/Finesse/Chip/Low-Driven/Volley kicks, Magnus &amp; Knuckleball aerodynamics, skill moves, shielding &amp; adaptive GK saves.
-                </p>
-              </div>
-
-              {/* Beta 2A: Realistic Ball & Kicks */}
-              <div
-                data-testid="beta-realistic-ball-card"
-                className="flex flex-col gap-2.5 bg-[#0d1828] border border-cyan-400/35 p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-cyan-400 text-[#04130d]">
-                      BETA
-                    </span>
-                    <span className="text-xs font-bold uppercase tracking-widest text-cyan-200 truncate">
-                      Realistic Ball &amp; Kicks
+                    <span className="text-xs font-bold uppercase tracking-widest text-emerald-200 truncate">
+                      FC 26 SI Physics &amp; Dynamics
                     </span>
                   </div>
                   <button
                     type="button"
-                    data-testid="beta-realistic-ball-toggle"
-                    onClick={() => onUpdateConfig({ betaRealisticBall: !betaRealisticBall })}
+                    data-testid="beta-si-physics-toggle"
+                    onClick={() => onUpdateConfig({ betaSiPhysics: !siCfg.betaSiPhysics })}
                     className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                      betaRealisticBall
-                        ? 'bg-cyan-400 text-[#04130d] border-cyan-300'
+                      siCfg.betaSiPhysics
+                        ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
                         : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
                     }`}
                   >
-                    {betaRealisticBall ? 'ON' : 'OFF'}
+                    {siCfg.betaSiPhysics ? 'ON' : 'OFF'}
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-300/85 leading-snug">
-                  1-button kick styles (Finesse, Instep, Trivela, Toe Poke, Backheel, Chip, Aerials), 0.35s First-Time buffer, natural spinning ball mesh, 0.80 post bounce &amp; 92% net damping. All shots &amp; passes strictly follow the aim marker.
+                  Full SI-unit simulation (m, kg, s, N, rad): 60 Hz momentum-conserving player dynamics, centripetal lean spring-damper, stamina degradation (&lt;35%), and 240 Hz substepped ball aerodynamics (drag crisis, Magnus, knuckleball, spin-bounce coupling).
                 </p>
-              </div>
-
-              {/* Beta 2B: Realistic Legs & Locomotion */}
-              <div
-                data-testid="beta-realistic-legs-card"
-                className="flex flex-col gap-2.5 bg-[#0d1828] border border-violet-400/35 p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-violet-400 text-[#04130d]">
-                      BETA
-                    </span>
-                    <span className="text-xs font-bold uppercase tracking-widest text-violet-200 truncate">
-                      Realistic Legs &amp; Motion
-                    </span>
+                {siCfg.betaSiPhysics && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-white/10">
+                    <div className="flex items-center justify-between gap-2 bg-[#08101c] border border-white/10 px-2.5 py-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        Pitch Surface
+                      </span>
+                      <div className="flex border border-white/15">
+                        {(['dry_grass', 'wet_grass'] as const).map((surf) => (
+                          <button
+                            key={surf}
+                            type="button"
+                            data-testid={`si-surface-${surf}`}
+                            onClick={() => onUpdateConfig({ siSurface: surf })}
+                            className={`px-2 py-0.5 text-[10px] font-bold uppercase cursor-pointer transition-colors ${
+                              siCfg.siSurface === surf
+                                ? 'bg-emerald-400 text-[#04130d]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {surf === 'dry_grass' ? 'Dry' : 'Wet'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="flex items-center justify-between gap-2 bg-[#08101c] border border-white/10 px-2.5 py-1.5 cursor-pointer">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        Debug Vectors
+                      </span>
+                      <input
+                        type="checkbox"
+                        data-testid="beta-si-debug-toggle"
+                        checked={siCfg.betaSiDebug}
+                        onChange={(e) => onUpdateConfig({ betaSiDebug: e.target.checked })}
+                        className="accent-emerald-400"
+                      />
+                    </label>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="beta-realistic-legs-toggle"
-                    onClick={() => onUpdateConfig({ betaRealisticLegs: !betaRealisticLegs })}
-                    className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                      betaRealisticLegs
-                        ? 'bg-violet-400 text-[#04130d] border-violet-300'
-                        : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
-                    }`}
-                  >
-                    {betaRealisticLegs ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-300/85 leading-snug">
-                  Forward / Jockey / Backpedal blending, hip bob, torso lean (0–24°), banking roll (≤20°), spine counter-rotation (±12°), 82° sprint elbows, 35–50° arm spread, ±65° gaze scan (0.4s/0.8s) &amp; angled kick footwork.
-                </p>
+                )}
               </div>
 
               {/* Ball Speed & Gravity Tuning (Shifted range: 1.00x = 1.30x internal) */}
@@ -412,57 +385,90 @@ export function SettingsModal({
               </div>
 
               {/* Player Weight & Pace Feel */}
-              <div className="flex flex-col gap-2.5 bg-[#0d1828] border border-white/15 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-widest text-slate-200">
-                    Player Weight
-                  </span>
-                  <span className="font-display font-bold text-sm text-emerald-300 tabular-nums">
-                    {cfg.weight.toFixed(2)}x ·{' '}
-                    {cfg.weight <= 0.92
-                      ? 'Light'
-                      : cfg.weight <= 1.07
-                        ? 'Balanced'
-                        : cfg.weight <= 1.24
-                          ? 'Match'
-                          : 'Heavy'}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Player Weight"
-                  min={0.7}
-                  max={1.5}
-                  step={0.05}
-                  value={cfg.weight}
-                  onChange={(e) => onUpdateConfig({ weight: Number(e.target.value) })}
-                  className="pitch-slider"
-                />
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { label: 'Light', val: 0.85 },
-                    { label: 'Balanced', val: 1.0 },
-                    { label: 'Match', val: 1.15 },
-                    { label: 'Heavy', val: 1.35 },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => onUpdateConfig({ weight: preset.val })}
-                      className={`py-1.5 text-[11px] font-bold border cursor-pointer transition-colors ${
-                        Math.abs(cfg.weight - preset.val) < 0.03
-                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                          : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  Higher weight adds heavier stride inertia and slightly calmer top speed while keeping cleat grip planted.
-                </p>
-              </div>
+              {(() => {
+                const weightAuto = siCfg.betaSiPhysics;
+                const effWeight = resolveEffectiveWeight(cfg);
+                const weightLabel =
+                  effWeight <= 0.92
+                    ? 'Light'
+                    : effWeight <= 1.07
+                      ? 'Balanced'
+                      : effWeight <= 1.24
+                        ? 'Match'
+                        : 'Heavy';
+                return (
+                  <div
+                    className={`flex flex-col gap-2.5 bg-[#0d1828] border p-3.5 transition-colors ${
+                      weightAuto ? 'border-emerald-400/35' : 'border-white/15'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-widest text-slate-200">
+                          Player Weight
+                        </span>
+                        {weightAuto && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-widest bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                            AUTO
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-display font-bold text-sm text-emerald-300 tabular-nums">
+                        {weightAuto ? `Auto · ${effWeight.toFixed(2)}x · ${weightLabel}` : `${effWeight.toFixed(2)}x · ${weightLabel}`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Player Weight"
+                      min={0.7}
+                      max={1.5}
+                      step={0.05}
+                      value={effWeight}
+                      disabled={weightAuto}
+                      onChange={(e) => {
+                        if (!weightAuto) onUpdateConfig({ weight: Number(e.target.value) });
+                      }}
+                      className={`pitch-slider ${weightAuto ? 'opacity-45 cursor-not-allowed' : ''}`}
+                    />
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[
+                        { label: 'Light', val: 0.85 },
+                        { label: 'Balanced', val: 1.0 },
+                        { label: 'Match', val: 1.15 },
+                        { label: 'Heavy', val: 1.35 },
+                      ].map((preset) => {
+                        const isActive = Math.abs(effWeight - preset.val) < 0.03;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            disabled={weightAuto}
+                            onClick={() => {
+                              if (!weightAuto) onUpdateConfig({ weight: preset.val });
+                            }}
+                            className={`py-1.5 text-[11px] font-bold border transition-colors ${
+                              weightAuto
+                                ? isActive
+                                  ? 'bg-emerald-400/80 text-[#04130d] border-emerald-300/70 cursor-not-allowed'
+                                  : 'bg-[#08101c] text-slate-500 border-white/10 opacity-50 cursor-not-allowed'
+                                : isActive
+                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300 cursor-pointer'
+                                  : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40 cursor-pointer'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-snug">
+                      {weightAuto
+                        ? 'Otomatis terkunci ke Light (0.85x) selama mode Beta SI Physics aktif agar respons kaki dan gesekan tanah tetap natural. Matikan Beta untuk mengatur manual.'
+                        : 'Higher weight adds heavier stride inertia and slightly calmer top speed while keeping cleat grip planted.'}
+                    </p>
+                  </div>
+                );
+              })()}
 
               {/* Camera Presets */}
               <div className="flex flex-col gap-2">
@@ -1064,6 +1070,7 @@ export function SettingsModal({
                   <span className="font-mono text-white">Space</span> Knock-On (beri celah dribble) ·{' '}
                   <span className="font-mono text-white">F / LShift</span> Shield / Stand Tackle ·{' '}
                   <span className="font-mono text-white">Shoot + Pass</span> Fake Shot ·{' '}
+                  <span className="font-mono text-white">Skill + Pass (M)</span> Cancel Skill ·{' '}
                   <span className="font-mono text-white">R</span> Reset Bola (Practice)
                 </div>
                 <div className="border-t border-white/10 pt-1.5">
@@ -1074,7 +1081,7 @@ export function SettingsModal({
                   <span className="font-mono text-white">LOB</span> Chip / Cross / Slide ·{' '}
                   <span className="font-mono text-white">RUN</span> Sprint ·{' '}
                   <span className="font-mono text-white">SW</span> Switch Pemain ·{' '}
-                  <span className="font-mono text-white">SKL</span> 7 Smart Skills ·{' '}
+                  <span className="font-mono text-white">SKL</span> 7 Smart Skills (tahan &amp; geser ke <span className="text-rose-300 font-bold">✕</span> = Cancel) ·{' '}
                   <span className="font-mono text-white">KO</span> Knock-On / Celah Dribble ·{' '}
                   <span className="font-mono text-white">SHD</span> Shield / Stand Tackle
                 </div>
