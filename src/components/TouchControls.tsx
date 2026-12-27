@@ -16,6 +16,7 @@ interface TouchControlsProps {
   isReplay: boolean;
   onJoystick: (mx: number, my: number, autoSprint: boolean) => void;
   onAction: (action: TouchActionName, down: boolean) => void;
+  onSkillTouch?: (phase: 'start' | 'move' | 'end', ax: number, ay: number, drag01: number) => void;
   onCancelShoot?: () => void;
   onClearAll: () => void;
 }
@@ -24,6 +25,7 @@ const STICK_RADIUS = 46;
 const RING_SIZE = 112;
 const RING_HALF = RING_SIZE / 2;
 const FOLLOW_RADIUS = STICK_RADIUS * 1.28;
+const SKILL_DRAG_RADIUS = 56;
 
 interface ActionBtnProps {
   action: TouchActionName;
@@ -82,6 +84,7 @@ export function TouchControls({
   isReplay,
   onJoystick,
   onAction,
+  onSkillTouch,
   onCancelShoot,
   onClearAll,
 }: TouchControlsProps) {
@@ -89,14 +92,21 @@ export function TouchControls({
   const ringRef = useRef<HTMLDivElement | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
   const cancelRef = useRef<HTMLDivElement | null>(null);
+  const skDotRef = useRef<HTMLDivElement | null>(null);
+
   const stickPidRef = useRef<number | null>(null);
   const shootPidRef = useRef<number | null>(null);
+  const skillPidRef = useRef<number | null>(null);
+  const skillOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const skillLastVecRef = useRef<{ ax: number; ay: number; d01: number }>({ ax: 0, ay: 0, d01: 0 });
   const hoverCancelRef = useRef(false);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const localOriginRef = useRef<{ x: number; y: number }>({ x: 76, y: 200 });
+
   const [stickActive, setStickActive] = useState(false);
   const [shootHeld, setShootHeld] = useState(false);
   const [cancelHover, setCancelHover] = useState(false);
+  const [skillHeld, setSkillHeld] = useState(false);
 
   const clampCenter = (cx: number, cy: number, width: number, height: number) => {
     const padX = Math.min(RING_HALF + 8, width * 0.5);
@@ -154,10 +164,22 @@ export function TouchControls({
     else onAction('shoot', false);
   };
 
+  const endSkill = (pid?: number) => {
+    if (skillPidRef.current === null) return;
+    if (pid !== undefined && pid !== skillPidRef.current) return;
+    skillPidRef.current = null;
+    setSkillHeld(false);
+    if (skDotRef.current) skDotRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    const last = skillLastVecRef.current;
+    if (onSkillTouch) onSkillTouch('end', last.ax, last.ay, last.d01);
+    else onAction('skill', false);
+    skillLastVecRef.current = { ax: 0, ay: 0, d01: 0 };
+  };
+
   useEffect(() => {
     placeRingAtRest(false);
     const onResize = () => { if (stickPidRef.current === null) placeRingAtRest(false); };
-    const onBlur = () => { resetStick(); endShoot(); onClearAll(); };
+    const onBlur = () => { resetStick(); endShoot(); endSkill(); onClearAll(); };
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -243,7 +265,7 @@ export function TouchControls({
         </div>
       </div>
 
-      {/* Right Ergonomic Non-Overlapping Pad (228x196px) + Floating ML-style X Cancel */}
+      {/* Right Ergonomic Non-Overlapping Pad */}
       <div
         data-testid="touch-actions"
         className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(12px,env(safe-area-inset-bottom))] w-[228px] h-[196px]"
@@ -270,17 +292,69 @@ export function TouchControls({
         {/* Sprint */}
         <ActionPadButton action="sprint" label="RUN" onAction={onAction} className="absolute right-0 bottom-[78px] w-[46px] h-[46px] bg-amber-500/25 border-amber-300/65 text-amber-200 text-[11px]" />
 
-        {/* Row 2 (Mid arc): KO (Knock-On / Celah Dribble), SKL (7 Skills), LOB (Chip/Slide) */}
+        {/* Row 2 (Mid arc): KO, SKL (Interactive Drag-Aim!), LOB */}
         <ActionPadButton action="knockon" label="KO" onAction={onAction} className="absolute right-[164px] bottom-[62px] w-[44px] h-[44px] bg-cyan-500/28 border-cyan-300/75 text-cyan-100 text-[11px]" />
-        <ActionPadButton action="skill" label="SKL" onAction={onAction} className="absolute right-[112px] bottom-[64px] w-[44px] h-[44px] bg-fuchsia-500/28 border-fuchsia-300/70 text-fuchsia-100 text-[11px]" />
+
+        {/* Controllable Hold/Drag SKL Button (Tap = Breakthrough, Drag = Aimed Flick & Pass!) */}
+        <div className="absolute right-[112px] bottom-[64px] w-[44px] h-[44px]">
+          {skillHeld && (
+            <div className="pointer-events-none absolute -inset-6 rounded-full border-2 border-fuchsia-400/60 bg-[#070d16]/45 flex items-center justify-center shadow-[0_0_20px_rgba(232,121,249,0.3)]">
+              <div ref={skDotRef} className="w-4 h-4 rounded-full bg-fuchsia-300 border border-white shadow" />
+            </div>
+          )}
+          <button
+            type="button"
+            data-touch-btn="skill"
+            onPointerDown={(e) => {
+              e.preventDefault(); e.stopPropagation();
+              if (skillPidRef.current !== null) return;
+              skillPidRef.current = e.pointerId;
+              const r = e.currentTarget.getBoundingClientRect();
+              skillOriginRef.current = { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+              skillLastVecRef.current = { ax: 0, ay: 0, d01: 0 };
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+              setSkillHeld(true);
+              if (onSkillTouch) onSkillTouch('start', 0, 0, 0);
+              else onAction('skill', true);
+            }}
+            onPointerMove={(e) => {
+              if (skillPidRef.current !== e.pointerId) return;
+              e.preventDefault();
+              const dx = e.clientX - skillOriginRef.current.x;
+              const dy = e.clientY - skillOriginRef.current.y;
+              const dist = Math.hypot(dx, dy);
+              const clamped = Math.min(dist, 36);
+              const ang = dist > 0.01 ? Math.atan2(dy, dx) : 0;
+              if (skDotRef.current) {
+                skDotRef.current.style.transform = `translate3d(${(Math.cos(ang) * clamped).toFixed(1)}px, ${(Math.sin(ang) * clamped).toFixed(1)}px, 0)`;
+              }
+              const d01 = Math.min(1, dist / SKILL_DRAG_RADIUS);
+              const ax = dist > 8 ? dx / dist : 0;
+              const ay = dist > 8 ? dy / dist : 0;
+              skillLastVecRef.current = { ax, ay, d01 };
+              if (onSkillTouch) onSkillTouch('move', ax, ay, d01);
+            }}
+            onPointerUp={(e) => { e.preventDefault(); endSkill(e.pointerId); }}
+            onPointerCancel={(e) => { e.preventDefault(); endSkill(e.pointerId); }}
+            onLostPointerCapture={(e) => { endSkill(e.pointerId); }}
+            className={`touch-none select-none w-full h-full flex items-center justify-center rounded-full border font-display font-extrabold uppercase tracking-wider shadow-[0_8px_22px_rgba(0,0,0,0.48)] transition-transform duration-75 text-[11px] ${
+              skillHeld
+                ? 'scale-92 brightness-125 bg-fuchsia-400 border-white text-[#04130d]'
+                : 'bg-fuchsia-500/28 border-fuchsia-300/70 text-fuchsia-100'
+            }`}
+          >
+            SKL
+          </button>
+        </div>
+
         <ActionPadButton action="chip" label="LOB" onAction={onAction} className="absolute right-[58px] bottom-[62px] w-[44px] h-[44px] bg-[#070d16]/76 border-white/30 text-slate-100 text-[11px]" />
 
-        {/* Row 1 (Bottom arc): SHD (Shield), THR (Through), PASS, SHOT (Drag -> X to Fake/Cancel!) */}
+        {/* Row 1 (Bottom arc) */}
         <ActionPadButton action="shield" label="SHD" onAction={onAction} className="absolute right-[178px] bottom-2 w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]" />
         <ActionPadButton action="through" label="THR" onAction={onAction} className="absolute right-[126px] bottom-2 w-[44px] h-[44px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-[11px]" />
         <ActionPadButton action="pass" label={isReplay ? 'SKIP' : 'PASS'} onAction={onAction} className="absolute right-[70px] bottom-0.5 w-[50px] h-[50px] bg-emerald-500/32 border-emerald-300/80 text-white text-xs" />
 
-        {/* Custom SHOT Button with Drag-to-X Cancel */}
+        {/* SHOT Button with Drag-to-X Cancel */}
         <button
           type="button"
           data-touch-btn="shoot"
