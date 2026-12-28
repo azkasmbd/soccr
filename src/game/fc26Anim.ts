@@ -203,6 +203,8 @@ export interface FC26PlayerAnimState {
   touchGlanceT: number;
   prevHasBall: boolean;
   pelvisShiftZ: number;
+  backpedalBlend: number;
+  soleDragBlend: number;
   feet: [FootState, FootState];
   kick: FC26KickState;
   hipY: number;
@@ -332,6 +334,8 @@ export function createFC26AnimState(): FC26PlayerAnimState {
     touchGlanceT: 0,
     prevHasBall: false,
     pelvisShiftZ: 0,
+    backpedalBlend: 0,
+    soleDragBlend: 0,
     feet: [makeFoot(), makeFoot()],
     kick: makeKickState(),
     hipY: HUMAN_RIG_PROPORTIONS.hipHeightM - 0.032,
@@ -382,6 +386,8 @@ export function resetFC26AnimState(st: FC26PlayerAnimState, wxPos: number, wzPos
   st.clipIdx = 0;
   st.touchGlanceT = 0;
   st.pelvisShiftZ = 0;
+  st.backpedalBlend = 0;
+  st.soleDragBlend = 0;
   resetKickState(st.kick);
 
   for (let i = 0; i < 2; i++) {
@@ -435,7 +441,7 @@ function selectBestMotionClip(
     if (c.id === 'DECEL_BRAKE' && (aFwdMs2 > -3.5 || speed < 1.2)) cost += 35.0;
     if (c.id === 'TURN_PLANT_L' && yawRate > -1.35) cost += 22.0;
     if (c.id === 'TURN_PLANT_R' && yawRate < 1.35) cost += 22.0;
-    if (c.id === 'BACKPEDAL_SOLE' && vFwdMs > -0.45) cost += 28.0;
+    if (c.id === 'BACKPEDAL_SOLE' && (curIdx === i ? vFwdMs > -0.18 : vFwdMs > -0.52)) cost += 30.0;
     if (i === curIdx) cost -= 1.65;
 
     if (cost < bestCost) {
@@ -892,19 +898,21 @@ export function evaluateFC26Anim(
   st.prevFac = inp.facAng;
 
   const isSoleDragBackpedal = vFwdMs < -0.35 && inp.hasBall && speedMs < 6.4;
+  st.backpedalBlend = expLerp(st.backpedalBlend, vFwdMs < -0.30 ? 1 : 0, 9.0, dt);
+  st.soleDragBlend = expLerp(st.soleDragBlend, isSoleDragBackpedal ? 1 : 0, 9.5, dt);
 
   // 1. MOTION MATCHING
   let clip = MOTION_CLIPS[st.clipIdx] || MOTION_CLIPS[0];
   if (motionMatchEnabled) {
     st.matchTimer -= dt;
-    const sharpAccel = Math.abs(aFwdMs2) > 4.2 || Math.abs(st.yawRate) > 2.2;
+    const sharpAccel = (Math.abs(aFwdMs2) > 4.2 || Math.abs(st.yawRate) > 2.2) && st.backpedalBlend < 0.35;
     if (st.matchTimer <= 0 || sharpAccel) {
       const nextIdx = selectBestMotionClip(st.clipIdx, vFwdMs, vLatMs, aFwdMs2, st.yawRate, inp.hasBall);
       if (nextIdx !== st.clipIdx) {
         st.clipIdx = nextIdx;
         clip = MOTION_CLIPS[nextIdx];
       }
-      st.matchTimer = 0.12;
+      st.matchTimer = 0.14;
     }
   } else {
     st.clipIdx = vFwdMs < -0.5 ? 8 : speedMs < 0.35 ? 0 : speedMs < 3.5 ? 2 : speedMs < 8.0 ? 3 : 4;
@@ -914,12 +922,11 @@ export function evaluateFC26Anim(
   const moveAngDeg = speedMs > 0.25 ? Math.abs(wrapAng(Math.atan2(vzMs, vxMs) - inp.facAng)) * (180 / Math.PI) : 0;
   out.locomotionMode = moveAngDeg > 130 ? 'BACKPEDAL' : moveAngDeg > 55 ? 'JOCKEY' : 'FORWARD';
 
+  // Keep gaitPhase monotonically forward (velocity vector vDir handles backward stride cleanly — zero flip stutter!)
   const effStepLen = clamp(Math.max(clip.stepLenM, 0.72 + speedMs * 0.115), 0.72, 2.55);
-  const phaseSign = vFwdMs < -0.45 ? -1 : 1;
   if (speedMs > 0.22 && !isActionOverride) {
-    const stepRate = clamp(speedMs / effStepLen, 1.8, 5.1);
-    st.gaitPhase = (st.gaitPhase + stepRate * Math.PI * dt * phaseSign) % (Math.PI * 2);
-    if (st.gaitPhase < 0) st.gaitPhase += Math.PI * 2;
+    const stepRate = clamp(speedMs / effStepLen, 1.8, 4.9);
+    st.gaitPhase = (st.gaitPhase + stepRate * Math.PI * dt) % (Math.PI * 2);
   }
 
   const sL = Math.sin(st.gaitPhase);
@@ -957,8 +964,9 @@ export function evaluateFC26Anim(
 
   const vDirX = speedMs > 0.2 ? vxMs / speedMs : cosF;
   const vDirZ = speedMs > 0.2 ? vzMs / speedMs : sinF;
-  const swingHalfLen = clamp(effStepLen * 0.43 * mvS, 0.0, 0.54);
-  const maxComfortHoriz = clamp(0.35 + speedMs * 0.024, 0.35, 0.53);
+  const bpShrink = 1 - 0.22 * st.backpedalBlend;
+  const swingHalfLen = clamp(effStepLen * 0.43 * mvS * bpShrink, 0.0, 0.54);
+  const maxComfortHoriz = clamp((0.35 + speedMs * 0.024) * (1 - 0.14 * st.backpedalBlend), 0.31, 0.53);
 
   for (let i = 0; i < 2; i++) {
     const f = st.feet[i];
@@ -1083,37 +1091,39 @@ export function evaluateFC26Anim(
         let destWx = idealWx + vxMs * predTime;
         let destWz = idealWz + vzMs * predTime;
 
-        if (isSoleDragBackpedal && i === 1 && extra) {
-          destWx = wxPos + cosF * clamp(extra.ballLocalX - 0.04, 0.28, 0.56) + sideX * 0.06;
-          destWz = wzPos + sinF * clamp(extra.ballLocalX - 0.04, 0.28, 0.56) + sideZ * 0.06;
+        if (i === 1 && st.soleDragBlend > 0.02 && extra) {
+          const sdW = st.soleDragBlend;
+          const ballDist = clamp(extra.ballLocalX - 0.04, 0.28, 0.48);
+          const dragWx = wxPos + cosF * ballDist + sideX * 0.06;
+          const dragWz = wzPos + sinF * ballDist + sideZ * 0.06;
+          destWx += (dragWx - destWx) * sdW;
+          destWz += (dragWz - destWz) * sdW;
         }
 
         const spanX = destWx - f.swingStartX;
         const spanZ = destWz - f.swingStartZ;
-        const p1X = f.swingStartX + spanX * 0.20 - vDirX * 0.08 * mvS;
-        const p1Z = f.swingStartZ + spanZ * 0.20 - vDirZ * 0.08 * mvS;
-        const p2X = f.swingStartX + spanX * 0.78 + vDirX * 0.06 * mvS;
-        const p2Z = f.swingStartZ + spanZ * 0.78 + vDirZ * 0.06 * mvS;
+        const p1X = f.swingStartX + spanX * 0.20 - vDirX * 0.07 * mvS;
+        const p1Z = f.swingStartZ + spanZ * 0.20 - vDirZ * 0.07 * mvS;
+        const p2X = f.swingStartX + spanX * 0.78 + vDirX * 0.05 * mvS;
+        const p2Z = f.swingStartZ + spanZ * 0.78 + vDirZ * 0.05 * mvS;
         f.curWx = evalCubicBezier(f.swingStartX, p1X, p2X, destWx, u);
         f.curWz = evalCubicBezier(f.swingStartZ, p1Z, p2Z, destWz, u);
 
-        const peakLift = (isSoleDragBackpedal && i === 1 ? 0.16 : clip.swingLiftM) * (0.45 + 0.55 * mvS);
+        const sdFoot = i === 1 ? st.soleDragBlend : 0;
+        const baseLift = clip.swingLiftM * (1 - sdFoot) + 0.145 * sdFoot;
+        const peakLift = baseLift * (0.45 + 0.55 * mvS);
         f.curLiftM = evalCubicBezier(0, peakLift * 1.15, peakLift * 1.35, 0, u);
 
-        if (isSoleDragBackpedal && i === 1) {
-          f.curPitch = -0.34 * Math.sin(u * Math.PI);
-          f.curRoll = 0.08;
-          f.curYaw = -0.14;
-        } else {
-          f.curPitch =
-            u < 0.28
-              ? -0.40 * (1 - u / 0.28)
-              : u > 0.72
-                ? 0.30 * ((u - 0.72) / 0.28)
-                : 0.06 * Math.sin(((u - 0.28) / 0.44) * Math.PI);
-          f.curRoll = clamp(st.yawRate * -0.06, -0.18, 0.18);
-          f.curYaw = sideSign * 0.07 * mvS;
-        }
+        const normPitch =
+          u < 0.28
+            ? -0.38 * (1 - u / 0.28)
+            : u > 0.72
+              ? 0.28 * ((u - 0.72) / 0.28)
+              : 0.05 * Math.sin(((u - 0.28) / 0.44) * Math.PI);
+        const dragPitch = -0.32 * Math.sin(u * Math.PI);
+        f.curPitch = normPitch * (1 - sdFoot) + dragPitch * sdFoot;
+        f.curRoll = clamp(st.yawRate * -0.06, -0.18, 0.18) * (1 - sdFoot) + 0.08 * sdFoot;
+        f.curYaw = sideSign * 0.07 * mvS * (1 - sdFoot) - 0.12 * sdFoot;
         f.lockBlend = expLerp(f.lockBlend, 0, 20, dt);
         if (f.swingProg >= 1) {
           f.locked = true;
@@ -1216,13 +1226,15 @@ export function evaluateFC26Anim(
       HIP_SOCKET_Z_L + st.pelvisShiftZ * 0.5,
       footPitchOff[0],
     );
-    const pinL = dt > 0 && st.feet[0].inStance && allowFullFootLock;
-    st.hipLX = pinL ? ikL.hipX : expLerp(st.hipLX, ikL.hipX, 22, dt);
-    st.hipLZ = pinL ? ikL.hipZ : expLerp(st.hipLZ, ikL.hipZ, 22, dt);
-    st.kneeLZ = pinL ? ikL.kneeZ : expLerp(st.kneeLZ, ikL.kneeZ, 22, dt);
+    const smoothBack = st.backpedalBlend > 0.25;
+    const pinL = dt > 0 && st.feet[0].inStance && allowFullFootLock && !smoothBack;
+    const rL = smoothBack ? 32 : 22;
+    st.hipLX = pinL ? ikL.hipX : expLerp(st.hipLX, ikL.hipX, rL, dt);
+    st.hipLZ = pinL ? ikL.hipZ : expLerp(st.hipLZ, ikL.hipZ, rL, dt);
+    st.kneeLZ = pinL ? ikL.kneeZ : expLerp(st.kneeLZ, ikL.kneeZ, rL, dt);
     st.footRollL = expLerp(st.footRollL, ikL.bootX + footRollOff[0], 24, dt);
     st.footYawL = expLerp(st.footYawL, footYawOff[0], 22, dt);
-    st.footPitchL = pinL ? ikL.bootZ : expLerp(st.footPitchL, ikL.bootZ, 24, dt);
+    st.footPitchL = pinL ? ikL.bootZ : expLerp(st.footPitchL, ikL.bootZ, rL, dt);
 
     const ikR = solveTwoBoneLegIK(
       footTargetLocX[1],
@@ -1232,13 +1244,14 @@ export function evaluateFC26Anim(
       HIP_SOCKET_Z_R + st.pelvisShiftZ * 0.5,
       footPitchOff[1],
     );
-    const pinR = dt > 0 && st.feet[1].inStance && allowFullFootLock;
-    st.hipRX = pinR ? ikR.hipX : expLerp(st.hipRX, ikR.hipX, 22, dt);
-    st.hipRZ = pinR ? ikR.hipZ : expLerp(st.hipRZ, ikR.hipZ, 22, dt);
-    st.kneeRZ = pinR ? ikR.kneeZ : expLerp(st.kneeRZ, ikR.kneeZ, 22, dt);
+    const pinR = dt > 0 && st.feet[1].inStance && allowFullFootLock && !smoothBack;
+    const rR = smoothBack ? 32 : 22;
+    st.hipRX = pinR ? ikR.hipX : expLerp(st.hipRX, ikR.hipX, rR, dt);
+    st.hipRZ = pinR ? ikR.hipZ : expLerp(st.hipRZ, ikR.hipZ, rR, dt);
+    st.kneeRZ = pinR ? ikR.kneeZ : expLerp(st.kneeRZ, ikR.kneeZ, rR, dt);
     st.footRollR = expLerp(st.footRollR, ikR.bootX + footRollOff[1], 24, dt);
     st.footYawR = expLerp(st.footYawR, footYawOff[1], 22, dt);
-    st.footPitchR = pinR ? ikR.bootZ : expLerp(st.footPitchR, ikR.bootZ, 24, dt);
+    st.footPitchR = pinR ? ikR.bootZ : expLerp(st.footPitchR, ikR.bootZ, rR, dt);
   } else {
     const amp = (0.14 + 0.68 * mvS) * (clip.id === 'JOCKEY_LEFT' || clip.id === 'JOCKEY_RIGHT' ? 0.5 : 1);
     const kneeDrive = 0.16 + 0.85 * mvS;

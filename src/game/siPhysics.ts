@@ -826,7 +826,16 @@ export function stepSICharacter(
     state.motionState === 'Sprint' ||
     (matchSprint && sp && curSpd > params.jog_speed_ms * paceMult * 1.1);
   if (isSprintingNow) {
-    state.stamina -= (matchSprint ? 4.8 : params.drain_sprint_per_s) * safeDt;
+    state.stamina -= (matchSprint ? 7.2 : params.drain_sprint_per_s) * safeDt;
+  } else if (matchSprint) {
+    // Always refill cleanly when not sprinting (including AI off-ball jog!) so switched players recover accurately
+    const rate =
+      state.motionState === 'Idle'
+        ? 14.0
+        : state.motionState === 'Walk' || state.motionState === 'Shielding'
+          ? 11.5
+          : 7.8;
+    state.stamina += rate * safeDt;
   } else if (state.motionState === 'Jog' || state.motionState === 'Dribbling' || state.motionState === 'Turning') {
     state.stamina -= params.drain_jog_per_s * safeDt;
   } else if (state.motionState === 'Walk' || state.motionState === 'Shielding') {
