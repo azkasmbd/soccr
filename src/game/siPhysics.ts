@@ -764,7 +764,8 @@ export function stepSICharacter(
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     const effTurnSpeed = prevSpeed / (1 + (cleatGrip - 1.0) * (matchSprint ? 0.25 : 0.45));
-    const maxTurn = computeTurnRateRadS(params, effTurnSpeed) * (1 + (cleatGrip - 1.0) * (matchSprint ? 0.30 : 0.55)) * safeDt;
+    const sprintTurnBoost = matchSprint && sp && Math.abs(diff) > 1.25 ? 1.95 : 1.0;
+    const maxTurn = computeTurnRateRadS(params, effTurnSpeed) * (1 + (cleatGrip - 1.0) * (matchSprint ? 0.30 : 0.55)) * sprintTurnBoost * safeDt;
     const appliedTurn = preserveFacing ? 0 : clampSI(diff, -maxTurn, maxTurn);
     state.yaw += appliedTurn;
     state.yawRate = appliedTurn / safeDt;
@@ -832,15 +833,15 @@ export function stepSICharacter(
     state.motionState === 'Sprint' ||
     (matchSprint && sp && curSpd > params.jog_speed_ms * paceMult * 1.1);
   if (isSprintingNow) {
-    state.stamina -= (matchSprint ? 7.2 : params.drain_sprint_per_s) * safeDt;
+    state.stamina -= (matchSprint ? 10.8 : params.drain_sprint_per_s) * safeDt;
   } else if (matchSprint) {
-    // Always refill cleanly when not sprinting (including AI off-ball jog!) so switched players recover accurately
+    // Always refill briskly when not sprinting (including AI off-ball jog!)
     const rate =
       state.motionState === 'Idle'
-        ? 14.0
+        ? 21.0
         : state.motionState === 'Walk' || state.motionState === 'Shielding'
-          ? 11.5
-          : 7.8;
+          ? 17.5
+          : 12.5;
     state.stamina += rate * safeDt;
   } else if (state.motionState === 'Jog' || state.motionState === 'Dribbling' || state.motionState === 'Turning') {
     state.stamina -= params.drain_jog_per_s * safeDt;

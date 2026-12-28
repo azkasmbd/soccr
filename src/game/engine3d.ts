@@ -2948,9 +2948,9 @@ export class ApexPitchEngine {
       if (!siCfg.betaSiPhysics) p.st = Math.max(0, p.st - pp.stDrain * dt);
     } else if (wSp && mov) {
       tiredSp = true;
-      if (!siCfg.betaSiPhysics) p.st = Math.min(sMax, p.st + Math.max(7.5, pp.stReg * 0.35 * phM) * dt);
+      if (!siCfg.betaSiPhysics) p.st = Math.min(sMax, p.st + Math.max(11.0, pp.stReg * 0.45 * phM) * dt);
     } else if (!siCfg.betaSiPhysics) {
-      p.st = Math.min(sMax, p.st + Math.max(12.0, pp.stReg * 0.55 * phM) * dt);
+      p.st = Math.min(sMax, p.st + Math.max(17.5, pp.stReg * 0.65 * phM) * dt);
     }
     const wScale = resolveEffectiveWeight(this.cfg);
     let mxS = tiredSp
@@ -2978,17 +2978,18 @@ export class ApexPitchEngine {
       let slowBackpedal = false;
       if (inLenSi > 0.15 && faceDotSi < -0.45) {
         if (p.bpLocked) {
-          // Break into TurnAndRunBack ONLY when speed > 65% (or sprinting) held > 0.45 s
+          // Split-second breakout when Sprint is pressed (0.10 s), otherwise require >65% speed >0.28 s
+          const unlockDur = sp ? 0.10 : 0.28;
           if (curSpdRatio > 0.65 || sp) {
             p.bpFastHoldT += dt;
-            if (p.bpFastHoldT > 0.45) {
+            if (p.bpFastHoldT > unlockDur) {
               p.bpLocked = false;
               p.bpFastHoldT = 0;
             }
           } else {
             p.bpFastHoldT = 0;
           }
-        } else if (curSpdRatio < 0.40 || (!sp && has && curSpdRatio < 0.55)) {
+        } else if (!sp && (curSpdRatio < 0.40 || (has && curSpdRatio < 0.55))) {
           p.bpLocked = true;
           p.bpFastHoldT = 0;
         }
@@ -4837,7 +4838,7 @@ export class ApexPitchEngine {
       if (p.off) continue;
       if (!forceAll && p.state === SN && p.frz <= 0) continue;
       const maxSt = siOn ? 100 : C.pl.stMax * pSt(p.phy);
-      p.st = Math.min(maxSt, p.st + (forceAll ? 12.0 : 8.5) * dt);
+      p.st = Math.min(maxSt, p.st + (forceAll ? 18.0 : 13.5) * dt);
       if (p.st >= 15) p.stExhausted = false;
       if (this.siStates[i]) this.siStates[i].stamina = Math.min(100, p.st);
     }

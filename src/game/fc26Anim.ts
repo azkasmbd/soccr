@@ -809,7 +809,7 @@ export function evaluateFC26Anim(
   let soleDragActiveNow = false;
 
   if (sd.active) {
-    if (!grounded || isActionOverride || isSkill || !inp.hasBall) {
+    if (!grounded || isActionOverride || isSkill || !inp.hasBall || (!isLockedBack && (sd.phase < 0.28 || speedMs > 6.4))) {
       sd.active = false;
       sd.pullActive = false;
       sd.ballPullSpeedMs = 0;
