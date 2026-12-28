@@ -577,6 +577,8 @@ export interface SICharacterStepOptions {
   preserveFacing?: boolean;
   /** Stance push-off propulsion factor (0.85..1.12) matching foot pinning. */
   stancePushFactor?: number;
+  /** Harmonize SI sprint/dribble contrast & sprint burst acceleration with match feel. */
+  matchSprintFeel?: boolean;
 }
 
 /**
@@ -604,6 +606,7 @@ export function stepSICharacter(
   const delayScale = clampSI(opts?.inputDelayScale ?? 1.0, 0.0, 2.0);
   const stancePush = clampSI(opts?.stancePushFactor ?? 1.0, 0.80, 1.15);
   const preserveFacing = Boolean(opts?.preserveFacing);
+  const matchSprint = Boolean(opts?.matchSprintFeel);
   const delayS = params.input_response_delay_s * fatigue.reactionDelayMult * delayScale;
 
   // Enqueue input for delayed reaction (Section B)
@@ -662,10 +665,17 @@ export function stepSICharacter(
   } else {
     // Normal locomotion + air control
     const inAir = state.z > 0.02 || state.vz > 0;
+    const rawDrib = matchSprint
+      ? Math.min(params.controlled_dribble_speed_ms, params.sprint_speed_ms * 0.56)
+      : params.controlled_dribble_speed_ms;
+    const rawSprintOff = matchSprint ? params.sprint_speed_ms * 1.16 : params.sprint_speed_ms;
+    const rawSprintBall = matchSprint
+      ? params.sprint_speed_ms * 1.12
+      : Math.min(params.sprint_speed_ms * 0.90, params.controlled_dribble_speed_ms * 1.24);
     const targetSpeedBase = (hasBall
-      ? (sp ? Math.min(params.sprint_speed_ms * 0.90, params.controlled_dribble_speed_ms * 1.24) : params.controlled_dribble_speed_ms)
+      ? (sp ? rawSprintBall : rawDrib)
       : sp
-        ? params.sprint_speed_ms
+        ? rawSprintOff
         : inMag > 0.55
           ? params.jog_speed_ms
           : params.walk_speed_ms) * paceMult;
@@ -690,11 +700,12 @@ export function stepSICharacter(
       let vLat = state.vx * nX + state.vy * nY;
 
       const reversingOrSlowing = vFwd < -0.1 || targetSpeed < vFwd * 0.90;
+      const sprintAccelBoost = matchSprint && sp && !reversingOrSlowing ? 1.32 : 1.0;
       const fwdRate = Math.min(
-        (reversingOrSlowing ? params.max_deceleration_ms2 * gripStopBoost : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9) * stancePush)
+        (reversingOrSlowing ? params.max_deceleration_ms2 * gripStopBoost : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9) * stancePush * sprintAccelBoost)
           * fatigue.accelMult
           * surf.tractionMult,
-        tractionLimit * (reversingOrSlowing ? 1.25 : 1.05 * stancePush),
+        tractionLimit * (reversingOrSlowing ? 1.25 : 1.05 * stancePush * sprintAccelBoost),
       );
       const fwdDiff = targetSpeed - vFwd;
       const fwdStep = fwdRate * safeDt;
@@ -811,8 +822,11 @@ export function stepSICharacter(
   state.leanRoll = clampSI(state.leanRoll + state.leanRollVel * safeDt, -params.max_lean_angle_rad, params.max_lean_angle_rad);
 
   // Section H: Real-time stamina drain & recovery
-  if (state.motionState === 'Sprint') {
-    state.stamina -= params.drain_sprint_per_s * safeDt;
+  const isSprintingNow =
+    state.motionState === 'Sprint' ||
+    (matchSprint && sp && curSpd > params.jog_speed_ms * paceMult * 1.1);
+  if (isSprintingNow) {
+    state.stamina -= (matchSprint ? 4.8 : params.drain_sprint_per_s) * safeDt;
   } else if (state.motionState === 'Jog' || state.motionState === 'Dribbling' || state.motionState === 'Turning') {
     state.stamina -= params.drain_jog_per_s * safeDt;
   } else if (state.motionState === 'Walk' || state.motionState === 'Shielding') {

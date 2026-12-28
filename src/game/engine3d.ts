@@ -2870,6 +2870,7 @@ export class ApexPitchEngine {
     const phM = pSt(p.phy);
     const mov = mx * mx + my * my > 0.04;
     const sMax = pp.stMax * phM;
+    const siCfg = normalizeSiPhysicsConfig(this.cfg);
     let sp = false;
     let tiredSp = false;
     if (this.M.mode === 'PRACTICE') {
@@ -2877,15 +2878,14 @@ export class ApexPitchEngine {
       if (wSp && mov) sp = true;
     } else if (wSp && mov && p.st >= 0.8) {
       sp = true;
-      p.st = Math.max(0, p.st - pp.stDrain * dt);
+      if (!siCfg.betaSiPhysics) p.st = Math.max(0, p.st - pp.stDrain * dt);
     } else if (wSp && mov) {
       tiredSp = true;
-      p.st = Math.min(sMax, p.st + pp.stReg * 0.45 * phM * dt);
-    } else {
+      if (!siCfg.betaSiPhysics) p.st = Math.min(sMax, p.st + pp.stReg * 0.45 * phM * dt);
+    } else if (!siCfg.betaSiPhysics) {
       p.st = Math.min(sMax, p.st + pp.stReg * phM * dt);
     }
     const wScale = resolveEffectiveWeight(this.cfg);
-    const siCfg = normalizeSiPhysicsConfig(this.cfg);
     let mxS = tiredSp
       ? computeMaxSpeed(p.pac, p.dri, false, has, wScale) * 1.22
       : computeMaxSpeed(p.pac, p.dri, sp, has, wScale);
@@ -2918,13 +2918,14 @@ export class ApexPitchEngine {
         inputDelayScale: 0.20,
         preserveFacing: slowBackpedal,
         stancePushFactor: pushFactor,
+        matchSprintFeel: true,
       });
       p.vx = siSt.vx * SI_PX_PER_M;
       p.vy = siSt.vy * SI_PX_PER_M;
       p.fac = siSt.yaw;
       p.st = this.M.mode === 'PRACTICE' ? sMax : clamp(siSt.stamina, 0, sMax);
       resSpd = Math.hypot(p.vx, p.vy);
-      mxS = siPm.sprint_speed_ms * siPaceMult * SI_PX_PER_M;
+      mxS = siPm.sprint_speed_ms * siPaceMult * 1.16 * SI_PX_PER_M;
     } else {
       const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0, wScale, sp);
       p.vx = res.vx;

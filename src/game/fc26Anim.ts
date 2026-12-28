@@ -283,7 +283,8 @@ function selectBestMotionClip(
     const dyR = (yawRate - c.yawRateHint) * 0.42;
     let cost = dvF * dvF * 1.25 + dvL * dvL * 1.5 + daF * daF + dyR * dyR;
 
-    if (hasBall && c.wantsBall && speed > 1.2 && speed < 9.5) cost -= 10.5;
+    if (hasBall && c.wantsBall && speed > 1.2 && speed < 8.4) cost -= 10.5;
+    if (c.id === 'SPRINT_MAX' && speed > 9.4) cost -= 8.0;
     if (!hasBall && c.wantsBall) cost += 24.0;
     if (c.id === 'IDLE_READY' && speed > 0.65) cost += 18.0;
     if (c.id === 'DECEL_BRAKE' && (aFwdMs2 > -3.5 || speed < 1.2)) cost += 35.0;
