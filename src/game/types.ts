@@ -77,7 +77,7 @@ export interface KeyBindings {
 export type ShadowQuality = 'Off' | 'Med' | 'High' | 'Ultra';
 export type TextureDetail = 'Std' | 'Sharp' | 'Ultra';
 export type CommentaryLang = 'en';
-export type BetaAAMode = 'off' | 'msaa4x' | 'smaa' | 'taa';
+export type BetaAAMode = 'off' | 'msaa4x' | 'smaa' | 'ssaa';
 export type BetaShadowMode = 'pcf' | 'soft';
 export type BetaGrassMode = 'auto' | 'dry' | 'wet';
 
@@ -561,11 +561,13 @@ export function normalizeBetaGfxConfig(cfg: Partial<GameConfig>): Pick<
 > {
   const clampNum = (v: unknown, lo: number, hi: number, fb: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
-  const aa = cfg.betaAAMode;
+  const aa = cfg.betaAAMode as string | undefined;
   const betaAAMode: BetaAAMode =
-    aa === 'off' || aa === 'msaa4x' || aa === 'smaa' || aa === 'taa'
+    aa === 'off' || aa === 'msaa4x' || aa === 'smaa' || aa === 'ssaa'
       ? aa
-      : DEFAULT_CONFIG.betaAAMode;
+      : aa === 'taa'
+        ? 'ssaa'
+        : DEFAULT_CONFIG.betaAAMode;
   const gm = cfg.betaGrassMode;
   const betaGrassMode: BetaGrassMode =
     gm === 'auto' || gm === 'dry' || gm === 'wet' ? gm : DEFAULT_CONFIG.betaGrassMode;

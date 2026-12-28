@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { TAARenderPass } from 'three/examples/jsm/postprocessing/TAARenderPass.js';
+import { SSAARenderPass } from 'three/examples/jsm/postprocessing/SSAARenderPass.js';
 import { SFX } from './audio';
 import { COMMENTATOR } from './commentary';
 import {
@@ -369,7 +369,7 @@ export class ApexPitchEngine {
   private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private smaaPass: SMAAPass | null = null;
-  private taaPass: TAARenderPass | null = null;
+  private ssaaPass: SSAARenderPass | null = null;
   private activeAAMode = '';
   private shockPeakOpacity = 0.28;
   private siGroundSpinDirty = true;
@@ -1386,12 +1386,12 @@ export class ApexPitchEngine {
   private rebuildComposer(aaMode: string, bloomThr: number, bloomStr: number, bloomOn: boolean): void {
     this.bloomPass?.dispose();
     this.smaaPass?.dispose();
-    this.taaPass?.dispose();
+    this.ssaaPass?.dispose();
     this.composerRT?.dispose();
     this.composer?.dispose();
     this.bloomPass = null;
     this.smaaPass = null;
-    this.taaPass = null;
+    this.ssaaPass = null;
     this.composerRT = null;
     this.composer = null;
     this.activeAAMode = aaMode;
@@ -1410,12 +1410,11 @@ export class ApexPitchEngine {
     });
     this.composer = new EffectComposer(this.renderer, this.composerRT);
 
-    if (aaMode === 'taa') {
-      this.taaPass = new TAARenderPass(this.scene, this.cam3D);
-      this.taaPass.unbiased = false;
-      this.taaPass.sampleLevel = 1;
-      this.taaPass.accumulate = false;
-      this.composer.addPass(this.taaPass);
+    if (aaMode === 'ssaa') {
+      this.ssaaPass = new SSAARenderPass(this.scene, this.cam3D);
+      this.ssaaPass.unbiased = false;
+      this.ssaaPass.sampleLevel = 1;
+      this.composer.addPass(this.ssaaPass);
     } else {
       this.composer.addPass(new RenderPass(this.scene, this.cam3D));
     }
@@ -6445,7 +6444,7 @@ export class ApexPitchEngine {
     const useComposer =
       Boolean(this.composer) &&
       !this.isSoftwareGl &&
-      (Boolean(this.bloomPass?.enabled) || this.activeAAMode === 'smaa' || this.activeAAMode === 'taa');
+      (Boolean(this.bloomPass?.enabled) || this.activeAAMode === 'smaa' || this.activeAAMode === 'ssaa');
     if (useComposer && this.composer) {
       this.composer.render();
     } else {
