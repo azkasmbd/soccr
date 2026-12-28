@@ -24,7 +24,9 @@ import {
 import {
   createFC26AnimState,
   evaluateFC26Anim,
+  evaluateFC26KickWarp,
   resetFC26AnimState,
+  type FC26ExtraContext,
   type FC26PlayerAnimState,
 } from './fc26Anim';
 import { MultiplayerClient } from './netClient';
@@ -411,6 +413,7 @@ export class ApexPitchEngine {
   private fc26AnimLastMs = 0;
   private fc26AnimDt = FDT;
   private fc26WasReplay = false;
+  private _fc26Extra: FC26ExtraContext = { trapT: 0, isSkill: false, isPushed: false, ballLocalX: 0.72, ballLocalY: 0, ballLocalZ: 0 };
   private siBall: SIBallState = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
 
   private frameId = 0;
@@ -1457,6 +1460,10 @@ export class ApexPitchEngine {
       this.composer.addPass(this.smaaPass);
     }
     this.composer.addPass(new OutputPass());
+    const dpr = this.renderer.getPixelRatio();
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.round(w * 0.5)), Math.max(1, Math.round(h * 0.5)));
   }
 
   private applyVisualPipeline(): void {
@@ -2898,10 +2905,19 @@ export class ApexPitchEngine {
       siSt.yaw = p.fac;
       siSt.stamina = p.st;
       const siPaceMult = 1.40;
+      const inLenSi = Math.hypot(mx, my);
+      const faceDotSi = inLenSi > 0.15 ? (mx / inLenSi) * Math.cos(p.fac) + (my / inLenSi) * Math.sin(p.fac) : 1;
+      const slowBackpedal = !sp && faceDotSi < -0.45 && (has || Math.hypot(p.vx, p.vy) * SI_M_PER_PX < 5.6);
+      const animSt = this.fc26AnimStates[p.id];
+      const pushFactor = animSt
+        ? 0.90 + 0.18 * Math.max(animSt.feet[0].lockBlend, animSt.feet[1].lockBlend)
+        : 1.0;
       stepSICharacter(siSt, siPm, mx, my, sp, has, p.shielding, dt, siCfg.siSurface, {
         paceMult: siPaceMult,
         cleatGripMult: 2.25,
         inputDelayScale: 0.20,
+        preserveFacing: slowBackpedal,
+        stancePushFactor: pushFactor,
       });
       p.vx = siSt.vx * SI_PX_PER_M;
       p.vy = siSt.vy * SI_PX_PER_M;
@@ -5578,6 +5594,17 @@ export class ApexPitchEngine {
         Boolean(this.fc26AnimStates[idx]) &&
         (siAnimCfg.betaSiFootLock || siAnimCfg.betaSiMotionMatch || siAnimCfg.betaSiIK);
       const isActionOv = st !== SN || p.activeSkill !== 'NONE' || p.isCh || kA > 0 || bk > 0;
+      const bDxM = (ballX - posX) * WS;
+      const bDzM = (ballY - posY) * WS;
+      const cF = Math.cos(facAng);
+      const sF = Math.sin(facAng);
+      const fcEx = this._fc26Extra;
+      fcEx.trapT = !isReplay ? p.trapT : 0;
+      fcEx.isSkill = p.activeSkill !== 'NONE' || feintT > 0 || skillT > 0;
+      fcEx.isPushed = Math.abs(hp) > 0.22 || Math.abs(hr) > 0.22 || st === SKN;
+      fcEx.ballLocalX = bDxM * cF + bDzM * sF;
+      fcEx.ballLocalY = Math.max(0, ballZ * WS);
+      fcEx.ballLocalZ = -bDxM * sF + bDzM * cF;
       const rp = useFc26Anim
         ? evaluateFC26Anim(
             ri,
@@ -5591,9 +5618,11 @@ export class ApexPitchEngine {
             siAnimCfg.betaSiIK,
             isActionOv,
             this._rsPose,
+            fcEx,
           )
         : computeRealisticLocomotionPose(ri, this._rsPose);
       rig.hipPivot.position.y = rp.hipY;
+      rig.hipPivot.position.z = useFc26Anim ? this.fc26AnimStates[idx].pelvisShiftZ : 0;
       rig.hipPivot.rotation.set(rp.hipRoll, 0, -rp.pelvisPitch);
       rig.pelvisGroup.rotation.set(0, rp.pelvisYaw, 0);
       rig.torsoPivot.rotation.set(rp.torsoRoll, rp.spineYaw, -rp.torsoPitch);
@@ -5625,7 +5654,12 @@ export class ApexPitchEngine {
       const skHit = p.activeSkill !== 'NONE' && applySkillMovePose(
         kp, p.activeSkill, clamp(p.skillElapsed / Math.max(0.1, p.skillDur), 0, 1), p.skillSide, rp.hipY,
       );
-      const kickHit = !skHit && applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY);
+      const kickHit =
+        !skHit &&
+        (useFc26Anim && siAnimCfg.betaSiIK
+          ? evaluateFC26KickWarp(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY, fcEx.ballLocalX, fcEx.ballLocalY, fcEx.ballLocalZ) ||
+            applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY)
+          : applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY));
       if (skHit || kickHit) {
         const rawK = kA > 0 ? clamp(1 - kA / 0.34, 0, 1) : 1;
         const kEnv = skHit
@@ -5659,6 +5693,7 @@ export class ApexPitchEngine {
       return;
     }
 
+    rig.hipPivot.position.z = 0;
     rig.hipL.position.z = -0.105;
     rig.hipR.position.z = 0.105;
 

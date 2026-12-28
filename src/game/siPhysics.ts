@@ -573,6 +573,10 @@ export interface SICharacterStepOptions {
   cleatGripMult?: number;
   /** Scale factor applied to input_response_delay_s (<1.0 = snappier gameplay controls). Defaults to 1.0. */
   inputDelayScale?: number;
+  /** Keep body facing forward while backpedaling (Backpedal Sole-Drag). */
+  preserveFacing?: boolean;
+  /** Stance push-off propulsion factor (0.85..1.12) matching foot pinning. */
+  stancePushFactor?: number;
 }
 
 /**
@@ -598,6 +602,8 @@ export function stepSICharacter(
   const paceMult = clampSI(opts?.paceMult ?? 1.0, 0.5, 2.0);
   const cleatGrip = clampSI(opts?.cleatGripMult ?? 1.0, 0.5, 3.0);
   const delayScale = clampSI(opts?.inputDelayScale ?? 1.0, 0.0, 2.0);
+  const stancePush = clampSI(opts?.stancePushFactor ?? 1.0, 0.80, 1.15);
+  const preserveFacing = Boolean(opts?.preserveFacing);
   const delayS = params.input_response_delay_s * fatigue.reactionDelayMult * delayScale;
 
   // Enqueue input for delayed reaction (Section B)
@@ -685,10 +691,10 @@ export function stepSICharacter(
 
       const reversingOrSlowing = vFwd < -0.1 || targetSpeed < vFwd * 0.90;
       const fwdRate = Math.min(
-        (reversingOrSlowing ? params.max_deceleration_ms2 * gripStopBoost : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9))
+        (reversingOrSlowing ? params.max_deceleration_ms2 * gripStopBoost : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9) * stancePush)
           * fatigue.accelMult
           * surf.tractionMult,
-        tractionLimit * (reversingOrSlowing ? 1.25 : 1.05),
+        tractionLimit * (reversingOrSlowing ? 1.25 : 1.05 * stancePush),
       );
       const fwdDiff = targetSpeed - vFwd;
       const fwdStep = fwdRate * safeDt;
@@ -729,14 +735,20 @@ export function stepSICharacter(
       }
     }
 
-    // Smooth yaw turn capped by speed-dependent turn_rate (softened when planted cleats grip)
-    const desiredYaw = hasInput ? Math.atan2(inDirY, inDirX) : prevSpeed > 0.4 ? Math.atan2(state.vy, state.vx) : state.yaw;
+    // Smooth yaw turn (preserved during slow Backpedal Sole-Drag; ~180 turn & run on fast retreat)
+    const desiredYaw = preserveFacing
+      ? state.yaw
+      : hasInput
+        ? Math.atan2(inDirY, inDirX)
+        : prevSpeed > 0.4
+          ? Math.atan2(state.vy, state.vx)
+          : state.yaw;
     let diff = desiredYaw - state.yaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     const effTurnSpeed = prevSpeed / (1 + (cleatGrip - 1.0) * 0.45);
     const maxTurn = computeTurnRateRadS(params, effTurnSpeed) * (1 + (cleatGrip - 1.0) * 0.55) * safeDt;
-    const appliedTurn = clampSI(diff, -maxTurn, maxTurn);
+    const appliedTurn = preserveFacing ? 0 : clampSI(diff, -maxTurn, maxTurn);
     state.yaw += appliedTurn;
     state.yawRate = appliedTurn / safeDt;
 
