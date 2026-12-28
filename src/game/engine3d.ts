@@ -29,6 +29,18 @@ import {
   type FC26ExtraContext,
   type FC26PlayerAnimState,
 } from './fc26Anim';
+import {
+  createGKAnimState,
+  evaluateGKAnim,
+  resetGKAnimState,
+  triggerGKCatchCushion,
+  triggerGKDistributionAnim,
+  triggerGKDiveAnim,
+  triggerGKParryRecoil,
+  triggerGKSplitStep,
+  type GKAnimState,
+  type GKDistKind,
+} from './gkAnim';
 import { MultiplayerClient } from './netClient';
 import {
   computeReplayCameraPose,
@@ -413,6 +425,8 @@ export class ApexPitchEngine {
   private fc26AnimLastMs = 0;
   private fc26AnimDt = FDT;
   private fc26WasReplay = false;
+  private gkAnimStates: [GKAnimState, GKAnimState] = [createGKAnimState(), createGKAnimState()];
+  private gkSplitArmed: [boolean, boolean] = [true, true];
   private _fc26Extra: FC26ExtraContext = { trapT: 0, isSkill: false, isPushed: false, ballLocalX: 0.72, ballLocalY: 0, ballLocalZ: 0 };
   private siBall: SIBallState = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
 
@@ -881,6 +895,9 @@ export class ApexPitchEngine {
         resetFC26AnimState(this.fc26AnimStates[i], wx(p.x), wz(p.y), p.fac);
       }
     }
+    resetGKAnimState(this.gkAnimStates[0]);
+    resetGKAnimState(this.gkAnimStates[1]);
+    this.gkSplitArmed = [true, true];
   }
 
   private initScene(): void {
@@ -3178,6 +3195,18 @@ export class ApexPitchEngine {
     this.bl.vx = plan.vx * passMul;
     this.bl.vy = plan.vy * passMul;
     this.bl.vz = plan.vz;
+    if (p.ix === 0 && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics) {
+      const distPx = Math.hypot(plan.predX - p.x, plan.predY - p.y);
+      const gkKind: GKDistKind =
+        kind === 'G'
+          ? 'SHORT_GROUND'
+          : kind === 'T'
+            ? (distPx < 360 ? 'UNDERARM_ROLL' : 'OVERARM_THROW')
+            : this.M.sp.tp === 'GOAL_KICK'
+              ? 'GOAL_KICK'
+              : 'PUNT_VOLLEY';
+      triggerGKDistributionAnim(this.gkAnimStates[p.tm], gkKind, plan.aimY >= 0 ? 1 : -1);
+    }
     this.bl.spin = plan.spin;
     this.bl.dip = 0;
     this.bl.knk = 0;
@@ -3260,6 +3289,18 @@ export class ApexPitchEngine {
     gk.vx *= 0.22;
     gk.z = gk.gkSaveType === 'TOP_STRETCH' ? 14 : gk.gkSaveType === 'FOOT_SAVE' ? 0 : 7;
     gk.vz = gk.gkSaveType === 'TOP_STRETCH' ? 158 : gk.gkSaveType === 'FOOT_SAVE' ? 28 : 122;
+    const dxM = (this.bl.x - gk.x) * WS;
+    const dzM = (this.bl.y - gk.y) * WS;
+    const cF = Math.cos(gk.fac);
+    const sF = Math.sin(gk.fac);
+    triggerGKDiveAnim(
+      this.gkAnimStates[gk.tm],
+      gk.gkD,
+      gk.gkSaveType,
+      dxM * cF + dzM * sF,
+      Math.max(0.05, this.bl.z * WS),
+      -dxM * sF + dzM * cF,
+    );
   }
 
   private outAI(p: PlayerEnt, dt: number): void {
@@ -3571,6 +3612,23 @@ export class ApexPitchEngine {
     }
 
     gk.aiP = 0;
+    let oppCharging = false;
+    const oBaseGk = (1 - gk.tm) * TS;
+    for (let k = 0; k < TS; k++) {
+      const op = this.pl[oBaseGk + k];
+      if (!op.off && op.isCh && Math.hypot(op.x - gk.x, op.y - gk.y) < 700) {
+        oppCharging = true;
+        break;
+      }
+    }
+    if (oppCharging) {
+      if (this.gkSplitArmed[gk.tm]) {
+        this.gkSplitArmed[gk.tm] = false;
+        triggerGKSplitStep(this.gkAnimStates[gk.tm]);
+      }
+    } else {
+      this.gkSplitArmed[gk.tm] = true;
+    }
     const plan = predictGKIntercept(
       gk.x, gk.y, gx, d, this.bl, prof,
       this.bl.ow >= 0 ? this.pl[this.bl.ow].tm : -1,
@@ -4148,6 +4206,7 @@ export class ApexPitchEngine {
     const catchChance = spd < 780 ? 1.0 : clamp(0.76 - (spd - 780) / 680 - latDist / 68 + (p.def - 75) * 0.006, 0.30, 0.90);
     if (!oppShot || spd < 780 || (this.bl.z < 44 && Math.random() < catchChance)) {
       this.bl.ow = p.id; this.bl.pCd = 0.1; this.bl.vz = 0;
+      triggerGKCatchCushion(this.gkAnimStates[p.tm]);
       if (oppShot && spd > 220) {
         this.M.st.sv[p.tm]++;
         if (this.pStats[p.id]) this.pStats[p.id].saves++;
@@ -4175,12 +4234,14 @@ export class ApexPitchEngine {
       this.bl.vx = (ax / l) * rv; this.bl.vy = (ay / l) * rv; this.bl.vz = 115;
       this.pop(p.x, p.y, 50, 'PUSHED WIDE!', '#38bdf8');
     } else {
-      const ny = side * (0.68 + Math.random() * 0.24);
-      const nx = d * (0.62 + Math.random() * 0.28);
+      // Redirect rebound sharply toward outer flanks/corners instead of central goalmouth
+      const ny = side * (0.82 + Math.random() * 0.14);
+      const nx = d * (0.40 + Math.random() * 0.18);
       const l = Math.hypot(nx, ny) || 1;
-      this.bl.vx = (nx / l) * rv; this.bl.vy = (ny / l) * rv; this.bl.vz = 95 + Math.random() * 85;
+      this.bl.vx = (nx / l) * rv; this.bl.vy = (ny / l) * rv; this.bl.vz = 90 + Math.random() * 75;
       this.pop(p.x, p.y, 46, 'PARRY!', '#38bdf8');
     }
+    triggerGKParryRecoil(this.gkAnimStates[p.tm], side);
     p.parT = 0.5; p.gkD = side; this.bl.pCd = 0.22; p.noT = 0.3;
     this.M.st.sv[p.tm]++;
     if (this.pStats[p.id]) this.pStats[p.id].saves++;
@@ -6025,21 +6086,70 @@ export class ApexPitchEngine {
         yO = gkSaveType === 'FOOT_SAVE' ? 0.16 : 0.45;
       }
       else if (bk > 0) { rZ = (1 - bk / 0.48) * 6.283; yO = 0.65; }
-      rg.root.position.set(rx, ry + yO, rz);
-      rg.root.rotation.set(rX, rY, rZ, 'YXZ');
-
       const animT = isR ? this.rCur * 0.025 : this.M.t;
-      this.animateCharacterRig(
-        rg, p, st, str, spd, vx, vy, hp, hr, hdR, bk, heel, par, isR, i, kA, celT, feintT,
-        bx, by, bz, animT, px, py, fc, kickStyle, skillType, skillT, standTackleT, gkSaveType,
-      );
+      const useGkFc26 = !isR && p.ix === 0 && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+      let gkShadowStretch = 0;
+      if (useGkFc26) {
+        const gkSt = this.gkAnimStates[p.tm];
+        const gkOut = evaluateGKAnim(rg, gkSt, {
+          dt: this.fc26AnimDt,
+          animT,
+          vx,
+          vy,
+          facAng: fc,
+          hasBall: this.bl.ow === p.id,
+          ballX: bx,
+          ballY: by,
+          ballZ: bz,
+          posX: px,
+          posY: py,
+          posZ: pz,
+          state: st,
+        });
+        rX = gkOut.rX;
+        rZ = gkOut.rZ;
+        yO = gkOut.yO;
+        gkShadowStretch = gkOut.shadowStretch;
+        if (gkSt.pushOffEmitPending || gkSt.landingEmitPending) {
+          const isLand = gkSt.landingEmitPending;
+          gkSt.pushOffEmitPending = false;
+          gkSt.landingEmitPending = false;
+          const surfCol = normalizeSiPhysicsConfig(this.cfg).siSurface === 'wet_grass' ? 0x6ea390 : 0x8b9562;
+          const cnt = isLand ? 6 : 5;
+          for (let _gi = 0; _gi < cnt; _gi++) {
+            this.emitP(
+              px + (Math.random() - 0.5) * (isLand ? 16 : 8),
+              py + (Math.random() - 0.5) * (isLand ? 16 : 8),
+              1.0,
+              (Math.random() - 0.5) * (isLand ? 85 : 70),
+              (Math.random() - 0.5) * (isLand ? 85 : 70) - gkSt.diveSide * (isLand ? 15 : 42),
+              16 + Math.random() * 20,
+              0.30 + Math.random() * 0.14,
+              isLand ? 2.4 : 2.1,
+              surfCol,
+              0,
+            );
+          }
+        }
+        rg.root.position.set(rx, ry + yO, rz);
+        rg.root.rotation.set(rX, rY, rZ, 'YXZ');
+      } else {
+        rg.root.position.set(rx, ry + yO, rz);
+        rg.root.rotation.set(rX, rY, rZ, 'YXZ');
+        this.animateCharacterRig(
+          rg, p, st, str, spd, vx, vy, hp, hr, hdR, bk, heel, par, isR, i, kA, celT, feintT,
+          bx, by, bz, animT, px, py, fc, kickStyle, skillType, skillT, standTackleT, gkSaveType,
+        );
+      }
       rg.cardMesh.visible = !isR && p.yl > 0;
 
       rg.shadowMesh.visible = true;
       const siGroundedBoost = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics && pz < 2 ? 1.12 : 1.0;
       const shS = Math.max(0.45, 1 - pz / 130) * (this.cfg.shd && !this.isSoftwareGl ? 0.78 : 1.0) * siGroundedBoost;
       rg.shadowMesh.position.set(rx, normalizeSiPhysicsConfig(this.cfg).betaSiPhysics ? 0.02 : 0.025, rz);
-      rg.shadowMesh.scale.set(st === SKN || st === SSL ? 1.25 : shS, 1, shS);
+      const shZ = st === SKN || st === SSL ? 1.25 : shS * (1 + gkShadowStretch * 0.48);
+      const shX = st === SKN || st === SSL ? 1.25 : shS * (1 + gkShadowStretch * 0.22);
+      rg.shadowMesh.scale.set(shX, 1, shZ);
 
       let cS = -1;
       if (!isR) for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === p.id) { cS = s; break; }
