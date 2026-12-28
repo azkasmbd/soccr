@@ -12,6 +12,7 @@ import {
   normalizeBetaGfxConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
+  normalizeSiAnimConfig,
   normalizeSiPhysicsConfig,
   PRESET_NAMES,
   resolveEffectiveWeight,
@@ -68,6 +69,7 @@ export function SettingsModal({
   const markerCfg = normalizeMarkerConfig(cfg);
   const betaGfx = normalizeBetaGfxConfig(cfg);
   const siCfg = normalizeSiPhysicsConfig(cfg);
+  const siAnimCfg = normalizeSiAnimConfig(cfg);
   const ballCfg = normalizeBallConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
@@ -261,6 +263,32 @@ export function SettingsModal({
                         className="accent-emerald-400"
                       />
                     </label>
+                    <div className="sm:col-span-2 grid grid-cols-3 gap-1.5 pt-1">
+                      {(
+                        [
+                          ['betaSiFootLock', 'Foot Lock', 'si-footlock-toggle'],
+                          ['betaSiMotionMatch', 'Motion Match', 'si-motionmatch-toggle'],
+                          ['betaSiIK', '2-Bone IK', 'si-ik-toggle'],
+                        ] as const
+                      ).map(([key, label, tid]) => {
+                        const on = siAnimCfg[key];
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            data-testid={tid}
+                            onClick={() => onUpdateConfig({ [key]: !on })}
+                            className={`px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
+                              on
+                                ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                                : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
+                            }`}
+                          >
+                            {label}: {on ? 'ON' : 'OFF'}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
