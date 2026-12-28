@@ -1,6 +1,5 @@
 import { C, type AIAssistLevel, type Difficulty, type PlayerRole, type PlayerRosterEntry, type TeamDef } from './types';
 import type { KickStyle } from './postureDynamics';
-import { getSurfaceParams, SI_GRAVITY_MS2, SI_M_PER_PX, SI_PX_PER_M, type SISurface } from './siPhysics';
 
 export const FDT = 1 / 60;
 export const FW = C.field.w;
@@ -176,6 +175,8 @@ export function simToLine(
   o.dip = dip;
   o.knk = knk;
   o.kt = 0;
+  o.backspin = 0;
+  o.drivenGround = false;
   const dir = gx > x ? 1 : -1;
   let n = 0;
   let px = x;
@@ -330,97 +331,6 @@ function nearestDefenderDist(x: number, y: number, actors: SimpleActor[], myTeam
  * flight-time solving with the ball's real ground friction constant.
  * Adapts smoothly to sprint runs, lateral cuts, and checking back to feet.
  */
-export interface SmartPassSIContext {
-  enabled: boolean;
-  surface: SISurface;
-  speedMult?: number;
-  pressureLevel?: number;
-}
-
-/**
- * Closed-form exact Coulomb rolling flight solver matching stepSIBallSubstepped
- * when a ground pass is launched with zero-slip forward roll spin (wx=-vy/r, wy=vx/r).
- */
-export function solveSIGroundPassFlight(
-  distPx: number,
-  arriveSpeedPx: number,
-  surface: SISurface,
-): { launchSpeedPx: number; flightTime: number } {
-  const surf = getSurfaceParams(surface);
-  const dM = Math.max(0.5, distPx * SI_M_PER_PX);
-  const vArrM = Math.max(8.0, arriveSpeedPx * SI_M_PER_PX);
-  const decelM = Math.max(0.2, surf.rollingResistanceMu * Math.abs(SI_GRAVITY_MS2));
-  const v0M = Math.sqrt(vArrM * vArrM + 2 * decelM * dM);
-  const flightTime = clamp((v0M - vArrM) / decelM, 0.08, 1.45);
-  return { launchSpeedPx: v0M * SI_PX_PER_M, flightTime };
-}
-
-/**
- * Dynamic spatial lane clearance accounting for opponent velocity & closing speed
- * along the ball's flight segment so sprinting interceptors are properly avoided.
- */
-function dynamicLaneClearanceFor(
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-  flightTime: number,
-  actors: SimpleActor[],
-  myTeam: number,
-): number {
-  const abx = toX - fromX;
-  const aby = toY - fromY;
-  const ab2 = abx * abx + aby * aby;
-  if (ab2 < 1e-4) return 999;
-  const len = Math.sqrt(ab2);
-  const ux = abx / len;
-  const uy = aby / len;
-  const safeT = clamp(flightTime, 0.1, 1.35);
-  let minDist = 999;
-  for (let i = 0; i < actors.length; i++) {
-    const o = actors[i];
-    if (o.off || o.tm === myTeam) continue;
-    const along = (o.x - fromX) * ux + (o.y - fromY) * uy;
-    if (along < -8) continue;
-    const projT = clamp(((o.x - fromX) * abx + (o.y - fromY) * aby) / ab2, 0, 1);
-    const tInt = clamp(projT * safeT, 0, 0.72);
-    const ox = clamp(o.x + o.vx * tInt * 0.72, 24, FW - 24);
-    const oy = clamp(o.y + o.vy * tInt * 0.72, 24, FH - 24);
-    const bx = fromX + abx * projT;
-    const by = fromY + aby * projT;
-    const dDyn = Math.hypot(ox - bx, oy - by);
-    const dStatic = distToSegment(o.x, o.y, fromX, fromY, toX, toY);
-    const tlX = bx - o.x;
-    const tlY = by - o.y;
-    const tlL = Math.hypot(tlX, tlY) || 1;
-    const closing = o.vx * (tlX / tlL) + o.vy * (tlY / tlL);
-    const closePen = closing > 35 ? Math.min(24, (closing - 35) * 0.12) : 0;
-    const eff = Math.max(0, Math.min(dDyn, dStatic) - closePen);
-    if (eff < minDist) minDist = eff;
-  }
-  return minDist;
-}
-
-function dynamicNearestDefenderDist(
-  x: number,
-  y: number,
-  flightTime: number,
-  actors: SimpleActor[],
-  myTeam: number,
-): number {
-  const tProj = Math.min(0.55, Math.max(0, flightTime * 0.62));
-  let minDist = 999;
-  for (let i = 0; i < actors.length; i++) {
-    const o = actors[i];
-    if (o.off || o.tm === myTeam) continue;
-    const ox = clamp(o.x + o.vx * tProj * 0.75, 24, FW - 24);
-    const oy = clamp(o.y + o.vy * tProj * 0.75, 24, FH - 24);
-    const d = Math.hypot(ox - x, oy - y);
-    if (d < minDist) minDist = d;
-  }
-  return minDist;
-}
-
 function predictReceiverPoint(
   ballX: number,
   ballY: number,
@@ -428,7 +338,6 @@ function predictReceiverPoint(
   kind: PassKind,
   atkDir: number,
   passSpeedBase: number,
-  siCtx?: SmartPassSIContext,
 ): { x: number; y: number; flightTime: number } {
   const K = -60 * Math.log(C.bl.gFric);
   const lofted = kind === 'C' || kind === 'TH';
@@ -449,8 +358,6 @@ function predictReceiverPoint(
     if (lofted) {
       // Account subtly for aerial drag so lofted passes land on stride
       flightTime = clamp(d / 495, 0.36, 1.22);
-    } else if (siCtx?.enabled) {
-      flightTime = solveSIGroundPassFlight(d, passSpeedBase * 0.78, siCtx.surface).flightTime;
     } else {
       const ratio = clamp((d * K) / Math.max(280, passSpeedBase), 0, 0.78);
       flightTime = -Math.log(1 - ratio) / K;
@@ -490,7 +397,6 @@ export function planSmartPass(
   actors: SimpleActor[],
   fixedAngle: number | null = null,
   jitter = 0,
-  siCtx?: SmartPassSIContext,
 ): PassPlan {
   const pasN = (passer.pas - 50) / 49;
   const pSpMult = 0.94 + pasN * 0.22;
@@ -548,11 +454,8 @@ export function planSmartPass(
     const gkPenalty = m.ix === 0 ? (dist > 380 ? -180 : -65) : 0;
 
     // Predict where teammate will be when ball arrives
-    const siSpdMul = siCtx?.enabled ? clamp(siCtx.speedMult ?? 1, 0.85, 1.45) : 1;
-    const prelimSpd = siCtx?.enabled
-      ? clamp(solveSIGroundPassFlight(dist, arriveBase * pSpMult * 1.15 * siSpdMul, siCtx.surface).launchSpeedPx, 420, 960)
-      : clamp((arriveBase + dist * K) * pSpMult, 400, 860);
-    const pred = predictReceiverPoint(ballX, ballY, m, kind, atkDir, prelimSpd, siCtx);
+    const prelimSpd = clamp((arriveBase + dist * K) * pSpMult, 400, 860);
+    const pred = predictReceiverPoint(ballX, ballY, m, kind, atkDir, prelimSpd);
 
     const pdx = pred.x - ballX;
     const pdy = pred.y - ballY;
@@ -560,13 +463,9 @@ export function planSmartPass(
     const dirDot = (pdx / pDist) * aimX + (pdy / pDist) * aimY;
     const ang = Math.acos(clamp(dirDot, -1, 1));
 
-    // Lane clearance & receiver openness (dynamic interceptors in Beta SI mode)
-    const laneClear = siCtx?.enabled
-      ? dynamicLaneClearanceFor(ballX, ballY, pred.x, pred.y, pred.flightTime, actors, passer.tm)
-      : laneClearanceFor(ballX, ballY, pred.x, pred.y, actors, passer.tm);
-    const recOpen = siCtx?.enabled
-      ? dynamicNearestDefenderDist(pred.x, pred.y, pred.flightTime, actors, passer.tm)
-      : nearestDefenderDist(pred.x, pred.y, actors, passer.tm);
+    // Lane clearance & receiver openness
+    const laneClear = laneClearanceFor(ballX, ballY, pred.x, pred.y, actors, passer.tm);
+    const recOpen = nearestDefenderDist(pred.x, pred.y, actors, passer.tm);
 
     // When manual fixedAngle is supplied (corner / throw-in / free kick), strictly honor the aimed corridor
     if (fixedAngle !== null && dirDot < 0.86) continue;
@@ -603,17 +502,8 @@ export function planSmartPass(
   const longBoost = targetDist > 500 ? 110 : targetDist > 340 ? 55 : 0;
   const driven = kind !== 'C' && kind !== 'TH' && (tightLaneBoost >= 95 || pressureBoost >= 115 || targetDist > 420);
 
-  const siSpdMulFinal = siCtx?.enabled ? clamp(siCtx.speedMult ?? 1, 0.85, 1.45) : 1;
-  const siPressBoost = siCtx?.enabled && (siCtx.pressureLevel ?? 0) > 0.35 ? 105 : 0;
-  const siArriveTarget = clamp(
-    (arriveBase + tightLaneBoost * 0.78 + Math.max(pressureBoost, siPressBoost) * 0.65 + longBoost * 0.4) * pSpMult * siSpdMulFinal,
-    335,
-    620,
-  );
-  let speed = siCtx?.enabled
-    ? clamp(solveSIGroundPassFlight(targetDist, siArriveTarget, siCtx.surface).launchSpeedPx, 420, 980)
-    : clamp((arriveBase + targetDist * K + tightLaneBoost + pressureBoost + longBoost) * pSpMult, 410, 920);
-  if (kind === 'T') speed = clamp(speed * 1.07, 460, 980);
+  let speed = clamp((arriveBase + targetDist * K + tightLaneBoost + pressureBoost + longBoost) * pSpMult, 410, 920);
+  if (kind === 'T') speed = clamp(speed * 1.07, 460, 940);
 
   // If fixedAngle (free kick/corner/throw-in), preserve manual direction cleanly when no teammate is inside corridor
   let finalX = bestPredX;
@@ -628,18 +518,11 @@ export function planSmartPass(
   if (bestId >= 0) {
     const mate = actors.find((a) => a.id === bestId);
     if (mate) {
-      const refined = predictReceiverPoint(ballX, ballY, mate, kind, atkDir, siCtx?.enabled ? siArriveTarget / 0.78 : speed, siCtx);
+      const refined = predictReceiverPoint(ballX, ballY, mate, kind, atkDir, speed);
       finalX = refined.x;
       finalY = refined.y;
       bestFlight = refined.flightTime;
-      if (siCtx?.enabled) {
-        const dRef = Math.hypot(finalX - ballX, finalY - ballY);
-        speed = clamp(solveSIGroundPassFlight(dRef, siArriveTarget, siCtx.surface).launchSpeedPx, 420, 980);
-        if (kind === 'T') speed = clamp(speed * 1.07, 460, 980);
-        bestClearance = dynamicLaneClearanceFor(ballX, ballY, finalX, finalY, bestFlight, actors, passer.tm);
-      } else {
-        bestClearance = laneClearanceFor(ballX, ballY, finalX, finalY, actors, passer.tm);
-      }
+      bestClearance = laneClearanceFor(ballX, ballY, finalX, finalY, actors, passer.tm);
     }
   }
 
@@ -659,8 +542,8 @@ export function planSmartPass(
   // Body orientation drives ENERGY / MOMENTUM / ANIMATION — NEVER target direction!
   const faceDot = Math.cos(passer.fac) * dirX + Math.sin(passer.fac) * dirY;
   const isBackheel = kind === 'G' && faceDot < -0.45 && dist < 340;
-  const energyMult = siCtx?.enabled ? 1.0 : (isBackheel ? 0.92 : faceDot < -0.35 ? 0.94 : faceDot > 0.5 ? 1.04 : 1.0);
-  speed = clamp(speed * energyMult, 390, siCtx?.enabled ? 980 : 940);
+  const energyMult = isBackheel ? 0.92 : faceDot < -0.35 ? 0.94 : faceDot > 0.5 ? 1.04 : 1.0;
+  speed = clamp(speed * energyMult, 390, 940);
 
   // Subtle wrap/spin when bending around an opponent close to the lane
   let spin = 0;
@@ -695,10 +578,10 @@ export function planSmartPass(
     vy = dirY * flatSpd + passer.vy * C.ct.momInh * 0.35;
   } else {
     // Compensate slight passer momentum so the ball stays true to the predicted intercept point
-    const leadSpeed = siCtx?.enabled ? speed : speed * (1 + Math.abs(spin) * 0.04);
+    const leadSpeed = speed * (1 + Math.abs(spin) * 0.04);
     vx = dirX * leadSpeed;
     vy = dirY * leadSpeed;
-    vz = kind === 'T' ? (siCtx?.enabled ? 28 : 40) : siCtx?.enabled ? 0 : driven ? 14 : 10;
+    vz = kind === 'T' ? 40 : driven ? 14 : 10;
   }
 
   if (passer.ix === 0 && vx * atkDir < 200) {
@@ -1948,6 +1831,8 @@ export function traceBallArc(
     stopOnBounce?: boolean;
     minBounceStep?: number;
     gravScale?: number;
+    backspin?: number;
+    drivenGround?: boolean;
   } = {},
 ): ArcTraceResult {
   const maxSteps = opts.maxSteps ?? 150;
@@ -1969,6 +1854,8 @@ export function traceBallArc(
     scratch.dip = dip;
     scratch.knk = knk;
     scratch.kt = 0;
+    scratch.backspin = opts.backspin ?? 0;
+    scratch.drivenGround = Boolean(opts.drivenGround);
   };
 
   init();

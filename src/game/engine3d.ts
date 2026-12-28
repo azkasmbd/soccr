@@ -152,12 +152,10 @@ import {
   createSICharacterState,
   SI_BALL_RADIUS_M,
   SI_GOALPOST_RESTITUTION,
-  SI_GRAVITY_MS2,
   SI_M_PER_PX,
   SI_NET_DAMPING_FACTOR,
   SI_PRESSURE_RADIUS_M,
   SI_PX_PER_M,
-  stepSIBallSubstepped,
   stepSICharacter,
   type SIBallState,
   type SICharacterParams,
@@ -372,7 +370,6 @@ export class ApexPitchEngine {
   private ssaaPass: SSAARenderPass | null = null;
   private activeAAMode = '';
   private shockPeakOpacity = 0.28;
-  private siGroundSpinDirty = true;
   private maxAniso = 4;
   private maxTexSize = 2048;
   private scene!: THREE.Scene;
@@ -1970,7 +1967,6 @@ export class ApexPitchEngine {
       this.siStates[i] = createSICharacterState(p.x * SI_M_PER_PX, p.y * SI_M_PER_PX, p.fac);
     }
     this.siBall = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
-    this.siGroundSpinDirty = true;
     this.clrTr();
     this.defActs();
   }
@@ -2181,7 +2177,7 @@ export class ApexPitchEngine {
         playerX: shooter.x, playerY: shooter.y, playerVx: shooter.vx, playerVy: shooter.vy,
         playerFac: shooter.fac, playerSho: shooter.sho, playerPas: shooter.pas,
         goalX, atkDir: atkD, power01: clamp(shooter.chT, 0, 1), stickY: stick,
-        air: isVolley, wantChipTap: this.isDoubleTapChip,
+        air: isVolley || this.bl.z * WS >= 0.45, wantChipTap: this.isDoubleTapChip,
         opponents: this._shotOppsScratch, teammates: this._shotMatesScratch, gk: oppGk,
         ballSpeedScale: gBallCfg.ballSpeed, diffErr: 1.0,
       },
@@ -2189,6 +2185,8 @@ export class ApexPitchEngine {
     );
     const best = analysis.best;
     shooter.rsStyle = best.rsStyle;
+    const isHdrGuide = this.bl.z * WS > 1.35;
+    const isAirGuide = this.bl.z * WS >= 0.45;
     const sol = solveLaunch(
       this.bl.x, this.bl.y, this.bl.z,
       best.targetX, best.targetY, best.targetH,
@@ -2196,9 +2194,14 @@ export class ApexPitchEngine {
       shooter.vx * C.ct.momInh * 0.45, shooter.vy * C.ct.momInh * 0.45,
       undefined, gBallCfg.ballGravity,
     );
+    const guideVz = isHdrGuide
+      ? Math.min(sol.vz, 65)
+      : best.type === 'CLINICAL_FINISH'
+        ? Math.min(sol.vz, isAirGuide ? 105 : 175)
+        : sol.vz;
     const tr = traceBallArc(
       this.bl.x, this.bl.y, this.bl.z,
-      sol.vx, sol.vy, sol.vz, best.spin, best.dip, best.knk,
+      sol.vx, sol.vy, guideVz, best.spin, best.dip, best.knk,
       this._simBall, this.pGuideTarget.pts,
       {
         goalX: best.isCross ? null : goalX,
@@ -2206,6 +2209,8 @@ export class ApexPitchEngine {
         maxReachPx: 1400,
         stopOnBounce: best.isCross,
         gravScale: gBallCfg.ballGravity,
+        backspin: best.backspin,
+        drivenGround: best.type === 'TOE_POKE' || best.type === 'BACKHEEL',
       },
     );
 
@@ -3024,7 +3029,6 @@ export class ApexPitchEngine {
     this.bl.backspin = best.backspin;
     this.bl.drivenGround = best.type === 'TOE_POKE' || best.type === 'BACKHEEL';
     this.bl.realistic = false; // strictly ballPhys() matching the aim marker 100%!
-    this.siGroundSpinDirty = true;
     this.bl.airHeadTime = 0;
     if (isHdrHeight) {
       this.bl.headStreak = 1;
@@ -3114,41 +3118,19 @@ export class ApexPitchEngine {
   }
 
   private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null, fixedPlan: PassPlan | null = null): void {
-    const pBallCfg = normalizeBallConfig(this.cfg);
-    const passMul = clamp(0.96 + (pBallCfg.ballSpeedUi - 1) * 0.65, 0.85, 1.42);
-    const siCfgPass = normalizeSiPhysicsConfig(this.cfg);
-    const jitter = fixedPlan ? 0 : siCfgPass.betaSiPhysics ? (sl >= 0 ? 0.14 : 0.42) : (sl >= 0 ? 0.3 : 0.6);
-    let passPressLvl = 0;
-    if (siCfgPass.betaSiPhysics) {
-      let nearOpp = 999;
-      const oBase = (1 - p.tm) * TS;
-      for (let k = 0; k < TS; k++) {
-        const o = this.pl[oBase + k];
-        if (!o.off) nearOpp = Math.min(nearOpp, Math.hypot(o.x - p.x, o.y - p.y));
-      }
-      passPressLvl = clamp(1 - nearOpp / (SI_PRESSURE_RADIUS_M * SI_PX_PER_M * 1.45), 0, 1);
-      if (this.siStates[p.id]) this.siStates[p.id].pressureLevel = passPressLvl;
-    }
-    const siCtx = siCfgPass.betaSiPhysics
-      ? { enabled: true, surface: siCfgPass.siSurface, speedMult: passMul, pressureLevel: passPressLvl }
-      : undefined;
-    const plan = fixedPlan ?? planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter, siCtx);
+    const jitter = fixedPlan ? 0 : sl >= 0 ? 0.3 : 0.6;
+    const plan = fixedPlan ?? planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter);
     this.bl.ow = -1;
     this.bl.headStreak = 0;
     this.bl.airHeadTime = 0;
     this.bl.sideSpin = 0;
     this.bl.topSpin = kind === 'C' ? -5.0 : 0;
     this.bl.realistic = false;
-    this.siGroundSpinDirty = true;
-    if (siCfgPass.betaSiPhysics && !fixedPlan) {
-      this.bl.vx = plan.vx;
-      this.bl.vy = plan.vy;
-      this.bl.vz = kind === 'G' ? 0 : plan.vz;
-    } else {
-      this.bl.vx = plan.vx * passMul;
-      this.bl.vy = plan.vy * passMul;
-      this.bl.vz = plan.vz;
-    }
+    const pBallCfg = normalizeBallConfig(this.cfg);
+    const passMul = clamp(0.96 + (pBallCfg.ballSpeedUi - 1) * 0.65, 0.85, 1.42);
+    this.bl.vx = plan.vx * passMul;
+    this.bl.vy = plan.vy * passMul;
+    this.bl.vz = plan.vz;
     this.bl.spin = plan.spin;
     this.bl.dip = 0;
     this.bl.knk = 0;
@@ -3313,28 +3295,13 @@ export class ApexPitchEngine {
       if ((nD < 118 || Math.random() < 0.015) && p.aiP <= 0 && this.M.tPass[p.tm] <= 0) {
         let bt = -1; let bv = -999;
         const b = p.tm * TS;
-        const siPassAi = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
         for (let k = 1; k < TS; k++) {
           const id = b + k;
           if (id === p.id || this.pl[id].off) continue;
           const tm = this.pl[id];
           const d = Math.hypot(tm.x - p.x, tm.y - p.y);
           if (d < 90 || d > 620) continue;
-          let spaceBonus = 0;
-          if (siPassAi) {
-            let minLane = 999; let minOpen = 999;
-            const abx = tm.x - p.x; const aby = tm.y - p.y; const ab2 = Math.max(1, abx * abx + aby * aby);
-            for (let j = 0; j < TS; j++) {
-              const op = this.pl[oB + j];
-              if (op.off) continue;
-              const ox = op.x + op.vx * 0.28; const oy = op.y + op.vy * 0.28;
-              const tSeg = clamp(((ox - p.x) * abx + (oy - p.y) * aby) / ab2, 0, 1);
-              minLane = Math.min(minLane, Math.hypot(ox - (p.x + abx * tSeg), oy - (p.y + aby * tSeg)));
-              minOpen = Math.min(minOpen, Math.hypot(ox - tm.x, oy - tm.y));
-            }
-            spaceBonus = Math.min(minOpen, 150) * 0.65 - Math.max(0, 62 - minLane) * 3.8;
-          }
-          const v = (tm.x - p.x) * dir - d * 0.14 + spaceBonus + Math.random() * (siPassAi ? 20 : 36);
+          const v = (tm.x - p.x) * dir - d * 0.14 + Math.random() * 36;
           if (v > bv) { bv = v; bt = id; }
         }
         if (bt >= 0 && (bv > 28 || nD < 96)) {
@@ -3356,9 +3323,8 @@ export class ApexPitchEngine {
     // Active pass receiver smoothly attacks the predicted intercept point so passes are caught crisply!
     const isRec = this.M.pL.a && this.M.pL.rec === p.id && this.bl.ow < 0;
     if (isRec) {
-      const useSiLead = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics && Math.hypot(this.bl.x - p.x, this.bl.y - p.y) > 85;
-      const tx = useSiLead ? this.M.pL.tx : this.bl.x + this.bl.vx * 0.13;
-      const ty = useSiLead ? this.M.pL.ty : this.bl.y + this.bl.vy * 0.13;
+      const tx = this.bl.x + this.bl.vx * 0.12;
+      const ty = this.bl.y + this.bl.vy * 0.12;
       const dx = tx - p.x; const dy = ty - p.y; const d = Math.hypot(dx, dy) || 1;
       this.stepMove(p, dx / d, dy / d, d > 36, false, dt);
       p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
@@ -3936,65 +3902,13 @@ export class ApexPitchEngine {
     const useRealAero = normalizeBetaRealisticBall(this.cfg);
     const stepGravScale = normalizeBallConfig(this.cfg).ballGravity;
     const siCfg = normalizeSiPhysicsConfig(this.cfg);
-    if (siCfg.betaSiPhysics) {
-      // FC 26 SI Ball Engine: 4 substeps (240 Hz) in true SI meters, kg, s, N, rad
-      this.siBall.x = this.bl.x * SI_M_PER_PX;
-      this.siBall.y = this.bl.y * SI_M_PER_PX;
-      this.siBall.z = Math.max(0.11, this.bl.z * SI_M_PER_PX + 0.11);
-      this.siBall.vx = this.bl.vx * SI_M_PER_PX;
-      this.siBall.vy = this.bl.vy * SI_M_PER_PX;
-      this.siBall.vz = this.bl.vz * SI_M_PER_PX;
-      if (this.siGroundSpinDirty) {
-        this.siGroundSpinDirty = false;
-        if (this.bl.z <= 2 && !this.bl.realistic && !this.bl.hdr) {
-          // Zero-slip rolling spin matching solveSIGroundPassFlight
-          this.siBall.wx = -this.siBall.vy / SI_BALL_RADIUS_M;
-          this.siBall.wy = this.siBall.vx / SI_BALL_RADIUS_M;
-          this.siBall.wz = this.bl.spin * 11.5;
-        } else {
-          const sideSpinSi = this.bl.realistic ? this.bl.sideSpin : this.bl.spin * 11.5;
-          const topSpinSi = this.bl.realistic ? this.bl.topSpin : 0;
-          const hLen = Math.hypot(this.bl.vx, this.bl.vy) || 1;
-          const dirX = this.bl.vx / hLen;
-          const dirY = this.bl.vy / hLen;
-          this.siBall.wx = -dirY * topSpinSi;
-          this.siBall.wy = dirX * topSpinSi;
-          this.siBall.wz = sideSpinSi;
-        }
-        this.siBall.sleeping = false;
-      } else if (this.bl.z > 2 && Math.abs(this.bl.spin) > 0.05) {
-        this.siBall.wz = this.bl.realistic ? this.bl.sideSpin : this.bl.spin * 11.5;
-      }
-      const airborne = this.bl.z > 2;
-      const gEffPx =
-        C.bl.grav * stepGravScale * (airborne ? 1 + this.bl.dip : 1) -
-        (airborne ? this.bl.backspin * 195 : 0);
-      const siMatchGravScale = Math.max(0.25, gEffPx / (SI_PX_PER_M * Math.abs(SI_GRAVITY_MS2)));
-      const linHorizDrag = -Math.log(C.bl.aDrag) * 60;
-      stepSIBallSubstepped(this.siBall, dt, siCfg.siSurface, 4, {
-        gravityScale: siMatchGravScale,
-        linearHorizontalDragPerS: linHorizDrag,
-        groundFrictionScale: 1.0,
-      });
-      this.bl.x = this.siBall.x * SI_PX_PER_M;
-      this.bl.y = this.siBall.y * SI_PX_PER_M;
-      this.bl.z = Math.max(0, (this.siBall.z - 0.11) * SI_PX_PER_M);
-      this.bl.vx = this.siBall.vx * SI_PX_PER_M;
-      this.bl.vy = this.siBall.vy * SI_PX_PER_M;
-      this.bl.vz = this.siBall.vz * SI_PX_PER_M;
+    for (let st = 0; st < steps; st++) {
+      // Always integrate with ballPhys() so shots, curves, chips, volleys,
+      // knuckleballs, and passes match aim markers & original zip dynamics 100%.
+      ballPhys(this.bl, subDt, stepGravScale);
       if (this.bl.z <= 2) {
         this.bl.headStreak = 0;
         this.bl.airHeadTime = 0;
-      }
-    }
-    for (let st = 0; st < steps; st++) {
-      if (!siCfg.betaSiPhysics) {
-        // Marker-matched physics: ballPhys with configured natural/ratio gravity
-        ballPhys(this.bl, subDt, stepGravScale);
-        if (this.bl.z <= 2) {
-          this.bl.headStreak = 0;
-          this.bl.airHeadTime = 0;
-        }
       }
 
       // Goalposts & crossbar cylinders (restitution = 0.80 when realistic shooting is ON)
@@ -4052,6 +3966,28 @@ export class ApexPitchEngine {
         if (this.bl.y < GT + 11) { this.bl.y = GT + 11; if (this.bl.vy < 0) this.bl.vy = Math.abs(this.bl.vy) * netKeep; }
         if (this.bl.y > GB - 11) { this.bl.y = GB - 11; if (this.bl.vy > 0) this.bl.vy = -Math.abs(this.bl.vy) * netKeep; }
       }
+    }
+    if (siCfg.betaSiPhysics) {
+      // Keep SI ball telemetry synced for Beta SI debug arrows without distorting flight
+      this.siBall.x = this.bl.x * SI_M_PER_PX;
+      this.siBall.y = this.bl.y * SI_M_PER_PX;
+      this.siBall.z = Math.max(SI_BALL_RADIUS_M, this.bl.z * SI_M_PER_PX + SI_BALL_RADIUS_M);
+      this.siBall.vx = this.bl.vx * SI_M_PER_PX;
+      this.siBall.vy = this.bl.vy * SI_M_PER_PX;
+      this.siBall.vz = this.bl.vz * SI_M_PER_PX;
+      const hLen = Math.hypot(this.bl.vx, this.bl.vy) || 1;
+      const dirX = this.bl.vx / hLen;
+      const dirY = this.bl.vy / hLen;
+      const topSpinSi = this.bl.realistic
+        ? this.bl.topSpin
+        : this.bl.z <= 2
+          ? Math.hypot(this.siBall.vx, this.siBall.vy) / SI_BALL_RADIUS_M
+          : this.bl.dip * 14 - this.bl.backspin * 8;
+      this.siBall.wx = -dirY * topSpinSi;
+      this.siBall.wy = dirX * topSpinSi;
+      this.siBall.wz = this.bl.realistic ? this.bl.sideSpin : this.bl.spin * 11.5;
+      this.siBall.grounded = this.bl.z <= 1;
+      this.siBall.sleeping = Math.hypot(this.bl.vx, this.bl.vy, this.bl.vz) < 2;
     }
     if (useRealAero) {
       const airRoll = this.bl.backspin > 0.05
@@ -4132,7 +4068,6 @@ export class ApexPitchEngine {
     this.bl.ow = p.id; this.bl.pCd = 0.11; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.dt = -1; this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.backspin = 0; this.bl.drivenGround = false; this.bl.sh = 0;
     this.bl.headStreak = 0; this.bl.airHeadTime = 0; this.bl.sideSpin = 0; this.bl.topSpin = 0; this.bl.realistic = false;
-    this.siGroundSpinDirty = true;
     this.tpsShot.active = false;
     if (normalizeBetaPosture(this.cfg) && inSpd > 155) p.trapT = 0.24;
     // Realistic first-touch settle & scan pause before AI can fire its next pass (never instant 1-frame pinball!)
@@ -4160,7 +4095,6 @@ export class ApexPitchEngine {
     this.clrPL(); this.bl.dt = -1; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.backspin = 0; this.bl.drivenGround = false; this.bl.sh = 0;
     this.bl.headStreak = 0; this.bl.airHeadTime = 0; this.bl.sideSpin = 0; this.bl.topSpin = 0; this.bl.realistic = false;
-    this.siGroundSpinDirty = true;
     SFX.bumpCrowdExcitement(0.45);
 
     const latDist = Math.abs(this.bl.y - p.y);
@@ -4493,7 +4427,6 @@ export class ApexPitchEngine {
     this.bl.spin = spin; this.bl.dip = dip; this.bl.knk = 0;
     this.bl.cvT = spin ? 1 : 0.4; this.bl.cvS = -1; this.bl.pCd = 0.12;
     this.bl.ltT = tk.tm; this.bl.ltI = tk.id; this.bl.hdr = false; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
-    this.siGroundSpinDirty = true;
     tk.kA = 0.34; tk.noT = 0.35; tk.fac = Math.atan2(sol.vy, sol.vx);
     this.M.st.sh[tk.tm]++;
     SFX.kick(type === 1 ? 0.4 : 0.95, type === 0);
@@ -4533,7 +4466,6 @@ export class ApexPitchEngine {
         this.bl.spin = launch.spin; this.bl.dip = launch.dip; this.bl.knk = 0;
         this.bl.cvT = 1.15; this.bl.cvS = hs; this.bl.pCd = 0.14; this.bl.ltT = tk.tm; this.bl.ltI = tk.id;
         this.bl.sX = this.bl.x; this.bl.sh = 1.6; this.bl.beat = -1;
-        this.siGroundSpinDirty = true;
         this.bl.trCol = launch.sweetCurve ? 0x22d3ee : Math.abs(launch.spin) > 0.55 ? 0x38bdf8 : 0xfb923c;
         tk.kA = 0.34; tk.noT = 0.35; this.M.st.sh[tk.tm]++;
         SFX.kick(Math.max(0.5, pw), true); this.addSh(2 + pw * 4);
