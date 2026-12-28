@@ -13,6 +13,20 @@ export interface StadiumGraphicsOptions {
   isSoftwareGl: boolean;
   maxAniso: number;
   maxTexSize?: number;
+  shadowResOverride?: number;
+  shadowBiasOverride?: number;
+  shadowRadiusOverride?: number;
+  anisoOverride?: number;
+}
+
+export interface StadiumBetaVisualOptions {
+  enabled: boolean;
+  keyLightInt: number;
+  grassMode: 'auto' | 'dry' | 'wet';
+  grassRoughness: number;
+  grassNormal: number;
+  siSurface: 'dry_grass' | 'wet_grass';
+  mood: StadiumMood;
 }
 
 export interface StadiumBundle {
@@ -29,6 +43,7 @@ export interface StadiumBundle {
   crowdData: { x: number; y: number; z: number; ph: number; sy: number }[];
   applyMood: (mood: StadiumMood) => void;
   applyGraphics: (opts: StadiumGraphicsOptions) => void;
+  applyBetaVisuals: (opts: StadiumBetaVisualOptions) => void;
   flashGoal: (colorHex: number) => void;
   updateAtmosphere: (t: number, cheer: number) => void;
   updateOcclusion: (camX: number, camY: number, camZ: number, targetX: number, targetZ: number, camPreset: string) => void;
@@ -876,6 +891,7 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
 
   applyMood('Night');
 
+  let baseSunInt = 1.65;
   let baseRimColor = 0x4b93f5;
   let baseRimInt = 0.85;
   let baseConeOp = 0.28;
@@ -885,6 +901,7 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   const goalFlashColObj = new THREE.Color(0x34d399);
 
   const captureMoodBaselines = (mood: StadiumMood) => {
+    baseSunInt = mood === 'Night' ? 1.65 : mood === 'Dusk' ? 2.05 : 1.88;
     baseRimColor = mood === 'Night' ? 0x4b93f5 : mood === 'Dusk' ? 0x6f94f0 : 0xb8e4fb;
     baseRimInt = mood === 'Night' ? 0.85 : mood === 'Dusk' ? 0.78 : 0.42;
     baseConeOp = mood === 'Night' ? 0.28 : mood === 'Dusk' ? 0.16 : 0;
@@ -985,12 +1002,20 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     if (useShadows) {
       const capTex = Math.max(1024, opts.maxTexSize || 2048);
       const targetSize =
-        opts.shadowQual === 'Med'
-          ? 1024
-          : opts.shadowQual === 'Ultra'
-            ? Math.min(4096, capTex)
-            : Math.min(2048, capTex);
-      sun.shadow.radius = opts.shadowQual === 'Med' ? 1.4 : opts.shadowQual === 'Ultra' ? 2.6 : 2.0;
+        opts.shadowResOverride
+          ? Math.min(opts.shadowResOverride, capTex)
+          : opts.shadowQual === 'Med'
+            ? 1024
+            : opts.shadowQual === 'Ultra'
+              ? Math.min(4096, capTex)
+              : Math.min(2048, capTex);
+      sun.shadow.radius =
+        opts.shadowRadiusOverride !== undefined
+          ? opts.shadowRadiusOverride
+          : opts.shadowQual === 'Med' ? 1.4 : opts.shadowQual === 'Ultra' ? 2.6 : 2.0;
+      sun.shadow.bias =
+        opts.shadowBiasOverride !== undefined ? opts.shadowBiasOverride : -0.00035;
+      sun.shadow.normalBias = 0.018;
       if (targetSize !== curShadowSize) {
         curShadowSize = targetSize;
         if (sun.shadow.map) {
@@ -1002,7 +1027,9 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
       }
     }
 
-    const aniso = getTargetAniso(opts.texDetail, opts.maxAniso);
+    const aniso = opts.anisoOverride
+      ? Math.min(Math.max(1, opts.maxAniso || 4), opts.anisoOverride)
+      : getTargetAniso(opts.texDetail, opts.maxAniso);
     const updateTex = (t: THREE.CanvasTexture) => {
       if (t.anisotropy !== aniso) {
         t.anisotropy = aniso;
@@ -1020,6 +1047,24 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     pitchMat.envMapIntensity = opts.texDetail === 'Ultra' ? 0.28 : 0.24;
   };
 
+  const applyBetaVisuals = (opts: StadiumBetaVisualOptions) => {
+    if (!opts.enabled) {
+      sun.intensity = baseSunInt;
+      rim.intensity = baseRimInt;
+      pitchMat.roughness = 1.0;
+      return;
+    }
+    sun.intensity = opts.keyLightInt;
+    rim.intensity = baseRimInt * (opts.mood === 'Night' ? 1.15 : 1.0);
+    const isWet = opts.grassMode === 'wet' || (opts.grassMode === 'auto' && opts.siSurface === 'wet_grass');
+    const targetRough =
+      opts.grassMode === 'auto' ? (isWet ? 0.34 : 0.85) : opts.grassRoughness;
+    // roughnessMap average value is ~0.86; divide so slider reflects effective PBR roughness
+    pitchMat.roughness = Math.min(1.0, Math.max(0.25, targetRough / 0.86));
+    pitchMat.normalScale.set(opts.grassNormal, opts.grassNormal);
+    pitchMat.envMapIntensity = isWet ? 0.72 : 0.24;
+  };
+
   return {
     sun,
     hemi,
@@ -1034,6 +1079,7 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     crowdData,
     applyMood: applyMoodWithBaseline,
     applyGraphics,
+    applyBetaVisuals,
     flashGoal,
     updateAtmosphere,
     updateOcclusion,

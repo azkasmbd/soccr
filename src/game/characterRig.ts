@@ -87,8 +87,8 @@ export function createBlobShadowTexture(): THREE.CanvasTexture {
   c.height = 64;
   const g = c.getContext('2d')!;
   const grad = g.createRadialGradient(32, 32, 3, 32, 32, 30);
-  grad.addColorStop(0, 'rgba(2, 6, 12, 0.74)');
-  grad.addColorStop(0.55, 'rgba(2, 6, 12, 0.34)');
+  grad.addColorStop(0, 'rgba(2, 6, 12, 0.95)');
+  grad.addColorStop(0.55, 'rgba(2, 6, 12, 0.45)');
   grad.addColorStop(1, 'rgba(2, 6, 12, 0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
@@ -341,7 +341,7 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   const blobTex = createBlobShadowTexture();
   blobTex.anisotropy = Math.min(4, maxAniso);
 
-  const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false });
+  const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: 0.78, depthWrite: false });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
   const bootMat = new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.36, metalness: 0.2 });
   const soleMat = new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.45, metalness: 0.1 });

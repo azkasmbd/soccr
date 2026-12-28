@@ -77,6 +77,9 @@ export interface KeyBindings {
 export type ShadowQuality = 'Off' | 'Med' | 'High' | 'Ultra';
 export type TextureDetail = 'Std' | 'Sharp' | 'Ultra';
 export type CommentaryLang = 'en';
+export type BetaAAMode = 'off' | 'msaa4x' | 'smaa' | 'taa';
+export type BetaShadowMode = 'pcf' | 'soft';
+export type BetaGrassMode = 'auto' | 'dry' | 'wet';
 
 export interface GameConfig {
   halfDur: number;
@@ -123,6 +126,24 @@ export interface GameConfig {
   betaSiPhysics: boolean;
   betaSiDebug: boolean;
   siSurface: 'dry_grass' | 'wet_grass';
+  markerOpacity: number;
+  trailOpacity: number;
+  betaGfxEnabled: boolean;
+  betaToneExposure: number;
+  betaContactShadow: number;
+  betaKeyLightInt: number;
+  betaEnvIntensity: number;
+  betaShadowRes: 2048 | 4096;
+  betaShadowMode: BetaShadowMode;
+  betaShadowBias: number;
+  betaShadowRadius: number;
+  betaGrassMode: BetaGrassMode;
+  betaGrassRoughness: number;
+  betaGrassNormal: number;
+  betaBloomThreshold: number;
+  betaBloomStrength: number;
+  betaAAMode: BetaAAMode;
+  betaAniso: 8 | 16;
 }
 
 export interface HudSnapshot {
@@ -383,6 +404,24 @@ export const DEFAULT_CONFIG: GameConfig = {
   betaSiPhysics: false,
   betaSiDebug: false,
   siSurface: 'dry_grass',
+  markerOpacity: 0.16,
+  trailOpacity: 0.14,
+  betaGfxEnabled: false,
+  betaToneExposure: 1.04,
+  betaContactShadow: 0.56,
+  betaKeyLightInt: 1.95,
+  betaEnvIntensity: 0.85,
+  betaShadowRes: 2048,
+  betaShadowMode: 'soft',
+  betaShadowBias: -0.00035,
+  betaShadowRadius: 2.5,
+  betaGrassMode: 'auto',
+  betaGrassRoughness: 0.85,
+  betaGrassNormal: 0.48,
+  betaBloomThreshold: 1.08,
+  betaBloomStrength: 0.22,
+  betaAAMode: 'msaa4x',
+  betaAniso: 16,
 };
 
 /**
@@ -487,6 +526,69 @@ export function normalizeGraphicsConfig(cfg: Partial<GameConfig>): Pick<
     bloomThr: clampNum(cfg.bloomThr, 0.55, 1.15, DEFAULT_CONFIG.bloomThr),
     exposure: clampNum(cfg.exposure, 0.8, 1.35, DEFAULT_CONFIG.exposure),
     renderScale: clampNum(cfg.renderScale, 0.65, 1.0, DEFAULT_CONFIG.renderScale),
+  };
+}
+
+export function normalizeMarkerConfig(
+  cfg: Partial<GameConfig>,
+): { markerOpacity: number; trailOpacity: number } {
+  const clampNum = (v: unknown, lo: number, hi: number, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+  return {
+    markerOpacity: clampNum(cfg.markerOpacity, 0, 1.0, DEFAULT_CONFIG.markerOpacity),
+    trailOpacity: clampNum(cfg.trailOpacity, 0, 0.8, DEFAULT_CONFIG.trailOpacity),
+  };
+}
+
+export function normalizeBetaGfxConfig(cfg: Partial<GameConfig>): Pick<
+  GameConfig,
+  | 'betaGfxEnabled'
+  | 'betaToneExposure'
+  | 'betaContactShadow'
+  | 'betaKeyLightInt'
+  | 'betaEnvIntensity'
+  | 'betaShadowRes'
+  | 'betaShadowMode'
+  | 'betaShadowBias'
+  | 'betaShadowRadius'
+  | 'betaGrassMode'
+  | 'betaGrassRoughness'
+  | 'betaGrassNormal'
+  | 'betaBloomThreshold'
+  | 'betaBloomStrength'
+  | 'betaAAMode'
+  | 'betaAniso'
+> {
+  const clampNum = (v: unknown, lo: number, hi: number, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+  const aa = cfg.betaAAMode;
+  const betaAAMode: BetaAAMode =
+    aa === 'off' || aa === 'msaa4x' || aa === 'smaa' || aa === 'taa'
+      ? aa
+      : DEFAULT_CONFIG.betaAAMode;
+  const gm = cfg.betaGrassMode;
+  const betaGrassMode: BetaGrassMode =
+    gm === 'auto' || gm === 'dry' || gm === 'wet' ? gm : DEFAULT_CONFIG.betaGrassMode;
+  const sm = cfg.betaShadowMode;
+  const betaShadowMode: BetaShadowMode =
+    sm === 'pcf' || sm === 'soft' ? sm : DEFAULT_CONFIG.betaShadowMode;
+  return {
+    betaGfxEnabled: typeof cfg.betaGfxEnabled === 'boolean' ? cfg.betaGfxEnabled : DEFAULT_CONFIG.betaGfxEnabled,
+    betaToneExposure: clampNum(cfg.betaToneExposure, 0.95, 1.15, DEFAULT_CONFIG.betaToneExposure),
+    betaContactShadow: clampNum(cfg.betaContactShadow, 0.45, 0.65, DEFAULT_CONFIG.betaContactShadow),
+    betaKeyLightInt: clampNum(cfg.betaKeyLightInt, 1.2, 2.6, DEFAULT_CONFIG.betaKeyLightInt),
+    betaEnvIntensity: clampNum(cfg.betaEnvIntensity, 0.2, 1.6, DEFAULT_CONFIG.betaEnvIntensity),
+    betaShadowRes: cfg.betaShadowRes === 4096 ? 4096 : 2048,
+    betaShadowMode,
+    betaShadowBias: clampNum(cfg.betaShadowBias, -0.001, -0.0001, DEFAULT_CONFIG.betaShadowBias),
+    betaShadowRadius: clampNum(cfg.betaShadowRadius, 1.0, 4.0, DEFAULT_CONFIG.betaShadowRadius),
+    betaGrassMode,
+    betaGrassRoughness: clampNum(cfg.betaGrassRoughness, 0.25, 0.92, DEFAULT_CONFIG.betaGrassRoughness),
+    betaGrassNormal: clampNum(cfg.betaGrassNormal, 0.2, 0.9, DEFAULT_CONFIG.betaGrassNormal),
+    betaBloomThreshold: clampNum(cfg.betaBloomThreshold, 1.0, 1.3, DEFAULT_CONFIG.betaBloomThreshold),
+    betaBloomStrength: clampNum(cfg.betaBloomStrength, 0.15, 0.3, DEFAULT_CONFIG.betaBloomStrength),
+    betaAAMode,
+    betaAniso: cfg.betaAniso === 8 ? 8 : 16,
   };
 }
 
