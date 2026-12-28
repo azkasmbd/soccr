@@ -21,6 +21,12 @@ import {
   type PlayerVisualRig,
   type SharedCharacterAssets,
 } from './characterRig';
+import {
+  createFC26AnimState,
+  evaluateFC26Anim,
+  resetFC26AnimState,
+  type FC26PlayerAnimState,
+} from './fc26Anim';
 import { MultiplayerClient } from './netClient';
 import {
   computeReplayCameraPose,
@@ -96,6 +102,7 @@ import {
   normalizeBetaGfxConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
+  normalizeSiAnimConfig,
   normalizeSiPhysicsConfig,
   PRESET_NAMES,
   resolveEffectiveWeight,
@@ -400,6 +407,10 @@ export class ApexPitchEngine {
   private siPressureRing!: THREE.Mesh;
   private siParams: SICharacterParams[] = [];
   private siStates: SICharacterState[] = [];
+  private fc26AnimStates: FC26PlayerAnimState[] = [];
+  private fc26AnimLastMs = 0;
+  private fc26AnimDt = FDT;
+  private fc26WasReplay = false;
   private siBall: SIBallState = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
 
   private frameId = 0;
@@ -850,6 +861,22 @@ export class ApexPitchEngine {
     );
     if (this.siStates.length !== this.pl.length) {
       this.siStates = this.pl.map((p) => createSICharacterState(p.x * SI_M_PER_PX, p.y * SI_M_PER_PX, p.fac));
+    }
+    if (this.fc26AnimStates.length !== this.pl.length) {
+      this.fc26AnimStates = this.pl.map((p) => {
+        const st = createFC26AnimState();
+        resetFC26AnimState(st, wx(p.x), wz(p.y), p.fac);
+        return st;
+      });
+    }
+  }
+
+  private resetFC26AnimStates(): void {
+    for (let i = 0; i < this.fc26AnimStates.length; i++) {
+      const p = this.pl[i];
+      if (p && this.fc26AnimStates[i]) {
+        resetFC26AnimState(this.fc26AnimStates[i], wx(p.x), wz(p.y), p.fac);
+      }
     }
   }
 
@@ -1867,6 +1894,7 @@ export class ApexPitchEngine {
     this.clrTr();
     this.M.act[0] = p.id;
     this.M.ph = 'PLAYING';
+    this.resetFC26AnimStates();
   }
 
   public initPen(hId: number, aId: number): void {
@@ -1909,6 +1937,7 @@ export class ApexPitchEngine {
     this.bl.x = FW - PSPOT; this.bl.y = HH; this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
     this.syncEdges();
     this.lInp[0].lp = this.lInp[0].pC; this.lInp[0].lsr = this.lInp[0].sRC;
+    this.resetFC26AnimStates();
   }
 
   private syncEdges(): void {
@@ -1969,6 +1998,7 @@ export class ApexPitchEngine {
     this.siBall = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
     this.clrTr();
     this.defActs();
+    this.resetFC26AnimStates();
   }
 
   private pollInputs(): void {
@@ -5541,7 +5571,28 @@ export class ApexPitchEngine {
       ri.targetLookX = this.M.pL.a && hasBall ? this.M.pL.tx : null;
       ri.targetLookY = this.M.pL.a && hasBall ? this.M.pL.ty : null;
 
-      const rp = computeRealisticLocomotionPose(ri, this._rsPose);
+      const siCfgAnim = normalizeSiPhysicsConfig(this.cfg);
+      const siAnimCfg = normalizeSiAnimConfig(this.cfg);
+      const useFc26Anim =
+        siCfgAnim.betaSiPhysics &&
+        Boolean(this.fc26AnimStates[idx]) &&
+        (siAnimCfg.betaSiFootLock || siAnimCfg.betaSiMotionMatch || siAnimCfg.betaSiIK);
+      const isActionOv = st !== SN || p.activeSkill !== 'NONE' || p.isCh || kA > 0 || bk > 0;
+      const rp = useFc26Anim
+        ? evaluateFC26Anim(
+            ri,
+            this.fc26AnimStates[idx],
+            wx(posX),
+            wy(p.z),
+            wz(posY),
+            this.fc26AnimDt,
+            siAnimCfg.betaSiFootLock,
+            siAnimCfg.betaSiMotionMatch,
+            siAnimCfg.betaSiIK,
+            isActionOv,
+            this._rsPose,
+          )
+        : computeRealisticLocomotionPose(ri, this._rsPose);
       rig.hipPivot.position.y = rp.hipY;
       rig.hipPivot.rotation.set(rp.hipRoll, 0, -rp.pelvisPitch);
       rig.pelvisGroup.rotation.set(0, rp.pelvisYaw, 0);
@@ -5737,6 +5788,14 @@ export class ApexPitchEngine {
   }
 
   private render3D(al: number): void {
+    const _animNow = performance.now();
+    if (this.fc26AnimLastMs <= 0) this.fc26AnimLastMs = _animNow;
+    const _rawAnimDt = (_animNow - this.fc26AnimLastMs) * 0.001;
+    this.fc26AnimLastMs = _animNow;
+    this.fc26AnimDt =
+      this.M.ph === 'PAUSED' || this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME'
+        ? 0
+        : clamp(_rawAnimDt, 0.001, 0.05);
     let bx = this.bl.px + (this.bl.x - this.bl.px) * al;
     let by = this.bl.py + (this.bl.y - this.bl.py) * al;
     let bz = this.bl.pz + (this.bl.z - this.bl.pz) * al;
@@ -5807,6 +5866,8 @@ export class ApexPitchEngine {
       (this.blShd.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - h * 0.72) * contactBase);
     }
 
+    if (this.fc26WasReplay && !isR) this.resetFC26AnimStates();
+    this.fc26WasReplay = isR;
     const vw = this.vpW;
     const vh = this.vpH;
     let bSh = false;

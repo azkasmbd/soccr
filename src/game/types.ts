@@ -126,6 +126,9 @@ export interface GameConfig {
   betaSiPhysics: boolean;
   betaSiDebug: boolean;
   siSurface: 'dry_grass' | 'wet_grass';
+  betaSiFootLock: boolean;
+  betaSiMotionMatch: boolean;
+  betaSiIK: boolean;
   markerOpacity: number;
   trailOpacity: number;
   betaGfxEnabled: boolean;
@@ -404,6 +407,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   betaSiPhysics: false,
   betaSiDebug: false,
   siSurface: 'dry_grass',
+  betaSiFootLock: true,
+  betaSiMotionMatch: true,
+  betaSiIK: true,
   markerOpacity: 0.16,
   trailOpacity: 0.14,
   betaGfxEnabled: false,
@@ -474,6 +480,16 @@ export function normalizeSiPhysicsConfig(
     betaSiPhysics: typeof cfg.betaSiPhysics === 'boolean' ? cfg.betaSiPhysics : DEFAULT_CONFIG.betaSiPhysics,
     betaSiDebug: typeof cfg.betaSiDebug === 'boolean' ? cfg.betaSiDebug : DEFAULT_CONFIG.betaSiDebug,
     siSurface: cfg.siSurface === 'wet_grass' ? 'wet_grass' : 'dry_grass',
+  };
+}
+
+export function normalizeSiAnimConfig(
+  cfg: Partial<GameConfig>,
+): { betaSiFootLock: boolean; betaSiMotionMatch: boolean; betaSiIK: boolean } {
+  return {
+    betaSiFootLock: typeof cfg.betaSiFootLock === 'boolean' ? cfg.betaSiFootLock : DEFAULT_CONFIG.betaSiFootLock,
+    betaSiMotionMatch: typeof cfg.betaSiMotionMatch === 'boolean' ? cfg.betaSiMotionMatch : DEFAULT_CONFIG.betaSiMotionMatch,
+    betaSiIK: typeof cfg.betaSiIK === 'boolean' ? cfg.betaSiIK : DEFAULT_CONFIG.betaSiIK,
   };
 }
 
