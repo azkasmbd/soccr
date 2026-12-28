@@ -4,8 +4,6 @@
 
 A fast-paced **3D 7v7 arcade football game** built for desktop and mobile browsers. Play quick matches against AI, share a keyboard with a friend, compete in an 8-team knockout cup, practice skill moves, or jump into real-time online rooms — all powered by Three.js with articulated 3D players, adaptive goalkeepers, realistic ball physics, and broadcast-style presentation.
 
-*(Note: Internally referenced as `Apex Pitch 3D` in the server metadata and logs.)*
-
 ## Features
 
 * **Multiple Game Modes**
