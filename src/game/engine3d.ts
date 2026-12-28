@@ -915,7 +915,7 @@ export class ApexPitchEngine {
         color: 0xffffff,
         map: ballMaps.map,
         bumpMap: ballMaps.bumpMap,
-        bumpScale: 0.011,
+        bumpScale: 0.014,
         roughness: 0.34,
         metalness: 0.08,
       }),
@@ -935,27 +935,27 @@ export class ApexPitchEngine {
     this.ptMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.ptMesh);
 
-    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.78, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45 }), this.MAXT);
+    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.46, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), this.MAXT);
     this.trMesh.frustumCulled = false;
     for (let i = 0; i < this.MAXT; i++) this.trMesh.setMatrixAt(i, zeroM);
     this.trMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.trMesh);
 
-    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.36, depthWrite: false }), 22);
+    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.14, depthWrite: false }), 22);
     this.spDots.frustumCulled = false;
     for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, zeroM);
     this.spDots.instanceMatrix.needsUpdate = true;
     this.scene.add(this.spDots);
 
-    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.34, depthWrite: false }), 12);
+    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.14, depthWrite: false }), 12);
     this.passArcDots.frustumCulled = false;
     for (let i = 0; i < 12; i++) this.passArcDots.setMatrixAt(i, zeroM);
     this.passArcDots.instanceMatrix.needsUpdate = true;
     this.scene.add(this.passArcDots);
 
     this.passRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.54, 0.84, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }), // passRing opacity 0.38
+      new THREE.RingGeometry(0.56, 0.72, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }), // passRing opacity 0.16
     );
     this.passRing.rotation.x = -Math.PI / 2;
     this.passRing.position.y = 0.06;
@@ -963,8 +963,8 @@ export class ApexPitchEngine {
     this.scene.add(this.passRing);
 
     this.bounceRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.4, 0.66, 24),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false }), // bounceRing opacity 0.30
+      new THREE.RingGeometry(0.42, 0.56, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }), // bounceRing opacity 0.13
     );
     this.bounceRing.rotation.x = -Math.PI / 2;
     this.bounceRing.position.y = 0.055;
@@ -972,8 +972,8 @@ export class ApexPitchEngine {
     this.scene.add(this.bounceRing);
 
     this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.55, 0.88, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }), // targetRing opacity 0.38
+      new THREE.RingGeometry(0.58, 0.74, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }), // targetRing opacity 0.16
     );
     this.targetRing.rotation.x = -Math.PI / 2;
     this.targetRing.position.y = 0.05;
@@ -984,21 +984,21 @@ export class ApexPitchEngine {
     dropGeo.setAttribute('position', new THREE.BufferAttribute(this.aimDropPos, 3));
     this.aimDropLine = new THREE.Line(
       dropGeo,
-      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.28 }), // aimDropLine opacity 0.28
+      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.12 }), // aimDropLine opacity 0.12
     );
     this.aimDropLine.frustumCulled = false;
     this.aimDropLine.visible = false;
     this.scene.add(this.aimDropLine);
 
-    this.shockMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
-    this.shockMesh = new THREE.Mesh(new THREE.RingGeometry(0.7, 1.0, 32), this.shockMat);
+    this.shockMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+    this.shockMesh = new THREE.Mesh(new THREE.RingGeometry(0.76, 0.94, 32), this.shockMat);
     this.shockMesh.rotation.x = -Math.PI / 2;
     this.shockMesh.visible = false;
     this.scene.add(this.shockMesh);
 
     this.penRet = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.58, 24),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(0.44, 0.54, 24),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.penRet.rotation.y = Math.PI / 2;
     this.penRet.visible = false;
@@ -1016,7 +1016,7 @@ export class ApexPitchEngine {
     this.siLeanLine.frustumCulled = false;
     this.siPressureRing = new THREE.Mesh(
       new THREE.RingGeometry(SI_PRESSURE_RADIUS_M - 0.08, SI_PRESSURE_RADIUS_M, 36),
-      new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.siPressureRing.rotation.x = -Math.PI / 2;
     this.siPressureRing.position.y = 0.06;
@@ -5916,7 +5916,7 @@ export class ApexPitchEngine {
         const pt = pg.pts[i];
         this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.14), wz(pt.y));
         this._q.identity();
-        const sc = (0.78 + pg.charge * 0.28) * (i === 11 ? 1.32 : 0.82 + (i / 11) * 0.22);
+        const sc = (0.68 + pg.charge * 0.18) * (i === 11 ? 1.02 : 0.66 + (i / 11) * 0.18);
         this._sc.set(sc, sc, sc);
         this._m4.compose(this._v, this._q, this._sc);
         this.passArcDots.setMatrixAt(i, this._m4);
@@ -5949,7 +5949,7 @@ export class ApexPitchEngine {
       const s = 0.6 + k * this.shock.s * 2.2;
       this.shockMesh.scale.set(s, s, 1);
       this.shockMat.color.setHex(this.shock.c);
-      this.shockMat.opacity = Math.max(0, (1 - k) * 0.85);
+      this.shockMat.opacity = Math.max(0, (1 - k) * 0.28);
     }
 
     // Set-piece arc preview: IDENTICAL computeSetPieceLaunch() solver as takeSP()!
@@ -5984,7 +5984,7 @@ export class ApexPitchEngine {
           const pt = this._spPts[i];
           this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
           this._q.identity();
-          const sc = i === 21 ? 1.15 : 0.92 - (i / 22) * 0.36;
+          const sc = i === 21 ? 0.92 : 0.68 - (i / 22) * 0.28;
           this._sc.set(sc, sc, sc);
           this._m4.compose(this._v, this._q, this._sc);
           this.spDots.setMatrixAt(i, this._m4);
@@ -6047,7 +6047,7 @@ export class ApexPitchEngine {
           const pt = this._spPts[i];
           this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
           this._q.identity();
-          const sc = i === 21 ? 1.18 : 0.9 - (i / 22) * 0.36;
+          const sc = i === 21 ? 0.94 : 0.68 - (i / 22) * 0.28;
           this._sc.set(sc, sc, sc);
           this._m4.compose(this._v, this._q, this._sc);
           this.spDots.setMatrixAt(i, this._m4);
@@ -6090,7 +6090,7 @@ export class ApexPitchEngine {
           const pt = this._spPts[i];
           this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
           this._q.identity();
-          const sc = i === 21 ? 1.15 : 0.88 - (i / 22) * 0.36;
+          const sc = i === 21 ? 0.90 : 0.66 - (i / 22) * 0.28;
           this._sc.set(sc, sc, sc);
           this._m4.compose(this._v, this._q, this._sc);
           this.spDots.setMatrixAt(i, this._m4);
@@ -6210,15 +6210,15 @@ export class ApexPitchEngine {
     let anyTr = false;
     if (this.cfg.trl && !isR) {
       for (let i = 0; i < this.MAXT; i++) {
-        if (this.trail[i].a && this.trail[i].sp >= 230) { anyTr = true; break; }
+        if (this.trail[i].a && this.trail[i].sp >= 420) { anyTr = true; break; }
       }
     }
     if (anyTr) {
       for (let i = 0; i < this.MAXT; i++) {
         const n = this.trail[i];
-        if (!n.a || n.sp < 230) { this._m4.makeScale(0, 0, 0); this.trMesh.setMatrixAt(i, this._m4); continue; }
         const ag = ((this.tH - 1 - i + this.MAXT) % this.MAXT) / this.MAXT;
-        const s = (1 - ag) * 1.18;
+        if (!n.a || n.sp < 420 || ag > 0.32) { this._m4.makeScale(0, 0, 0); this.trMesh.setMatrixAt(i, this._m4); continue; }
+        const fade = 1 - ag / 0.32; const s = fade * fade * 0.68;
         this._v.set(wx(n.x), wy(n.z) + REAL_BALL_RADIUS_M, wz(n.y)); this._q.identity(); this._sc.set(s, s, s);
         this._m4.compose(this._v, this._q, this._sc);
         this.trMesh.setMatrixAt(i, this._m4);
