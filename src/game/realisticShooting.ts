@@ -4,7 +4,7 @@ import type { RealisticShotStyle } from './types';
 
 export const WS = 0.04; // 1 px = 0.04 m
 export const PX_PER_M = 25.0; // 1 m = 25 px
-export const REAL_BALL_RADIUS_M = 0.36; // matches blMesh SphereGeometry(9 * WS)
+export const REAL_BALL_RADIUS_M = 0.155; // diameter 0.31 m (matches blMesh SphereGeometry)
 
 // 1-Button Shooting & Buffer Parameters
 export const REAL_HOLD_MIN_S = 0.05;

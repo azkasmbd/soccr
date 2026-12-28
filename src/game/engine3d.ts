@@ -115,6 +115,7 @@ import {
   computeCrowdExcitement,
   computeRealisticLocomotionPose,
   createRealisticLocomotionPose,
+  REAL_BALL_RADIUS_M,
   REAL_CHIP_DOUBLE_TAP_S,
   REAL_HOLD_MAX_S,
   REAL_HOLD_MIN_S,
@@ -909,12 +910,12 @@ export class ApexPitchEngine {
     // Ball with crisp 512x256 panel diffuse + linear seam bump relief
     const ballMaps = createBallMaps(maxAniso);
     this.blMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(9 * WS, 22, 18),
+      new THREE.SphereGeometry(REAL_BALL_RADIUS_M, 22, 18),
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: ballMaps.map,
         bumpMap: ballMaps.bumpMap,
-        bumpScale: 0.024,
+        bumpScale: 0.011,
         roughness: 0.34,
         metalness: 0.08,
       }),
@@ -934,7 +935,7 @@ export class ApexPitchEngine {
     this.ptMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.ptMesh);
 
-    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45 }), this.MAXT);
+    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.78, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45 }), this.MAXT);
     this.trMesh.frustumCulled = false;
     for (let i = 0; i < this.MAXT; i++) this.trMesh.setMatrixAt(i, zeroM);
     this.trMesh.instanceMatrix.needsUpdate = true;
@@ -3751,7 +3752,7 @@ export class ApexPitchEngine {
         if (normalizeBetaRealisticBall(this.cfg)) {
           advanceBallQuaternion(this.blQuat, o.vx, o.vy, 0, 0, this.bl.z, dt);
         }
-        this.bl.rp += (Math.hypot(o.vx, o.vy) * dt) / 9;
+        this.bl.rp += (Math.hypot(o.vx, o.vy) * dt) / (REAL_BALL_RADIUS_M / WS);
         this.bl.ra = o.fac; this.bl.ltT = o.tm; this.bl.ltI = o.id;
         this.addTr(this.bl.x, this.bl.y, this.bl.z, Math.hypot(this.bl.vx, this.bl.vy), 0x34d399);
         if (ap) this.ballCol3D();
@@ -3888,7 +3889,7 @@ export class ApexPitchEngine {
         dt,
       );
     }
-    this.bl.rp += (Math.hypot(this.bl.vx, this.bl.vy) * dt) / 9;
+    this.bl.rp += (Math.hypot(this.bl.vx, this.bl.vy) * dt) / (REAL_BALL_RADIUS_M / WS);
     if (s2 > 20) this.bl.ra = Math.atan2(this.bl.vy, this.bl.vx);
 
     // Anti-hover safeguard: prevent ball from ever spinning/hovering above a player crowd
@@ -5676,7 +5677,7 @@ export class ApexPitchEngine {
     this.stadium.updateAtmosphere(this.M.t, this.chT);
 
     // Ball & shadow (quaternion-synced rolling friction rotation when Realistic Shooting is ON)
-    this.blMesh.position.set(wx(bx), wy(bz) + 0.36, wz(by));
+    this.blMesh.position.set(wx(bx), wy(bz) + REAL_BALL_RADIUS_M, wz(by));
     if (normalizeBetaRealisticBall(this.cfg) && !isR) {
       this.blMesh.quaternion.copy(this.blQuat);
     } else {
@@ -5684,7 +5685,7 @@ export class ApexPitchEngine {
     }
     {
       const h = Math.min(1, bz / 180);
-      const sc = 0.5 + h * 0.55;
+      const sc = (0.5 + h * 0.55) * (REAL_BALL_RADIUS_M / 0.36);
       this.blShd.position.set(wx(bx), 0.03, wz(by));
       this.blShd.scale.set(sc, 1, sc);
       (this.blShd.material as THREE.MeshBasicMaterial).opacity = 1 - h * 0.7;
@@ -6163,7 +6164,7 @@ export class ApexPitchEngine {
         (this.siPressureRing.material as THREE.MeshBasicMaterial).color.setHex(nearOpp ? 0xf43f5e : 0x22d3ee);
       }
       const bx3 = wx(this.bl.x);
-      const by3 = Math.max(0.25, wy(this.bl.z) + 0.25);
+      const by3 = Math.max(REAL_BALL_RADIUS_M, wy(this.bl.z) + REAL_BALL_RADIUS_M);
       const bz3 = wz(this.bl.y);
       const bvLen = Math.hypot(this.bl.vx, this.bl.vy, this.bl.vz) * SI_M_PER_PX;
       this.siBlVelArrow.visible = bvLen > 0.35;
@@ -6218,7 +6219,7 @@ export class ApexPitchEngine {
         if (!n.a || n.sp < 230) { this._m4.makeScale(0, 0, 0); this.trMesh.setMatrixAt(i, this._m4); continue; }
         const ag = ((this.tH - 1 - i + this.MAXT) % this.MAXT) / this.MAXT;
         const s = (1 - ag) * 1.18;
-        this._v.set(wx(n.x), wy(n.z) + 0.36, wz(n.y)); this._q.identity(); this._sc.set(s, s, s);
+        this._v.set(wx(n.x), wy(n.z) + REAL_BALL_RADIUS_M, wz(n.y)); this._q.identity(); this._sc.set(s, s, s);
         this._m4.compose(this._v, this._q, this._sc);
         this.trMesh.setMatrixAt(i, this._m4);
         this.trMesh.setColorAt(i, this._cl.setHex(n.c));
