@@ -13,8 +13,11 @@ const smooth01 = (u: number): number => {
   return t * t * (3 - 2 * t);
 };
 const DEG = Math.PI / 180;
+const WS = 0.04;
+const PX_PER_M = 25.0;
+const GRAVITY_MS2 = -9.81;
 
-// Zero-allocation Critically Damped Spring (halflife 0.06-0.10 s)
+// Zero-allocation Critically Damped Spring
 function stepSpring(
   val: number,
   vel: number,
@@ -39,12 +42,12 @@ function stepSpring(
 const _sp: [number, number] = [0, 0];
 
 // Exact bone lengths matching src/game/characterRig.ts
-const UA = HUMAN_RIG_PROPORTIONS.upperArmLengthM;          // 0.29 m
-const FA = HUMAN_RIG_PROPORTIONS.foreArmLengthM + 0.07;    // 0.32 m to glove palm center
+const UA = HUMAN_RIG_PROPORTIONS.upperArmLengthM;       // 0.29 m
+const FA = HUMAN_RIG_PROPORTIONS.foreArmLengthM + 0.07; // 0.32 m to glove palm
 const SH_Y = 0.435;
-const SH_Z_L = -HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM;  // -0.225 m
-const SH_Z_R = HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM;   // +0.225 m
-const MAX_ARM_REACH = UA + FA - 0.015;                     // 0.595 m soft clamp
+const SH_Z_L = -HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM;
+const SH_Z_R = HUMAN_RIG_PROPORTIONS.shoulderHalfWidthM;
+const MAX_ARM_REACH = UA + FA - 0.02;                   // 0.59 m (natural slight elbow bend!)
 const MIN_ARM_REACH = 0.16;
 
 export type GKDistKind =
@@ -55,20 +58,17 @@ export type GKDistKind =
   | 'UNDERARM_ROLL'
   | 'OVERARM_THROW';
 
-export type GKSavePhase = 'NONE' | 'PUSH_OFF' | 'AIR_REACH' | 'LAND_ROLL' | 'RECOVER_STAND';
+export type GKPhysPhase = 'SET' | 'PLANT' | 'FLIGHT' | 'LAND_SLIDE' | 'RECOVER';
 
 interface ArmIKOut {
-  shX: number; // outward spread (+ for left arm, - for right arm)
-  shZ: number; // swing forward/overhead (+ forward/up)
-  elb: number; // elbow bend (>= 0)
+  shX: number;
+  shZ: number;
+  elb: number;
 }
 
 const _armIKL: ArmIKOut = { shX: 0.3, shZ: 0.4, elb: 1.0 };
 const _armIKR: ArmIKOut = { shX: -0.3, shZ: 0.4, elb: 1.0 };
 
-/**
- * Analytical Two-Bone Arm Inverse Kinematics in torsoPivot local space (+X fwd, +Y up, +Z right).
- */
 export function solveTwoBoneArmIK(
   targetX: number,
   targetY: number,
@@ -79,49 +79,47 @@ export function solveTwoBoneArmIK(
   const rx = targetX;
   const ry = targetY - SH_Y;
   const rz = targetZ - socketZ;
-
-  // Lateral abduction around +X
   const shX = clamp(Math.atan2(-rz, Math.max(0.08, -ry) * (ry > 0.12 ? 0.65 : 1)), -1.52, 1.52);
   const d = clamp(Math.hypot(rx, ry, rz), MIN_ARM_REACH, MAX_ARM_REACH);
-
-  // Law of cosines for elbow flexion (always >= 0)
   const cosElb = clamp((UA * UA + FA * FA - d * d) / (2 * UA * FA), -1, 1);
   const elb = Math.PI - Math.acos(cosElb);
-
-  // Pitch angle in arm sagittal plane (down = 0, fwd = +PI/2, straight up = +PI)
   const baseAng = Math.atan2(rx, -ry);
   const cosAlpha = clamp((UA * UA + d * d - FA * FA) / (2 * UA * d), -1, 1);
   const alpha = Math.acos(cosAlpha);
   const shZ = clamp(baseAng - alpha, -1.65, Math.PI + 0.35);
-
   out.shX = shX;
   out.shZ = shZ;
-  out.elb = clamp(elb, 0.08, 2.15);
+  out.elb = clamp(elb, 0.14, 2.15);
   return out;
 }
 
 export interface GKAnimState {
-  // Set position & split step
-  splitStepT: number;
-  splitStepDur: number;
-  shufflePhase: number;
-  // Save / dive state machine
-  savePhase: GKSavePhase;
-  saveTimer: number;
-  pushDur: number;
-  airDur: number;
-  rollDur: number;
-  recoverDur: number;
-  diveSide: 1 | -1;
+  // === 4-PHASE PHYSICS DIVE STATE ===
+  phase: GKPhysPhase;
+  phaseTimer: number;
+  plantDur: number;      // 0.08-0.12 s
+  recoverDur: number;    // 0.35-0.60 s
+  plantXpx: number;      // locked GK ground coordinate X (px) during PLANT
+  plantYpx: number;      // locked GK ground coordinate Y (px) during PLANT
+  launchVxMs: number;    // fixed ballistic horizontal X (m/s)
+  launchVyMs: number;    // fixed ballistic horizontal Y (m/s)
+  launchVzMs: number;    // initial vertical jump impulse (m/s)
+  heightM: number;       // ballistic height above grass (m)
+  vUpMs: number;         // live ballistic vertical velocity (m/s)
+  slideMu: number;       // body-grass friction 0.72-0.85
+  diveSide: 1 | -1;      // +1 right / -1 left
   saveType: GKSaveType;
   targetLocX: number;
   targetLocY: number;
   targetLocZ: number;
-  // Reactions
+  // Active ready-stance & split-step
+  splitStepT: number;
+  splitStepDur: number;
+  shufflePhase: number;
+  // Contact reactions & distribution
   catchCushionT: number;
   parryRecoilT: number;
   parrySide: 1 | -1;
-  // Distribution animation
   distKind: GKDistKind;
   distTimer: number;
   distDur: number;
@@ -129,7 +127,9 @@ export interface GKAnimState {
   // Conditional particle triggers (consumed by engine3d)
   pushOffEmitPending: boolean;
   landingEmitPending: boolean;
-  // Spring-smoothed root outputs
+  slideEmitPending: boolean;
+  slideEmitAccum: number;
+  // Spring-smoothed pose channels
   rootRollX: number; rootRollXVel: number;
   rootPitchZ: number; rootPitchZVel: number;
   rootOffsetY: number; rootOffsetYVel: number;
@@ -157,24 +157,31 @@ export interface GKAnimState {
   headPitch: number; headPitchVel: number;
   headRoll: number; headRollVel: number;
   diveShadowStretch: number;
+  plantFootDebug: 'NORMAL' | 'LOCKED_BLUE' | 'AIR_WHITE';
 }
 
 export function createGKAnimState(): GKAnimState {
   return {
-    splitStepT: 0,
-    splitStepDur: 0.18,
-    shufflePhase: 0,
-    savePhase: 'NONE',
-    saveTimer: 0,
-    pushDur: 0.10,
-    airDur: 0.36,
-    rollDur: 0.44,
-    recoverDur: 0.24,
+    phase: 'SET',
+    phaseTimer: 0,
+    plantDur: 0.095,
+    recoverDur: 0.46,
+    plantXpx: 0,
+    plantYpx: 0,
+    launchVxMs: 0,
+    launchVyMs: 0,
+    launchVzMs: 0,
+    heightM: 0,
+    vUpMs: 0,
+    slideMu: 0.78,
     diveSide: 1,
     saveType: 'LOW_DIVE',
     targetLocX: 0.35,
-    targetLocY: 0.9,
+    targetLocY: 0.7,
     targetLocZ: 0.35,
+    splitStepT: 0,
+    splitStepDur: 0.18,
+    shufflePhase: 0,
     catchCushionT: 0,
     parryRecoilT: 0,
     parrySide: 1,
@@ -184,6 +191,8 @@ export function createGKAnimState(): GKAnimState {
     distSide: 1,
     pushOffEmitPending: false,
     landingEmitPending: false,
+    slideEmitPending: false,
+    slideEmitAccum: 0,
     rootRollX: 0, rootRollXVel: 0,
     rootPitchZ: 0, rootPitchZVel: 0,
     rootOffsetY: 0, rootOffsetYVel: 0,
@@ -202,70 +211,215 @@ export function createGKAnimState(): GKAnimState {
     hipLX: 0.16, hipLXVel: 0,
     hipLZ: 0.40, hipLZVel: 0,
     kneeLZ: -0.68, kneeLZVel: 0,
-    bootLZ: 0.10, bootLZVel: 0,
+    bootLZ: 0.14, bootLZVel: 0,
     hipRX: -0.16, hipRXVel: 0,
     hipRZ: 0.40, hipRZVel: 0,
     kneeRZ: -0.68, kneeRZVel: 0,
-    bootRZ: 0.10, bootRZVel: 0,
+    bootRZ: 0.14, bootRZVel: 0,
     headYaw: 0, headYawVel: 0,
     headPitch: -0.10, headPitchVel: 0,
     headRoll: 0, headRollVel: 0,
     diveShadowStretch: 0,
+    plantFootDebug: 'NORMAL',
   };
 }
 
 export function resetGKAnimState(st: GKAnimState): void {
+  st.phase = 'SET';
+  st.phaseTimer = 0;
+  st.heightM = 0;
+  st.vUpMs = 0;
   st.splitStepT = 0;
-  st.savePhase = 'NONE';
-  st.saveTimer = 0;
   st.catchCushionT = 0;
   st.parryRecoilT = 0;
   st.distKind = 'NONE';
   st.distTimer = 0;
   st.pushOffEmitPending = false;
   st.landingEmitPending = false;
+  st.slideEmitPending = false;
   st.rootRollX = 0; st.rootRollXVel = 0;
   st.rootPitchZ = 0; st.rootPitchZVel = 0;
   st.rootOffsetY = 0; st.rootOffsetYVel = 0;
   st.diveShadowStretch = 0;
+  st.plantFootDebug = 'NORMAL';
 }
 
 export function triggerGKSplitStep(st: GKAnimState): void {
-  if (st.savePhase !== 'NONE' || st.distKind !== 'NONE' || st.splitStepT > 0) return;
+  if (st.phase !== 'SET' || st.distKind !== 'NONE' || st.splitStepT > 0) return;
   st.splitStepT = st.splitStepDur;
 }
 
-export function triggerGKDiveAnim(
+/**
+ * Initiates Phase 1 (PLANT): LOCKS GK position on the turf for 0.095 s (ZERO sliding!),
+ * drops CoM 0.12 m, computes ballistic launch velocity toward intercept_point.
+ */
+export function startGKDivePhysics(
   st: GKAnimState,
+  gkXpx: number,
+  gkYpx: number,
+  gkFac: number,
   diveSide: number,
   saveType: GKSaveType,
-  ballLocalX: number,
-  ballLocalY: number,
-  ballLocalZ: number,
+  ballXpx: number,
+  ballYpx: number,
+  ballZpx: number,
+  maxDiveSpeedPx: number,
+  surface: 'dry_grass' | 'wet_grass' = 'dry_grass',
 ): void {
-  st.savePhase = 'PUSH_OFF';
-  st.saveTimer = 0;
-  st.pushDur = 0.10; // 0.08-0.14 s power step
-  st.airDur = saveType === 'FOOT_SAVE' ? 0.28 : saveType === 'TOP_STRETCH' ? 0.42 : 0.36;
-  st.rollDur = saveType === 'FOOT_SAVE' ? 0.34 : 0.48; // 0.35-0.65 s total roll + recovery
-  st.recoverDur = saveType === 'FOOT_SAVE' ? 0.20 : 0.24;
+  st.phase = 'PLANT';
+  st.phaseTimer = 0;
+  st.plantDur = 0.095; // 0.08-0.12 s strict turf plant
+  st.recoverDur = saveType === 'FOOT_SAVE' ? 0.36 : 0.48; // 0.35-0.60 s gradual roll & rise
+  st.plantXpx = gkXpx;
+  st.plantYpx = gkYpx;
   st.diveSide = diveSide >= 0 ? 1 : -1;
   st.saveType = saveType;
-  st.targetLocX = clamp(ballLocalX, 0.15, 0.56);
-  st.targetLocY = clamp(ballLocalY, 0.05, 1.85);
-  st.targetLocZ = clamp(ballLocalZ, -0.62, 0.62);
+  st.slideMu = surface === 'wet_grass' ? 0.72 : 0.82; // 0.72-0.85 high body friction
+
+  // Fixed ballistic horizontal launch vector computed ONCE at plant (NO mid-air steering!)
+  const distYpx = Math.abs(ballYpx - gkYpx);
+  const maxLatMs = Math.max(4.4, Math.min(8.6, maxDiveSpeedPx * WS * 0.42));
+  const targetLatMs = clamp((distYpx * WS) / 0.38, 3.8, maxLatMs);
+  st.launchVxMs = 0;
+  st.launchVyMs = st.diveSide * targetLatMs;
+  st.launchVzMs = saveType === 'TOP_STRETCH' ? 3.85 : saveType === 'FOOT_SAVE' ? 1.55 : 2.75;
+  st.heightM = 0;
+  st.vUpMs = 0;
+
+  // Store local predicted ball target for Two-Bone Arm IK
+  const dxM = (ballXpx - gkXpx) * WS;
+  const dzM = (ballYpx - gkYpx) * WS;
+  const cF = Math.cos(gkFac);
+  const sF = Math.sin(gkFac);
+  st.targetLocX = clamp(dxM * cF + dzM * sF, 0.16, 0.54);
+  st.targetLocY = clamp(ballZpx * WS, 0.12, 1.55);
+  st.targetLocZ = clamp(-dxM * sF + dzM * cF, -0.56, 0.56);
+
   st.pushOffEmitPending = true;
   st.landingEmitPending = false;
+  st.slideEmitPending = false;
   st.distKind = 'NONE';
   st.splitStepT = 0;
+  st.plantFootDebug = 'LOCKED_BLUE';
+}
+
+/**
+ * Fixed-timestep physics driver for the 4 GK dive phases (called inside stepPlCol!).
+ * Returns true if GK is still inside PLANT / FLIGHT / LAND_SLIDE / RECOVER.
+ */
+export function stepGKSavePhysics(
+  ent: { x: number; y: number; z: number; vx: number; vy: number; vz: number; state: number },
+  st: GKAnimState,
+  dt: number,
+): boolean {
+  if (st.phase === 'SET') return false;
+  st.phaseTimer += dt;
+
+  if (st.phase === 'PLANT') {
+    // STRICTLY LOCKED on grass — NO sliding allowed before push-off impulse!
+    ent.x = st.plantXpx;
+    ent.y = st.plantYpx;
+    ent.vx = 0;
+    ent.vy = 0;
+    ent.vz = 0;
+    ent.z = 0;
+    st.heightM = 0;
+    st.vUpMs = 0;
+    st.plantFootDebug = 'LOCKED_BLUE';
+
+    if (st.phaseTimer >= st.plantDur) {
+      // Launch pure ballistic dive impulse toward intercept point!
+      st.phase = 'FLIGHT';
+      st.phaseTimer = 0;
+      ent.vx = st.launchVxMs * PX_PER_M;
+      ent.vy = st.launchVyMs * PX_PER_M;
+      st.vUpMs = st.launchVzMs;
+      st.heightM = 0.02;
+      ent.z = st.heightM * PX_PER_M;
+      ent.vz = st.vUpMs * PX_PER_M;
+      st.plantFootDebug = 'AIR_WHITE';
+    }
+    return true;
+  }
+
+  if (st.phase === 'FLIGHT') {
+    // PURE BALLISTIC FLIGHT: NO horizontal lerp, NO mid-air steering, real -9.81 m/s^2 gravity!
+    st.vUpMs += GRAVITY_MS2 * dt;
+    st.heightM += st.vUpMs * dt;
+    ent.vz = st.vUpMs * PX_PER_M;
+    st.plantFootDebug = 'AIR_WHITE';
+
+    if (st.heightM <= 0 && st.vUpMs < 0) {
+      // Ground contact: hip/shoulder hits grass, absorbs ~44% momentum, enters high-friction slide!
+      st.heightM = 0;
+      st.vUpMs = 0;
+      ent.z = 0;
+      ent.vz = 0;
+      ent.vx *= 0.56;
+      ent.vy *= 0.56;
+      st.phase = 'LAND_SLIDE';
+      st.phaseTimer = 0;
+      st.landingEmitPending = true;
+      st.slideEmitAccum = 0;
+      st.plantFootDebug = 'NORMAL';
+    } else {
+      ent.z = Math.max(0, st.heightM * PX_PER_M);
+    }
+    return true;
+  }
+
+  if (st.phase === 'LAND_SLIDE') {
+    // High Coulomb body-vs-grass friction (slide_mu = 0.72-0.85 -> ~0.3-0.6 m natural stop!)
+    const vxMs = ent.vx * WS;
+    const vyMs = ent.vy * WS;
+    const spdMs = Math.hypot(vxMs, vyMs);
+    const decelMs = st.slideMu * Math.abs(GRAVITY_MS2) * dt;
+    if (spdMs > decelMs && spdMs > 0.14 && st.phaseTimer < 0.42) {
+      const k = (spdMs - decelMs) / spdMs;
+      ent.vx *= k;
+      ent.vy *= k;
+      st.slideEmitAccum += dt;
+      if (st.slideEmitAccum >= 0.055) {
+        st.slideEmitAccum = 0;
+        st.slideEmitPending = true;
+      }
+    } else {
+      ent.vx = 0;
+      ent.vy = 0;
+      st.phase = 'RECOVER';
+      st.phaseTimer = 0;
+    }
+    ent.z = 0;
+    ent.vz = 0;
+    st.heightM = 0;
+    st.plantFootDebug = 'NORMAL';
+    return true;
+  }
+
+  // RECOVER: gradual roll & one-hand push-up back to SET (0.35-0.60 s, zero instant snap!)
+  ent.vx *= Math.pow(0.75, dt * 60);
+  ent.vy *= Math.pow(0.75, dt * 60);
+  ent.z = 0;
+  ent.vz = 0;
+  st.heightM = 0;
+  st.plantFootDebug = 'NORMAL';
+  if (st.phaseTimer >= st.recoverDur) {
+    st.phase = 'SET';
+    st.phaseTimer = 0;
+    ent.vx = 0;
+    ent.vy = 0;
+    ent.state = 0; // SN
+    return false;
+  }
+  return true;
 }
 
 export function triggerGKCatchCushion(st: GKAnimState): void {
-  st.catchCushionT = 0.14; // 0.10-0.15 s soft chest cushion
+  st.catchCushionT = 0.14;
 }
 
 export function triggerGKParryRecoil(st: GKAnimState, side: number): void {
-  st.parryRecoilT = 0.20;
+  st.parryRecoilT = 0.22;
   st.parrySide = side >= 0 ? 1 : -1;
 }
 
@@ -273,7 +427,6 @@ export function triggerGKDistributionAnim(st: GKAnimState, kind: GKDistKind, sid
   st.distKind = kind;
   st.distTimer = 0;
   st.distSide = side >= 0 ? 1 : -1;
-  st.savePhase = 'NONE';
   st.distDur =
     kind === 'SHORT_GROUND'
       ? 0.34
@@ -283,7 +436,19 @@ export function triggerGKDistributionAnim(st: GKAnimState, kind: GKDistKind, sid
           ? 0.46
           : kind === 'UNDERARM_ROLL'
             ? 0.44
-            : 0.52; // OVERARM_THROW
+            : 0.52;
+}
+
+export function formatGKDebugText(st: GKAnimState): string {
+  const rollDeg = Math.round((st.rootRollX * 180) / Math.PI);
+  const sign = rollDeg >= 0 ? '+' : '';
+  const foot =
+    st.plantFootDebug === 'LOCKED_BLUE'
+      ? 'LOCK'
+      : st.plantFootDebug === 'AIR_WHITE'
+        ? 'AIR'
+        : 'GND';
+  return `GK [${st.phase}] roll ${sign}${rollDeg}° · ${foot}`;
 }
 
 export interface GKAnimInput {
@@ -299,12 +464,9 @@ export interface GKAnimInput {
   posX: number;
   posY: number;
   posZ: number;
-  state: number; // 0=SN, 3=SDV
+  state: number;
 }
 
-/**
- * Evaluates all 17 GK biomechanics directly onto `rig` using Critically Damped Springs (0.06-0.10 s).
- */
 export function evaluateGKAnim(
   rig: PlayerVisualRig,
   st: GKAnimState,
@@ -313,34 +475,14 @@ export function evaluateGKAnim(
   const dt = clamp(inp.dt, 0, 0.05);
   const cosF = Math.cos(inp.facAng);
   const sinF = Math.sin(inp.facAng);
-  const vFwdMs = (inp.vx * cosF + inp.vy * sinF) * 0.04;
-  const vLatMs = (-inp.vx * sinF + inp.vy * cosF) * 0.04;
+  const vFwdMs = (inp.vx * cosF + inp.vy * sinF) * WS;
+  const vLatMs = (-inp.vx * sinF + inp.vy * cosF) * WS;
   const speedMs = Math.hypot(vFwdMs, vLatMs);
 
   if (st.catchCushionT > 0) st.catchCushionT = Math.max(0, st.catchCushionT - dt);
   if (st.parryRecoilT > 0) st.parryRecoilT = Math.max(0, st.parryRecoilT - dt);
   if (st.splitStepT > 0) st.splitStepT = Math.max(0, st.splitStepT - dt);
 
-  // Advance Save state machine cleanly (PUSH_OFF -> AIR_REACH -> LAND_ROLL -> RECOVER_STAND -> NONE)
-  if (st.savePhase !== 'NONE') {
-    st.saveTimer += dt;
-    if (st.savePhase === 'PUSH_OFF' && st.saveTimer >= st.pushDur) {
-      st.savePhase = 'AIR_REACH';
-      st.saveTimer = 0;
-    } else if (st.savePhase === 'AIR_REACH' && st.saveTimer >= st.airDur) {
-      st.savePhase = 'LAND_ROLL';
-      st.saveTimer = 0;
-      st.landingEmitPending = true; // shoulder/hip hits grass!
-    } else if (st.savePhase === 'LAND_ROLL' && st.saveTimer >= st.rollDur) {
-      st.savePhase = 'RECOVER_STAND';
-      st.saveTimer = 0;
-    } else if (st.savePhase === 'RECOVER_STAND' && st.saveTimer >= st.recoverDur) {
-      st.savePhase = 'NONE';
-      st.saveTimer = 0;
-    }
-  }
-
-  // Advance Distribution animation
   if (st.distKind !== 'NONE') {
     st.distTimer += dt;
     if (st.distTimer >= st.distDur) {
@@ -349,38 +491,37 @@ export function evaluateGKAnim(
     }
   }
 
-  // Default targets: Authentic Low Set Position + Non-Crossing Arc Side-Shuffle
+  // Track live predicted ball in local frame for Arm IK motion warping
+  const bDxM = (inp.ballX - inp.posX) * WS;
+  const bDzM = (inp.ballY - inp.posY) * WS;
+  const liveBallLocX = clamp(bDxM * cosF + bDzM * sinF, 0.16, 0.56);
+  const liveBallLocY = clamp(inp.ballZ * WS, 0.10, 1.45);
+  const liveBallLocZ = clamp(-bDxM * sinF + bDzM * cosF, -0.58, 0.58);
+
+  // Active Low Set Position (anti-statue micro-bounce + forefoot weight)
+  const microBounce = Math.sin(inp.animT * 5.2) * 0.015;
   let tRootRollX = 0;
   let tRootPitchZ = 0;
   let tRootOffsetY = 0;
-  let tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.125; // CoM drop 0.125 m!
+  let tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.125 + microBounce;
   let tHipZ = 0;
   let tTorsoPitch = 0.24;
   let tTorsoRoll = 0;
   let tSpineYaw = 0;
   let tPelvisYaw = 0;
 
-  let tHipLX = 0.17;
-  let tHipLZ = 0.40;
-  let tKneeLZ = -0.68;
-  let tBootLZ = 0.14; // weight forward on forefoot!
-  let tHipRX = -0.17;
-  let tHipRZ = 0.40;
-  let tKneeRZ = -0.68;
-  let tBootRZ = 0.14;
+  let tHipLX = 0.17; let tHipLZ = 0.40; let tKneeLZ = -0.68; let tBootLZ = 0.14;
+  let tHipRX = -0.17; let tHipRZ = 0.40; let tKneeRZ = -0.68; let tBootRZ = 0.14;
+  let tShLX = 0.34; let tShLZ = 0.46; let tElbL = 1.08;
+  let tShRX = -0.34; let tShRZ = 0.46; let tElbR = 1.08;
 
-  // Arms ready in front-side of waist (slight open W stance)
-  let tShLX = 0.34; let tShLZ = 0.44; let tElbL = 1.08;
-  let tShRX = -0.34; let tShRZ = 0.44; let tElbR = 1.08;
-
-  // Arc Side-Shuffle (non-crossing short lateral steps)
-  if (speedMs > 0.25 && st.savePhase === 'NONE' && st.distKind === 'NONE') {
+  // Arc Side-Shuffle (short non-crossing lateral steps)
+  if (st.phase === 'SET' && speedMs > 0.25 && st.distKind === 'NONE') {
     const rate = clamp(speedMs * 2.4, 2.2, 5.2);
     st.shufflePhase = (st.shufflePhase + rate * Math.PI * dt) % (Math.PI * 2);
     const wave = 0.5 + 0.5 * Math.sin(st.shufflePhase);
     const waveR = 0.5 - 0.5 * Math.sin(st.shufflePhase);
     const shuf = clamp(Math.abs(vLatMs) / 4.2, 0.25, 1.0);
-    // Legs strictly stay abducted (L >= 0.12, R <= -0.12) -> NEVER cross!
     tHipLX = 0.12 + 0.22 * wave * shuf;
     tHipRX = -0.12 - 0.22 * waveR * shuf;
     tKneeLZ = -0.62 - 0.18 * wave * shuf;
@@ -390,11 +531,10 @@ export function evaluateGKAnim(
     tHipZ = clamp(vLatMs * 0.008, -0.04, 0.04);
   }
 
-  // Micro Split-Step (0.03-0.05 m quick hop on striker wind-up!)
-  if (st.splitStepT > 0 && st.savePhase === 'NONE') {
+  // Micro Split-Step (0.04 m quick hop on striker wind-up)
+  if (st.phase === 'SET' && st.splitStepT > 0) {
     const u = 1 - st.splitStepT / st.splitStepDur;
-    const hop = Math.sin(u * Math.PI) * 0.042;
-    tRootOffsetY = hop;
+    tRootOffsetY = Math.sin(u * Math.PI) * 0.042;
     tHipLX = 0.22; tHipRX = -0.22;
     tKneeLZ = -0.58 - 0.18 * (u > 0.6 ? 1 : 0);
     tKneeRZ = -0.58 - 0.18 * (u > 0.6 ? 1 : 0);
@@ -412,150 +552,155 @@ export function evaluateGKAnim(
     tKneeLZ = -0.28; tKneeRZ = -0.24; tBootLZ = 0; tBootRZ = 0;
   }
 
-  // === SAVE / DIVE STATE MACHINE ===
-  if (st.savePhase !== 'NONE') {
+  // === 4-PHASE DIVE POSE ===
+  if (st.phase !== 'SET') {
     const sd = st.diveSide;
-    if (st.savePhase === 'PUSH_OFF') {
-      const u = smooth01(st.saveTimer / st.pushDur);
-      // Plant near-side leg firmly & twist hips toward ball
-      tRootRollX = sd * 0.34 * u;
-      tRootOffsetY = 0.04 * u;
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.15;
-      tPelvisYaw = sd * 0.28 * u;
-      tSpineYaw = sd * 0.18 * u;
-      tTorsoRoll = sd * 0.22 * u;
-      if (sd > 0) {
-        tHipRX = -0.42; tHipRZ = 0.56; tKneeRZ = -0.35;
-        tHipLX = 0.18; tHipLZ = -0.18; tKneeLZ = -0.82;
-      } else {
-        tHipLX = 0.42; tHipLZ = 0.56; tKneeLZ = -0.35;
-        tHipRX = -0.18; tHipRZ = -0.18; tKneeRZ = -0.82;
-      }
-      tShLX = 0.6 * u; tShRX = -0.6 * u;
-      tShLZ = 0.85 * u; tShRZ = 0.85 * u;
-      tElbL = 0.65; tElbR = 0.65;
-    } else if (st.savePhase === 'AIR_REACH') {
-      const u = smooth01(st.saveTimer / st.airDur);
-      const isFoot = st.saveType === 'FOOT_SAVE';
-      const isTop = st.saveType === 'TOP_STRETCH';
-      tRootRollX = sd * (isFoot ? 0.52 : 1.28);
-      tRootOffsetY = isFoot ? 0.12 : 0.42 + (isTop ? 0.16 : 0) * Math.sin(u * Math.PI * 0.85);
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.04;
-      tTorsoPitch = 0.05;
-      tHipLX = 0.16; tHipRX = -0.16;
-      tHipLZ = isFoot ? 0.72 : -0.14; tHipRZ = isFoot ? -0.22 : 0.16;
-      tKneeLZ = isFoot ? -0.18 : -0.28; tKneeRZ = -0.28;
-      st.diveShadowStretch = isFoot ? 0.25 : 0.85;
+    const isFoot = st.saveType === 'FOOT_SAVE';
+    const isTop = st.saveType === 'TOP_STRETCH';
+    const recoil = st.parryRecoilT > 0 ? Math.sin((st.parryRecoilT / 0.22) * Math.PI) * 0.34 : 0;
 
-      // Two-Bone Arm IK warped to local ball target!
-      const recoil = st.parryRecoilT > 0 ? Math.sin((st.parryRecoilT / 0.20) * Math.PI) * 0.28 : 0;
-      if (isTop) {
-        const topZ = sd > 0 ? -0.20 : 0.20;
-        if (sd > 0) {
-          solveTwoBoneArmIK(st.targetLocX * 0.8, 0.98, topZ - 0.12, SH_Z_L, _armIKL);
-          tShLX = _armIKL.shX; tShLZ = _armIKL.shZ - recoil; tElbL = _armIKL.elb + recoil * 0.6;
-          tShRX = -0.35; tShRZ = 2.45; tElbR = 0.22;
-        } else {
-          solveTwoBoneArmIK(st.targetLocX * 0.8, 0.98, topZ + 0.12, SH_Z_R, _armIKR);
-          tShRX = _armIKR.shX; tShRZ = _armIKR.shZ - recoil; tElbR = _armIKR.elb + recoil * 0.6;
-          tShLX = 0.35; tShLZ = 2.45; tElbL = 0.22;
-        }
-      } else if (isFoot) {
-        tShLX = 0.55; tShLZ = 1.65 - recoil; tElbL = 0.35;
-        tShRX = -0.55; tShRZ = 1.65 - recoil; tElbR = 0.35;
+    if (st.phase === 'PLANT') {
+      const u = smooth01(st.phaseTimer / st.plantDur);
+      // Deep loaded push-off stance: CoM drops -0.12 m, near knee bends deeply, hips coil toward ball
+      tRootRollX = sd * 0.28 * u;
+      tRootOffsetY = 0;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.17;
+      tPelvisYaw = sd * 0.26 * u;
+      tSpineYaw = sd * 0.16 * u;
+      tTorsoRoll = sd * 0.28 * u;
+      tTorsoPitch = 0.28;
+      if (sd > 0) {
+        tHipRX = -0.45; tHipRZ = 0.68; tKneeRZ = -0.96; tBootRZ = -0.24; // planted right push-off leg!
+        tHipLX = 0.20; tHipLZ = 0.18; tKneeLZ = -0.72;
       } else {
-        solveTwoBoneArmIK(0.46, 0.62, -0.14, SH_Z_L, _armIKL);
-        solveTwoBoneArmIK(0.46, 0.62, 0.14, SH_Z_R, _armIKR);
-        tShLX = _armIKL.shX; tShLZ = Math.max(2.15, _armIKL.shZ) - recoil; tElbL = 0.22 + recoil * 0.8;
-        tShRX = _armIKR.shX; tShRZ = Math.max(2.15, _armIKR.shZ) - recoil; tElbR = 0.22 + recoil * 0.8;
+        tHipLX = 0.45; tHipLZ = 0.68; tKneeLZ = -0.96; tBootLZ = -0.24;   // planted left push-off leg!
+        tHipRX = -0.20; tHipRZ = 0.18; tKneeRZ = -0.72;
       }
-    } else if (st.savePhase === 'LAND_ROLL') {
-      const u = clamp(st.saveTimer / st.rollDur, 0, 1);
-      const tuck = Math.sin(u * Math.PI);
-      tRootRollX = sd * (1.42 - u * 0.52);
-      tRootPitchZ = 0.24 * Math.sin(u * Math.PI * 1.2);
-      tRootOffsetY = 0.20 * (1 - u * 0.35);
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.10 - 0.06 * tuck;
-      tTorsoPitch = 0.32 * tuck;
-      tSpineYaw = sd * 0.42 * tuck;
-      tHipLX = 0.20; tHipRX = -0.20;
-      tHipLZ = 0.45 * tuck; tHipRZ = 0.35 * tuck;
-      tKneeLZ = -0.85 * tuck - 0.25; tKneeRZ = -0.78 * tuck - 0.25;
-      tShLX = 0.32; tShRX = -0.32;
-      tShLZ = 1.15 - 0.55 * u; tShRZ = 1.15 - 0.55 * u;
+      tShLX = 0.56; tShLZ = 0.92; tElbL = 0.72;
+      tShRX = -0.56; tShRZ = 0.92; tElbR = 0.72;
+      st.diveShadowStretch = 0.15 * u;
+    } else if (st.phase === 'FLIGHT') {
+      // FULL ATHLETIC DIVE ROLL: +-1.15 to +-1.38 rad + spine arch toward ball!
+      tRootRollX = sd * (isFoot ? 0.72 : isTop ? 1.38 : 1.24);
+      tRootOffsetY = isFoot ? 0.16 : 0.26;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.02;
+      tTorsoRoll = sd * (isFoot ? 0.18 : 0.34); // spinal curve/arch toward the ball!
+      tTorsoPitch = 0.04;
+      tPelvisYaw = sd * 0.18;
+      tSpineYaw = -sd * 0.14;
+      // Dynamic athletic legs: push-off leg EXTENDS straight, trailing leg TUCKS toward chest!
+      if (sd > 0) {
+        tHipRX = -0.18; tHipRZ = -0.14; tKneeRZ = -0.12; tBootRZ = -0.34; // extended push leg
+        tHipLX = 0.28; tHipLZ = 0.80; tKneeLZ = -1.24; tBootLZ = -0.18;   // tucked chest leg
+      } else {
+        tHipLX = 0.18; tHipLZ = -0.14; tKneeLZ = -0.12; tBootLZ = -0.34;  // extended push leg
+        tHipRX = -0.28; tHipRZ = 0.80; tKneeRZ = -1.24; tBootRZ = -0.18;  // tucked chest leg
+      }
+
+      // Two-Bone Arm IK warped to predicted ball position (0.05 s spring!)
+      const bX = Math.max(st.targetLocX, liveBallLocX * 0.45 + st.targetLocX * 0.55);
+      const bY = clamp(st.targetLocY * 0.5 + liveBallLocY * 0.5, 0.25, 1.35);
+      const bZ = clamp(liveBallLocZ * 0.5 + st.targetLocZ * 0.5, -0.52, 0.52);
+      if (isTop) {
+        // 1 Top-Hand reaching high corner; lower arm balances
+        if (sd > 0) {
+          solveTwoBoneArmIK(bX * 0.78, Math.max(0.85, bY), -0.22, SH_Z_L, _armIKL);
+          tShLX = _armIKL.shX; tShLZ = _armIKL.shZ - recoil; tElbL = clamp(_armIKL.elb + recoil * 0.9, 0.22, 1.4);
+          tShRX = -0.45; tShRZ = 2.15; tElbR = 0.42;
+        } else {
+          solveTwoBoneArmIK(bX * 0.78, Math.max(0.85, bY), 0.22, SH_Z_R, _armIKR);
+          tShRX = _armIKR.shX; tShRZ = _armIKR.shZ - recoil; tElbR = clamp(_armIKR.elb + recoil * 0.9, 0.22, 1.4);
+          tShLX = 0.45; tShLZ = 2.15; tElbL = 0.42;
+        }
+      } else {
+        // 2-hand W-shape reach with natural slight elbow bend (never rigid straight!)
+        solveTwoBoneArmIK(bX * 0.9, clamp(bY * 0.72, 0.35, 0.92), clamp(bZ - 0.13, -0.52, 0.15), SH_Z_L, _armIKL);
+        solveTwoBoneArmIK(bX * 0.9, clamp(bY * 0.72, 0.35, 0.92), clamp(bZ + 0.13, -0.15, 0.52), SH_Z_R, _armIKR);
+        tShLX = _armIKL.shX; tShLZ = Math.max(1.95, _armIKL.shZ) - recoil; tElbL = clamp(_armIKL.elb + 0.16 + recoil, 0.28, 1.5);
+        tShRX = _armIKR.shX; tShRZ = Math.max(1.95, _armIKR.shZ) - recoil; tElbR = clamp(_armIKR.elb + 0.16 + recoil, 0.28, 1.5);
+      }
+      st.diveShadowStretch = isFoot ? 0.35 : 0.95;
+    } else if (st.phase === 'LAND_SLIDE') {
+      // Shoulder/hip hits grass -> natural tuck roll absorbing friction slide
+      tRootRollX = sd * 1.42;
+      tRootPitchZ = 0.20;
+      tRootOffsetY = 0.22;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.14;
+      tTorsoPitch = 0.30;
+      tSpineYaw = sd * 0.38;
+      tHipLX = 0.22; tHipRX = -0.22;
+      tHipLZ = 0.48; tHipRZ = 0.40;
+      tKneeLZ = -0.92; tKneeRZ = -0.84;
+      tShLX = 0.34; tShRX = -0.34;
+      tShLZ = 1.05; tShRZ = 1.05;
       tElbL = 1.15; tElbR = 1.15;
-      st.diveShadowStretch = 0.48 * (1 - u);
+      st.diveShadowStretch = 0.62;
     } else {
-      const u = smooth01(st.saveTimer / st.recoverDur);
+      // RECOVER (0.35-0.60 s): push up with one hand & rise progressively into SET!
+      const u = smooth01(st.phaseTimer / st.recoverDur);
       const inv = 1 - u;
-      tRootRollX = sd * 0.90 * inv;
-      tRootOffsetY = 0.13 * inv;
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.125 - 0.12 * inv;
-      tTorsoPitch = 0.24 + 0.36 * inv;
-      tKneeLZ = -0.68 - 0.42 * inv; tKneeRZ = -0.68 - 0.36 * inv;
-      tShLZ = 0.44 + 0.42 * inv; tShRZ = 0.44 + 0.42 * inv;
-      tElbL = 1.08 - 0.3 * inv; tElbR = 1.08 - 0.3 * inv;
-      st.diveShadowStretch = 0;
+      tRootRollX = sd * 1.15 * inv;
+      tRootOffsetY = 0.18 * inv;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.125 - 0.16 * inv;
+      tTorsoPitch = 0.24 + 0.42 * inv;
+      tKneeLZ = -0.68 - 0.48 * inv; tKneeRZ = -0.68 - 0.36 * inv;
+      // Push-up hand presses down cleanly onto grass while other arm balances
+      if (sd > 0) {
+        tShRX = -0.58 * inv - 0.34 * u; tShRZ = 0.92 * inv + 0.46 * u; tElbR = 0.42 * inv + 1.08 * u;
+        tShLX = 0.34; tShLZ = 0.46; tElbL = 1.08;
+      } else {
+        tShLX = 0.58 * inv + 0.34 * u; tShLZ = 0.92 * inv + 0.46 * u; tElbL = 0.42 * inv + 1.08 * u;
+        tShRX = -0.34; tShRZ = 0.46; tElbR = 1.08;
+      }
+      st.diveShadowStretch = 0.35 * inv;
     }
   } else {
-    st.diveShadowStretch = st.diveShadowStretch * Math.exp(-12 * dt);
+    st.diveShadowStretch *= Math.exp(-12 * dt);
   }
 
-  // === DISTRIBUTION ANIMATIONS (KICKING & THROWING) ===
+  // === DISTRIBUTION ANIMATIONS ===
   if (st.distKind !== 'NONE') {
     const u = clamp(st.distTimer / Math.max(0.1, st.distDur), 0, 1);
     if (st.distKind === 'SHORT_GROUND') {
       const s = Math.sin(u * Math.PI);
       tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.04;
-      tTorsoPitch = 0.10 * s;
-      tSpineYaw = 0.36 * s;
+      tTorsoPitch = 0.10 * s; tSpineYaw = 0.36 * s;
       tHipLX = 0.12 * s; tHipLZ = -0.22 * s; tKneeLZ = -0.28 * s;
       tHipRX = -0.26 * s; tHipRZ = (u < 0.26 ? -0.45 * (u / 0.26) : 0.85 * Math.sin(((u - 0.26) / 0.74) * Math.PI));
       tKneeRZ = -0.24; tBootRZ = -0.14 * s;
     } else if (st.distKind === 'GOAL_KICK') {
       const s = Math.sin(u * Math.PI);
       tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.07;
-      tTorsoPitch = -0.20 * s;
-      tTorsoRoll = -0.18 * s;
-      tSpineYaw = 0.44 * s;
+      tTorsoPitch = -0.20 * s; tTorsoRoll = -0.18 * s; tSpineYaw = 0.44 * s;
       tHipLX = 0.35 * s; tHipLZ = -0.32 * s; tKneeLZ = -0.40 * s;
       tHipRZ = u < 0.36 ? -1.15 * (u / 0.36) : 1.52 * Math.sin(((u - 0.36) / 0.64) * Math.PI);
-      tKneeRZ = u < 0.36 ? -1.45 * (u / 0.36) : -0.18;
-      tBootRZ = -0.44 * s;
+      tKneeRZ = u < 0.36 ? -1.45 * (u / 0.36) : -0.18; tBootRZ = -0.44 * s;
       tShLX = 0.68 * s; tShLZ = 0.92 * s;
     } else if (st.distKind === 'PUNT_VOLLEY') {
       const drop = smooth01(u / 0.42);
       const kick = u > 0.32 ? Math.sin(((u - 0.32) / 0.68) * Math.PI) : 0;
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.03;
-      tTorsoPitch = -0.18 * kick;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.03; tTorsoPitch = -0.18 * kick;
       tShLX = 0.24; tShRX = -0.24;
-      tShLZ = 1.05 * (1 - kick * 0.55) - 0.22 * drop;
-      tShRZ = 1.05 * (1 - kick * 0.55) - 0.22 * drop;
+      tShLZ = 1.05 * (1 - kick * 0.55) - 0.22 * drop; tShRZ = 1.05 * (1 - kick * 0.55) - 0.22 * drop;
       tElbL = 0.65; tElbR = 0.65;
       tHipRZ = kick * 1.48; tKneeRZ = -0.16 * kick; tBootRZ = -0.46 * kick;
     } else if (st.distKind === 'UNDERARM_ROLL') {
       const s = Math.sin(u * Math.PI);
-      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.26 * s;
-      tTorsoPitch = 0.46 * s;
+      tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.26 * s; tTorsoPitch = 0.46 * s;
       tHipLX = 0.14; tHipLZ = 0.68 * s; tKneeLZ = -0.82 * s;
       tHipRX = -0.12; tHipRZ = -0.45 * s; tKneeRZ = -0.62 * s;
-      tShRX = -0.16;
-      tShRZ = u < 0.42 ? -0.95 * (u / 0.42) : 0.85 * ((u - 0.42) / 0.58);
-      tElbR = 0.12;
-      tShLX = 0.42 * s; tShLZ = 0.25;
+      tShRX = -0.16; tShRZ = u < 0.42 ? -0.95 * (u / 0.42) : 0.85 * ((u - 0.42) / 0.58);
+      tElbR = 0.12; tShLX = 0.42 * s; tShLZ = 0.25;
     } else {
       const wind = u < 0.45 ? smooth01(u / 0.45) : 0;
       const whip = u >= 0.45 ? smooth01((u - 0.45) / 0.55) : 0;
       tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.06;
       tHipLX = 0.18; tHipLZ = 0.46; tKneeLZ = -0.42;
       tHipRX = -0.14; tHipRZ = -0.34 + whip * 0.82; tKneeRZ = -0.36;
-      tSpineYaw = -0.58 * wind + 0.52 * whip;
-      tPelvisYaw = -0.26 * wind + 0.28 * whip;
+      tSpineYaw = -0.58 * wind + 0.52 * whip; tPelvisYaw = -0.26 * wind + 0.28 * whip;
       tTorsoPitch = -0.14 * wind + 0.24 * whip;
-      tShRX = -0.52;
-      tShRZ = u < 0.45 ? -0.55 * wind + 1.85 * wind : 2.35 * (1 - whip * 0.55) + 0.55 * whip;
-      tElbR = u < 0.45 ? 0.42 : 0.14 + 0.48 * whip;
-      tShLX = 0.58; tShLZ = 0.65 - 0.35 * whip;
+      tShRX = -0.52; tShRZ = u < 0.45 ? -0.55 * wind + 1.85 * wind : 2.35 * (1 - whip * 0.55) + 0.55 * whip;
+      tElbR = u < 0.45 ? 0.42 : 0.14 + 0.48 * whip; tShLX = 0.58; tShLZ = 0.65 - 0.35 * whip;
     }
   }
 
@@ -565,10 +710,10 @@ export function evaluateGKAnim(
   const tHeadPitch = clamp((inp.ballZ - 26) * 0.006 - tTorsoPitch * 0.55, -0.36, 0.42);
   const tHeadRoll = clamp(-(tTorsoRoll + tRootRollX * 0.25) * 0.65, -0.24, 0.24);
 
-  // Critically Damped Springs (halflife 0.06-0.10 s)
-  const hRoot = st.savePhase === 'RECOVER_STAND' ? 0.095 : 0.072;
-  const hArm = st.savePhase === 'AIR_REACH' || st.distKind === 'OVERARM_THROW' ? 0.060 : 0.078;
-  const hBody = 0.078;
+  // Critically Damped Springs (halflife = 0.05 s for flight Arm IK, 0.075-0.095 s body/recovery)
+  const hRoot = st.phase === 'RECOVER' ? 0.095 : st.phase === 'FLIGHT' ? 0.062 : 0.075;
+  const hArm = st.phase === 'FLIGHT' ? 0.050 : st.distKind === 'OVERARM_THROW' ? 0.058 : 0.075;
+  const hBody = 0.076;
 
   stepSpring(st.rootRollX, st.rootRollXVel, tRootRollX, hRoot, dt, _sp); st.rootRollX = _sp[0]; st.rootRollXVel = _sp[1];
   stepSpring(st.rootPitchZ, st.rootPitchZVel, tRootPitchZ, hRoot, dt, _sp); st.rootPitchZ = _sp[0]; st.rootPitchZVel = _sp[1];
@@ -596,11 +741,10 @@ export function evaluateGKAnim(
   stepSpring(st.kneeRZ, st.kneeRZVel, tKneeRZ, hBody, dt, _sp); st.kneeRZ = _sp[0]; st.kneeRZVel = _sp[1];
   stepSpring(st.bootRZ, st.bootRZVel, tBootRZ, hBody, dt, _sp); st.bootRZ = _sp[0]; st.bootRZVel = _sp[1];
 
-  stepSpring(st.headYaw, st.headYawVel, tHeadYaw, 0.072, dt, _sp); st.headYaw = _sp[0]; st.headYawVel = _sp[1];
-  stepSpring(st.headPitch, st.headPitchVel, tHeadPitch, 0.075, dt, _sp); st.headPitch = _sp[0]; st.headPitchVel = _sp[1];
-  stepSpring(st.headRoll, st.headRollVel, tHeadRoll, 0.080, dt, _sp); st.headRoll = _sp[0]; st.headRollVel = _sp[1];
+  stepSpring(st.headYaw, st.headYawVel, tHeadYaw, 0.068, dt, _sp); st.headYaw = _sp[0]; st.headYawVel = _sp[1];
+  stepSpring(st.headPitch, st.headPitchVel, tHeadPitch, 0.072, dt, _sp); st.headPitch = _sp[0]; st.headPitchVel = _sp[1];
+  stepSpring(st.headRoll, st.headRollVel, tHeadRoll, 0.078, dt, _sp); st.headRoll = _sp[0]; st.headRollVel = _sp[1];
 
-  // Apply directly to characterRig
   rig.hipPivot.position.set(0, st.hipY, st.hipZ);
   rig.hipPivot.rotation.set(0, 0, 0);
   rig.pelvisGroup.rotation.set(0, st.pelvisYaw, 0);

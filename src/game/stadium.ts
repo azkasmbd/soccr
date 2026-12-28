@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GoalNetCloth } from './netCloth';
 import { FW, FH, GD, GH, GW, HH, PBH, PBT } from './physics';
 import { C, type ShadowQuality, type StadiumMood, type TextureDetail } from './types';
 
@@ -45,6 +46,8 @@ export interface StadiumBundle {
   applyGraphics: (opts: StadiumGraphicsOptions) => void;
   applyBetaVisuals: (opts: StadiumBetaVisualOptions) => void;
   flashGoal: (colorHex: number) => void;
+  stepNetCloth: (dt: number, t: number, ballX: number, ballY: number, ballZ: number, ballVx: number, ballVy: number, ballVz: number, ballR: number) => void;
+  pulseGoalNet: (goalIdx: 0 | 1, wx: number, wy: number, wz: number, dirX: number, strength: number) => void;
   updateAtmosphere: (t: number, cheer: number) => void;
   updateOcclusion: (camX: number, camY: number, camZ: number, targetX: number, targetZ: number, camPreset: string) => void;
 }
@@ -779,6 +782,7 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
   });
   const netMeshes: [THREE.Mesh, THREE.Mesh] = [null!, null!];
   const netBasePos: [Float32Array, Float32Array] = [null!, null!];
+  const goalCloths: [GoalNetCloth, GoalNetCloth] = [null!, null!];
 
   for (let si = 0; si < 2; si++) {
     const gx = si ? FW * WS * 0.5 : -FW * WS * 0.5;
@@ -811,24 +815,10 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     sR.position.set(gx + dOut * gd, gh / 2, gw / 2);
     scene.add(sL, sR);
 
-    const backGeo = new THREE.PlaneGeometry(gw, gh, 12, 6);
-    backGeo.rotateY(Math.PI / 2);
-    const backMesh = new THREE.Mesh(backGeo, netMat);
-    backMesh.position.set(gx + dOut * gd, gh / 2, 0);
-    scene.add(backMesh);
-    netMeshes[si] = backMesh;
-    netBasePos[si] = new Float32Array(backGeo.attributes.position.array);
-
-    const topGeo = new THREE.PlaneGeometry(gd, gw, 5, 10);
-    topGeo.rotateX(Math.PI / 2);
-    const topMesh = new THREE.Mesh(topGeo, netMat);
-    topMesh.position.set(gx + (dOut * gd) / 2, gh, 0);
-    const sideGeo = new THREE.PlaneGeometry(gd, gh, 5, 4);
-    const side1 = new THREE.Mesh(sideGeo, netMat);
-    side1.position.set(gx + (dOut * gd) / 2, gh / 2, -gw / 2);
-    const side2 = new THREE.Mesh(sideGeo, netMat);
-    side2.position.set(gx + (dOut * gd) / 2, gh / 2, gw / 2);
-    scene.add(topMesh, side1, side2);
+    const clothGoal = new GoalNetCloth(gx, dOut, gw, gh, gd, netMat, scene);
+    goalCloths[si] = clothGoal;
+    netMeshes[si] = clothGoal.backMesh;
+    netBasePos[si] = clothGoal.backRestPos;
   }
 
   const applyMood = (mood: StadiumMood) => {
@@ -1081,6 +1071,13 @@ export function buildStadium(scene: THREE.Scene, maxAniso: number, isSoftwareGl:
     applyGraphics,
     applyBetaVisuals,
     flashGoal,
+    stepNetCloth: (dt, t, bx, by, bz, bvx, bvy, bvz, ballR) => {
+      goalCloths[0]?.step(dt, t, bx, by, bz, bvx, bvy, bvz, ballR);
+      goalCloths[1]?.step(dt, t, bx, by, bz, bvx, bvy, bvz, ballR);
+    },
+    pulseGoalNet: (goalIdx, wx, wy, wz, dirX, strength) => {
+      goalCloths[goalIdx]?.pulse(wx, wy, wz, dirX, strength);
+    },
     updateAtmosphere,
     updateOcclusion,
   };

@@ -32,10 +32,12 @@ import {
 import {
   createGKAnimState,
   evaluateGKAnim,
+  formatGKDebugText,
   resetGKAnimState,
+  startGKDivePhysics,
+  stepGKSavePhysics,
   triggerGKCatchCushion,
   triggerGKDistributionAnim,
-  triggerGKDiveAnim,
   triggerGKParryRecoil,
   triggerGKSplitStep,
   type GKAnimState,
@@ -235,6 +237,7 @@ interface PlayerEnt extends SimpleActor {
   pvx: number;
   pvy: number;
   st: number;
+  stExhausted: boolean;
   state: number;
   sT: number;
   tCd: number;
@@ -427,6 +430,8 @@ export class ApexPitchEngine {
   private fc26WasReplay = false;
   private gkAnimStates: [GKAnimState, GKAnimState] = [createGKAnimState(), createGKAnimState()];
   private gkSplitArmed: [boolean, boolean] = [true, true];
+  private gkBootMats: Array<[THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] | null> = [null, null];
+  private gkDebugEls: [HTMLDivElement | null, HTMLDivElement | null] = [null, null];
   private _fc26Extra: FC26ExtraContext = { trapT: 0, isSkill: false, isPushed: false, ballLocalX: 0.72, ballLocalY: 0, ballLocalZ: 0 };
   private siBall: SIBallState = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
 
@@ -519,6 +524,8 @@ export class ApexPitchEngine {
   private nps: { el: HTMLDivElement; n: HTMLSpanElement; o: HTMLSpanElement; lt: string; lo: number; vis: boolean; act: boolean; tx: number; ty: number }[] = [];
   private shBar!: HTMLDivElement;
   private shFill!: HTMLDivElement;
+  private stBar!: HTMLDivElement;
+  private stFill!: HTMLDivElement;
   private shSweet!: HTMLDivElement;
   private lastSweetKey = '';
   private radar: PitchRadar | null = null;
@@ -852,7 +859,7 @@ export class ApexPitchEngine {
         ovr: ovrOf(r, r.role),
         x: HW, y: HH, z: 0, px: HW, py: HH, pz: 0,
         vx: 0, vy: 0, vz: 0, pvx: 0, pvy: 0,
-        fac: tm ? Math.PI : 0, st: 100, state: SN, sT: 0, tCd: 0, tBF: false, tHT: -1,
+        fac: tm ? Math.PI : 0, st: 100, stExhausted: false, state: SN, sT: 0, tCd: 0, tBF: false, tHT: -1,
         chT: 0, isCh: false, chB: false, str: Math.random() * 6.28, kA: 0, kDir: 1,
         bicT: 0, hP: 0, hR: 0, hVP: 0, hVR: 0, hdP: 0, hdR: 0, hdVP: 0, hdVR: 0,
         kdT: 0, yl: 0, off: false, aiP: 0, aiR: 0, aiW: 0, aiWT: -1, aiWK: 'G', aiHold: 0, tX: HW, tY: HH,
@@ -946,6 +953,18 @@ export class ApexPitchEngine {
     this.rigs = this.pl.map((p) =>
       buildPlayerRig(this.charAssets, this.teamO(p.tm), p.num, p.ix === 0, p.sk, p.hr, p.hs, this.scene, maxAniso),
     );
+    // Dedicated boot materials for the 2 GKs only (used for PLANT=blue / FLIGHT=white debug)
+    for (let tm = 0; tm < 2; tm++) {
+      const gkRig = this.rigs[tm * TS];
+      if (!gkRig) continue;
+      const mL = this.charAssets.bootMat.clone();
+      const mR = this.charAssets.bootMat.clone();
+      const meshL = gkRig.bootL.children[0] as THREE.Mesh | undefined;
+      const meshR = gkRig.bootR.children[0] as THREE.Mesh | undefined;
+      if (meshL) meshL.material = mL;
+      if (meshR) meshR.material = mR;
+      this.gkBootMats[tm] = [mL, mR];
+    }
 
     // Ball with crisp 512x256 panel diffuse + linear seam bump relief
     const ballMaps = createBallMaps(maxAniso);
@@ -1105,7 +1124,26 @@ export class ApexPitchEngine {
     this.overlayEl.appendChild(this.shBar);
     this.shBar.style.overflow = 'visible';
     this.shBar.appendChild(this.shZoneLabelEl);
+    this.stBar = document.createElement('div');
+    this.stBar.style.cssText =
+      'position:absolute;left:0;top:0;will-change:transform;pointer-events:none;display:none;' +
+      'width:68px;height:4px;background:rgba(7,13,22,0.9);border:1px solid rgba(255,255,255,0.45);' +
+      'overflow:hidden;z-index:5;clip-path:polygon(2px 0,100% 0,calc(100% - 2px) 100%,0 100%);';
+    this.stFill = document.createElement('div');
+    this.stFill.style.cssText = 'height:100%;width:100%;background:#34d399;transition:background-color 120ms ease;';
+    this.stBar.appendChild(this.stFill);
+    this.overlayEl.appendChild(this.stBar);
     this.lastSweetKey = '';
+    for (let tm = 0; tm < 2; tm++) {
+      const el = document.createElement('div');
+      el.style.cssText =
+        'position:absolute;left:0;top:0;display:none;pointer-events:none;z-index:7;' +
+        'font:700 10px ui-monospace,SFMono-Regular,Menlo,monospace;' +
+        'padding:2px 6px;border-radius:3px;white-space:nowrap;' +
+        'background:rgba(6,12,21,0.86);border:1px solid rgba(56,189,248,0.6);color:#e2e8f0;';
+      this.overlayEl.appendChild(el);
+      this.gkDebugEls[tm] = el;
+    }
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -1701,6 +1739,7 @@ export class ApexPitchEngine {
       this.teamsBackup = null;
     }
     this.shBar.style.display = 'none';
+    if (this.stBar) this.stBar.style.display = 'none';
     this.nps.forEach((n) => { n.el.style.display = 'none'; n.vis = false; });
     this.targetRing.visible = false;
     this.aimDropLine.visible = false;
@@ -1789,7 +1828,9 @@ export class ApexPitchEngine {
     for (let i = 0; i < TP; i++) {
       this.pl[i].yl = 0;
       this.pl[i].off = false;
-      this.pl[i].st = 100 * pSt(this.pl[i].phy);
+      this.pl[i].st = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics ? 100 : 100 * pSt(this.pl[i].phy);
+      this.pl[i].stExhausted = false;
+      if (this.siStates[i]) this.siStates[i].stamina = this.pl[i].st;
       this.pl[i].celT = 0;
     }
     this.resetMatchStats();
@@ -2142,6 +2183,7 @@ export class ApexPitchEngine {
     if (this.M.mode !== 'ONLINE') cpI(this.lInp[1], this.sInp[1]);
 
     if (this.M.ph === 'KICKOFF' || this.M.ph === 'SET_PIECE') {
+      this.tickPassiveStaminaRecovery(dt, true);
       this.stepSP(dt); this.updCam(dt); this.recR(); return;
     }
 
@@ -2171,6 +2213,7 @@ export class ApexPitchEngine {
 
     this.stepAutoSw(dt);
     this.stepCtrls(dt);
+    this.tickPassiveStaminaRecovery(dt, false);
     this.stepPlCol(dt);
     this.stepBall(dt, true);
     this.updatePassGuide();
@@ -2886,21 +2929,24 @@ export class ApexPitchEngine {
     const dM = pSt(p.dri);
     const phM = pSt(p.phy);
     const mov = mx * mx + my * my > 0.04;
-    const sMax = pp.stMax * phM;
     const siCfg = normalizeSiPhysicsConfig(this.cfg);
+    const sMax = siCfg.betaSiPhysics ? 100 : pp.stMax * phM;
+    if (p.st <= 0.25) p.stExhausted = true;
+    else if (p.st >= 15) p.stExhausted = false;
     let sp = false;
     let tiredSp = false;
     if (this.M.mode === 'PRACTICE') {
       p.st = sMax;
+      p.stExhausted = false;
       if (wSp && mov) sp = true;
-    } else if (wSp && mov && p.st >= 0.8) {
+    } else if (wSp && mov && !p.stExhausted && p.st > 0.25) {
       sp = true;
       if (!siCfg.betaSiPhysics) p.st = Math.max(0, p.st - pp.stDrain * dt);
     } else if (wSp && mov) {
       tiredSp = true;
-      if (!siCfg.betaSiPhysics) p.st = Math.min(sMax, p.st + pp.stReg * 0.45 * phM * dt);
+      if (!siCfg.betaSiPhysics) p.st = Math.min(sMax, p.st + Math.max(7.5, pp.stReg * 0.35 * phM) * dt);
     } else if (!siCfg.betaSiPhysics) {
-      p.st = Math.min(sMax, p.st + pp.stReg * phM * dt);
+      p.st = Math.min(sMax, p.st + Math.max(12.0, pp.stReg * 0.55 * phM) * dt);
     }
     const wScale = resolveEffectiveWeight(this.cfg);
     let mxS = tiredSp
@@ -2941,6 +2987,8 @@ export class ApexPitchEngine {
       p.vy = siSt.vy * SI_PX_PER_M;
       p.fac = siSt.yaw;
       p.st = this.M.mode === 'PRACTICE' ? sMax : clamp(siSt.stamina, 0, sMax);
+      if (p.st <= 0.25) p.stExhausted = true;
+      else if (p.st >= 15) p.stExhausted = false;
       resSpd = Math.hypot(p.vx, p.vy);
       mxS = siPm.sprint_speed_ms * siPaceMult * 1.16 * SI_PX_PER_M;
     } else {
@@ -3281,26 +3329,35 @@ export class ApexPitchEngine {
     this.burst(p.x, p.y, 2, 10, 65, 38, 0.4, 3.0, 0x22c55e, 0);
   }
 
-  private gkDive(gk: PlayerEnt, dy: number, diveSpd: number): void {
-    gk.state = SDV; gk.sT = 0.44;
+  private gkDive(gk: PlayerEnt, dy: number, diveSpd: number, interceptYOverride?: number): void {
+    gk.state = SDV;
+    gk.sT = 1.25; // safety ceiling; real transition handled by 4-phase physics
     gk.gkD = dy >= 0 ? 1 : -1;
     gk.gkSaveType = classifyGKSaveType(this.bl.z, dy, Math.abs(this.bl.x - this.ownGX(gk.tm)));
-    gk.vy = gk.gkD * Math.min(diveSpd, 90 + Math.abs(dy) * 3.1);
-    gk.vx *= 0.22;
-    gk.z = gk.gkSaveType === 'TOP_STRETCH' ? 14 : gk.gkSaveType === 'FOOT_SAVE' ? 0 : 7;
-    gk.vz = gk.gkSaveType === 'TOP_STRETCH' ? 158 : gk.gkSaveType === 'FOOT_SAVE' ? 28 : 122;
-    const dxM = (this.bl.x - gk.x) * WS;
-    const dzM = (this.bl.y - gk.y) * WS;
-    const cF = Math.cos(gk.fac);
-    const sF = Math.sin(gk.fac);
-    triggerGKDiveAnim(
-      this.gkAnimStates[gk.tm],
-      gk.gkD,
-      gk.gkSaveType,
-      dxM * cF + dzM * sF,
-      Math.max(0.05, this.bl.z * WS),
-      -dxM * sF + dzM * cF,
-    );
+    const siCfgGk = normalizeSiPhysicsConfig(this.cfg);
+    if (siCfgGk.betaSiPhysics) {
+      // STRICT 4-PHASE PHYSICS: start in PLANT phase (vx=vy=0, zero instant slide!)
+      gk.vx = 0; gk.vy = 0; gk.vz = 0; gk.z = 0;
+      const targetYpx = interceptYOverride !== undefined ? interceptYOverride : gk.y + dy;
+      startGKDivePhysics(
+        this.gkAnimStates[gk.tm],
+        gk.x,
+        gk.y,
+        gk.fac,
+        gk.gkD,
+        gk.gkSaveType,
+        this.bl.x,
+        targetYpx,
+        this.bl.z,
+        diveSpd,
+        siCfgGk.siSurface,
+      );
+    } else {
+      gk.vy = gk.gkD * Math.min(diveSpd, 90 + Math.abs(dy) * 3.1);
+      gk.vx *= 0.22;
+      gk.z = gk.gkSaveType === 'TOP_STRETCH' ? 14 : gk.gkSaveType === 'FOOT_SAVE' ? 0 : 7;
+      gk.vz = gk.gkSaveType === 'TOP_STRETCH' ? 158 : gk.gkSaveType === 'FOOT_SAVE' ? 28 : 122;
+    }
   }
 
   private outAI(p: PlayerEnt, dt: number): void {
@@ -3638,7 +3695,7 @@ export class ApexPitchEngine {
       gk.gkR += dt;
       if (gk.gkR >= prof.reactDelay) {
         gk.gkR = 0;
-        this.gkDive(gk, plan.diveDeltaY, prof.diveSpeed);
+        this.gkDive(gk, plan.diveDeltaY, prof.diveSpeed, plan.targetY);
         return;
       }
     } else {
@@ -3713,7 +3770,8 @@ export class ApexPitchEngine {
     if (p.knockOnCd > 0) p.knockOnCd = Math.max(0, p.knockOnCd - dt);
     if (p.kA <= 0 && !p.isCh && p.kickStyle !== 'NONE') p.kickStyle = 'NONE';
     if (p.state === SN && p.parT <= 0 && p.gkSaveType !== 'NONE') p.gkSaveType = 'NONE';
-    if (p.z > 0 || p.vz !== 0) { p.vz -= 680 * dt; p.z += p.vz * dt; if (p.z <= 0) { p.z = 0; p.vz = 0; } }
+    const _skipGkGrav = p.ix === 0 && p.state === SDV && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics && this.gkAnimStates[p.tm].phase !== 'SET';
+    if (!_skipGkGrav && (p.z > 0 || p.vz !== 0)) { p.vz -= 680 * dt; p.z += p.vz * dt; if (p.z <= 0) { p.z = 0; p.vz = 0; } }
   }
 
   private stepPlOnly(dt: number): void {
@@ -3737,8 +3795,13 @@ export class ApexPitchEngine {
         p.sT -= dt; p.vx *= Math.pow(0.955, dt * 60); p.vy *= Math.pow(0.955, dt * 60);
         if (p.sT <= 0) p.state = SN;
       } else if (p.state === SDV) {
-        p.sT -= dt; p.vx *= 0.92; p.vy *= 0.95;
-        if (p.sT <= 0) p.state = SN;
+        if (p.ix === 0 && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics && this.gkAnimStates[p.tm].phase !== 'SET') {
+          const active = stepGKSavePhysics(p, this.gkAnimStates[p.tm], dt);
+          if (!active) p.state = SN;
+        } else {
+          p.sT -= dt; p.vx *= 0.92; p.vy *= 0.95;
+          if (p.sT <= 0) p.state = SN;
+        }
       } else if (p.state === SKN) {
         p.sT -= dt; p.vx *= 0.88; p.vy *= 0.88;
         if (p.sT <= 0) { p.state = SN; p.hVP = -10; }
@@ -4054,6 +4117,7 @@ export class ApexPitchEngine {
           this.bl.vy *= netKeep;
           this.bl.vz *= 0.25;
           this.nRL = 1;
+          this.stadium.pulseGoalNet(0, wx(this.bl.x), Math.max(0.15, wy(this.bl.z)), wz(this.bl.y), -1, Math.min(3.5, Math.abs(this.bl.vx) * 0.008));
           if (!this.lastNetSwishL) { this.lastNetSwishL = true; SFX.netSwish(); }
         }
         if (this.bl.y < GT + 11) { this.bl.y = GT + 11; if (this.bl.vy < 0) this.bl.vy = Math.abs(this.bl.vy) * netKeep; }
@@ -4066,6 +4130,7 @@ export class ApexPitchEngine {
           this.bl.vy *= netKeep;
           this.bl.vz *= 0.25;
           this.nRR = 1;
+          this.stadium.pulseGoalNet(1, wx(this.bl.x), Math.max(0.15, wy(this.bl.z)), wz(this.bl.y), 1, Math.min(3.5, Math.abs(this.bl.vx) * 0.008));
           if (!this.lastNetSwishR) { this.lastNetSwishR = true; SFX.netSwish(); }
         }
         if (this.bl.y < GT + 11) { this.bl.y = GT + 11; if (this.bl.vy < 0) this.bl.vy = Math.abs(this.bl.vy) * netKeep; }
@@ -4731,6 +4796,19 @@ export class ApexPitchEngine {
     this.pushHud();
   }
 
+  private tickPassiveStaminaRecovery(dt: number, forceAll: boolean): void {
+    const siOn = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) continue;
+      if (!forceAll && p.state === SN && p.frz <= 0) continue;
+      const maxSt = siOn ? 100 : C.pl.stMax * pSt(p.phy);
+      p.st = Math.min(maxSt, p.st + (forceAll ? 12.0 : 8.5) * dt);
+      if (p.st >= 15) p.stExhausted = false;
+      if (this.siStates[i]) this.siStates[i].stamina = Math.min(100, p.st);
+    }
+  }
+
   private endHalf(): void {
     SFX.whistle('t');
     const report = this.buildCurrentMatchReport();
@@ -4745,6 +4823,12 @@ export class ApexPitchEngine {
         progress01: 0.5,
       });
       this.M.hf = 2; this.M.clk = 0; this.M.ijA = false; this.M.swp = true; this.M.ph = 'HALFTIME';
+      const _siH = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+      for (let i = 0; i < TP; i++) {
+        this.pl[i].st = _siH ? 100 : C.pl.stMax * pSt(this.pl[i].phy);
+        this.pl[i].stExhausted = false;
+        if (this.siStates[i]) this.siStates[i].stamina = Math.min(100, this.pl[i].st);
+      }
       this.nextPredictionAt = Math.max(22, this.cfg.halfDur * 0.25);
       COMMENTATOR.say('halftime', {
         homeTeam: this.teamO(0).name,
@@ -5975,8 +6059,20 @@ export class ApexPitchEngine {
       else if (this.cfg.mood === 'Day') this.stadium.sun.position.set(fx + 24, 46, fz + 18);
       else this.stadium.sun.position.set(fx + 16, 44, fz + 22);
     }
-    if (rL > 0.005 || this.pNL > 0.005) { this.updateNet(0, rL); this.pNL = rL; }
-    if (rR > 0.005 || this.pNR > 0.005) { this.updateNet(1, rR); this.pNR = rR; }
+    if (rL > 0.005 && isR) this.stadium.pulseGoalNet(0, wx(bx), Math.max(0.2, wy(bz)), wz(by), -1, rL * 1.4);
+    if (rR > 0.005 && isR) this.stadium.pulseGoalNet(1, wx(bx), Math.max(0.2, wy(bz)), wz(by), 1, rR * 1.4);
+    this.pNL = rL; this.pNR = rR;
+    this.stadium.stepNetCloth(
+      this.fc26AnimDt > 0 ? this.fc26AnimDt : FDT,
+      this.M.t,
+      wx(bx),
+      Math.max(0.12, wy(bz) + (typeof REAL_BALL_RADIUS_M !== 'undefined' ? REAL_BALL_RADIUS_M : 0.21)),
+      wz(by),
+      this.bl.vx * WS,
+      this.bl.vz * WS,
+      this.bl.vy * WS,
+      typeof REAL_BALL_RADIUS_M !== 'undefined' ? REAL_BALL_RADIUS_M : 0.21,
+    );
     this.stadium.updateOcclusion(this.cam3D.position.x, this.cam3D.position.y, this.cam3D.position.z, occLookX, occLookZ, this.cfg.camP);
     this.stadium.updateAtmosphere(this.M.t, this.chT);
 
@@ -6002,6 +6098,7 @@ export class ApexPitchEngine {
     const vw = this.vpW;
     const vh = this.vpH;
     let bSh = false;
+    let stShown = false;
 
     for (let i = 0; i < TP; i++) {
       const p = this.pl[i];
@@ -6110,30 +6207,78 @@ export class ApexPitchEngine {
         rZ = gkOut.rZ;
         yO = gkOut.yO;
         gkShadowStretch = gkOut.shadowStretch;
-        if (gkSt.pushOffEmitPending || gkSt.landingEmitPending) {
+        const _siDbgGk = normalizeSiPhysicsConfig(this.cfg);
+        if (gkSt.pushOffEmitPending || gkSt.landingEmitPending || gkSt.slideEmitPending) {
           const isLand = gkSt.landingEmitPending;
+          const isSlide = gkSt.slideEmitPending && !isLand;
           gkSt.pushOffEmitPending = false;
           gkSt.landingEmitPending = false;
-          const surfCol = normalizeSiPhysicsConfig(this.cfg).siSurface === 'wet_grass' ? 0x6ea390 : 0x8b9562;
-          const cnt = isLand ? 6 : 5;
+          gkSt.slideEmitPending = false;
+          const surfCol = _siDbgGk.siSurface === 'wet_grass' ? 0x6ea390 : 0x8b9562;
+          const cnt = isLand ? 6 : isSlide ? 2 : 5;
           for (let _gi = 0; _gi < cnt; _gi++) {
             this.emitP(
               px + (Math.random() - 0.5) * (isLand ? 16 : 8),
               py + (Math.random() - 0.5) * (isLand ? 16 : 8),
-              1.0,
-              (Math.random() - 0.5) * (isLand ? 85 : 70),
-              (Math.random() - 0.5) * (isLand ? 85 : 70) - gkSt.diveSide * (isLand ? 15 : 42),
-              16 + Math.random() * 20,
-              0.30 + Math.random() * 0.14,
-              isLand ? 2.4 : 2.1,
+              0.9,
+              (Math.random() - 0.5) * (isLand ? 85 : 55),
+              (Math.random() - 0.5) * (isLand ? 85 : 55) - gkSt.diveSide * (isLand ? 15 : 42),
+              14 + Math.random() * 18,
+              0.28 + Math.random() * 0.14,
+              isLand ? 2.3 : 1.9,
               surfCol,
               0,
             );
           }
         }
+        // Debug verification: cleat color (BLUE = locked plant, WHITE = airborne flight) & phase/roll badge
+        const showGkDbg = _siDbgGk.betaSiPhysics && _siDbgGk.betaSiDebug && this.M.mode !== 'DEMO';
+        const bmPair = this.gkBootMats[p.tm];
+        if (bmPair) {
+          const plantIdx = gkSt.diveSide > 0 ? 1 : 0;
+          for (let bi = 0; bi < 2; bi++) {
+            const bm = bmPair[bi];
+            if (showGkDbg && gkSt.plantFootDebug === 'LOCKED_BLUE' && bi === plantIdx) {
+              bm.color.setHex(0x38bdf8); bm.emissive.setHex(0x0284c7); bm.emissiveIntensity = 0.85;
+            } else if (showGkDbg && gkSt.plantFootDebug === 'AIR_WHITE') {
+              bm.color.setHex(0xf8fafc); bm.emissive.setHex(0xe2e8f0); bm.emissiveIntensity = 0.65;
+            } else {
+              bm.color.setHex(0x161b26); bm.emissive.setHex(0x000000); bm.emissiveIntensity = 0;
+            }
+          }
+        }
+        const dbgEl = this.gkDebugEls[p.tm];
+        if (dbgEl) {
+          if (showGkDbg) {
+            this._v.set(rx, ry + yO + 2.45, rz).project(this.cam3D);
+            if (this._v.z >= -1 && this._v.z <= 1) {
+              dbgEl.style.display = 'block';
+              dbgEl.textContent = formatGKDebugText(gkSt);
+              const dx = Math.round((this._v.x * 0.5 + 0.5) * vw);
+              const dy = Math.round((-this._v.y * 0.5 + 0.5) * vh);
+              dbgEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) translate(-50%, -100%)`;
+            } else {
+              dbgEl.style.display = 'none';
+            }
+          } else {
+            dbgEl.style.display = 'none';
+          }
+        }
         rg.root.position.set(rx, ry + yO, rz);
         rg.root.rotation.set(rX, rY, rZ, 'YXZ');
       } else {
+        if (p.ix === 0) {
+          const dbgEl = this.gkDebugEls[p.tm];
+          if (dbgEl) dbgEl.style.display = 'none';
+          const bmPair = this.gkBootMats[p.tm];
+          if (bmPair) {
+            for (let bi = 0; bi < 2; bi++) {
+              bmPair[bi].color.setHex(0x161b26);
+              bmPair[bi].emissive.setHex(0x000000);
+              bmPair[bi].emissiveIntensity = 0;
+            }
+          }
+        }
         rg.root.position.set(rx, ry + yO, rz);
         rg.root.rotation.set(rX, rY, rZ, 'YXZ');
         this.animateCharacterRig(
@@ -6189,6 +6334,22 @@ export class ApexPitchEngine {
       }
 
       const showSkBar = !isR && !p.isCh && cS === 0 && this.bl.ow === p.id && p.activeSkill === 'NONE' && (this.skHeld || this.skMobHeld) && (this.skHoldT >= 0.10 || this.skMobDrag01 >= 0.16);
+      if (!isR && cS === 0 && !stShown && this.M.mode !== 'DEMO') {
+        const _siSt = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+        const _maxSt = _siSt ? 100 : C.pl.stMax * pSt(p.phy);
+        const _stFrac = clamp(p.st / Math.max(1, _maxSt), 0, 1);
+        if (p.isCh || showSkBar || _stFrac < 0.995 || p.stExhausted) {
+          stShown = true;
+          this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
+          const _stX = Math.round((this._v.x * 0.5 + 0.5) * vw);
+          const _stY = Math.round((-this._v.y * 0.5 + 0.5) * vh + 18 + 9); // flush 1px below 8px shBar!
+          this.stBar.style.display = 'block';
+          this.stBar.style.transform = `translate3d(${_stX}px, ${_stY}px, 0) translate(-50%, 0)`;
+          this.stFill.style.width = `${Math.round(_stFrac * 100)}%`;
+          this.stFill.style.background = p.stExhausted || _stFrac < 0.35 ? '#ef4444' : _stFrac < 0.55 ? '#f59e0b' : '#34d399';
+          this.stBar.style.borderColor = p.stExhausted ? 'rgba(239,68,68,0.85)' : 'rgba(255,255,255,0.45)';
+        }
+      }
       if (!isR && (p.isCh || showSkBar) && cS >= 0 && !bSh) {
         bSh = true;
         this._v.set(rx, ry + 0.1, rz).project(this.cam3D);
@@ -6243,6 +6404,7 @@ export class ApexPitchEngine {
       this.shBar.style.display = 'none';
       this.shBar.classList.remove('is-sweet');
     }
+    if (!stShown && this.stBar) this.stBar.style.display = 'none';
 
     // Incoming pass landing ring
     this.passRing.visible = !isR && this.M.pL.a && this.bl.ow < 0;
