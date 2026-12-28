@@ -1119,7 +1119,7 @@ export function SettingsModal({
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-300/85 leading-snug">
-                  Manual override untuk ACESFilmic exposure, contact shadow sepatu/bola, key light + HDR IBL, shadow map 2048/4096, PBR rumput kering/basah, selective HDR bloom, serta AA (MSAA 4x / SMAA / TAA) &amp; anisotropy.
+                  Manual override untuk ACESFilmic exposure, contact shadow sepatu/bola, key light + HDR IBL, shadow map 2048/4096, PBR rumput kering/basah, selective HDR bloom, serta AA (MSAA 4x / SMAA / SSAA) &amp; anisotropy.
                 </p>
 
                 {betaGfx.betaGfxEnabled && (
@@ -1394,7 +1394,7 @@ export function SettingsModal({
                               ['off', 'Off'],
                               ['msaa4x', 'MSAA 4x'],
                               ['smaa', 'SMAA'],
-                              ['taa', 'TAA'],
+                              ['ssaa', 'SSAA'],
                             ] as Array<[BetaAAMode, string]>
                           ).map(([id, lbl]) => (
                             <button
