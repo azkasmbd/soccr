@@ -5594,9 +5594,11 @@ export class ApexPitchEngine {
         siCfgAnim.betaSiPhysics &&
         Boolean(this.fc26AnimStates[idx]) &&
         (siAnimCfg.betaSiFootLock || siAnimCfg.betaSiMotionMatch || siAnimCfg.betaSiIK);
-      const isActionOv = st !== SN || p.activeSkill !== 'NONE' || p.isCh || kA > 0 || bk > 0;
-      const bDxM = (ballX - posX) * WS;
-      const bDzM = (ballY - posY) * WS;
+      const _fcKickActive = Boolean(this.fc26AnimStates[idx]?.kick.active);
+      const isActionOv = st !== SN || p.activeSkill !== 'NONE' || p.isCh || kA > 0 || bk > 0 || _fcKickActive;
+      const _bLeadT = !isReplay && (p.isCh || kA > 0.22) ? 0.05 : 0;
+      const bDxM = (ballX + this.bl.vx * _bLeadT - posX) * WS;
+      const bDzM = (ballY + this.bl.vy * _bLeadT - posY) * WS;
       const cF = Math.cos(facAng);
       const sF = Math.sin(facAng);
       const fcEx = this._fc26Extra;
@@ -5655,12 +5657,44 @@ export class ApexPitchEngine {
       const skHit = p.activeSkill !== 'NONE' && applySkillMovePose(
         kp, p.activeSkill, clamp(p.skillElapsed / Math.max(0.1, p.skillDur), 0, 1), p.skillSide, rp.hipY,
       );
-      const kickHit =
-        !skHit &&
-        (useFc26Anim && siAnimCfg.betaSiIK
-          ? evaluateFC26KickWarp(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY, fcEx.ballLocalX, fcEx.ballLocalY, fcEx.ballLocalZ) ||
-            applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY)
-          : applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY));
+      const _useFcKickWarp = Boolean(useFc26Anim && siAnimCfg.betaSiIK && !skHit);
+      const _fcKickHit = _useFcKickWarp
+        ? evaluateFC26KickWarp(
+            kp,
+            ri.rsStyle,
+            p.isCh,
+            p.chT,
+            kA,
+            rp.hipY,
+            fcEx.ballLocalX,
+            fcEx.ballLocalY,
+            fcEx.ballLocalZ,
+            this.fc26AnimStates[idx],
+            this.fc26AnimDt,
+            animT,
+          )
+        : false;
+      if (_fcKickHit && this.fc26AnimStates[idx]?.kick.emitTurfPending) {
+        this.fc26AnimStates[idx].kick.emitTurfPending = false;
+        const _turfCol = siCfgAnim.siSurface === 'wet_grass' ? 0x6ea390 : 0x6d874e;
+        const _pwX = posX + (cF * -0.10 + -sF * -0.26) / WS;
+        const _pwY = posY + (sF * -0.10 + cF * -0.26) / WS;
+        for (let _ti = 0; _ti < 4; _ti++) {
+          this.emitP(
+            _pwX + (Math.random() - 0.5) * 6,
+            _pwY + (Math.random() - 0.5) * 6,
+            0.8,
+            (Math.random() - 0.5) * 55,
+            (Math.random() - 0.5) * 55,
+            18 + Math.random() * 18,
+            0.28 + Math.random() * 0.12,
+            2.0,
+            _turfCol,
+            0,
+          );
+        }
+      }
+      const kickHit = !skHit && (_fcKickHit || applyRealisticKickPose(kp, ri.rsStyle, p.isCh, p.chT, kA, rp.hipY));
       if (skHit || kickHit) {
         const rawK = kA > 0 ? clamp(1 - kA / 0.34, 0, 1) : 1;
         const kEnv = skHit
@@ -5668,7 +5702,7 @@ export class ApexPitchEngine {
           : p.isCh
             ? clamp(p.chT * 4, 0.28, 1)
             : (rawK < 0.14 ? rawK / 0.14 : rawK > 0.72 ? (1 - rawK) / 0.28 : 1);
-        const kSmooth = kEnv * kEnv * (3 - 2 * kEnv);
+        const kSmooth = _fcKickHit ? 1 : (kEnv * kEnv * (3 - 2 * kEnv));
         const lv = (a: number, b: number) => a + (b - a) * kSmooth;
         rig.hipPivot.position.y = lv(rp.hipY, kp.hipY);
         rig.pelvisGroup.rotation.set(0, lv(rp.pelvisYaw, kp.pelvisYaw), 0);

@@ -13,11 +13,39 @@ const expLerp = (cur: number, tgt: number, rate: number, dt: number): number => 
   if (dt <= 0) return cur;
   return cur + (tgt - cur) * (1 - Math.exp(-rate * dt));
 };
+const smooth01 = (u: number): number => {
+  const t = clamp(u, 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const evalCubicBezier = (p0: number, p1: number, p2: number, p3: number, u: number): number => {
   const inv = 1 - u;
   return inv * inv * inv * p0 + 3 * inv * inv * u * p1 + 3 * inv * u * u * p2 + u * u * u * p3;
 };
 const DEG = Math.PI / 180;
+
+// Exact zero-allocation Critically Damped Spring (unconditionally stable for any dt)
+function stepSpring(
+  val: number,
+  vel: number,
+  target: number,
+  halflifeS: number,
+  dt: number,
+  out: [number, number],
+): void {
+  if (dt <= 0) {
+    out[0] = val;
+    out[1] = vel;
+    return;
+  }
+  const wn = (2.0 * 0.69314718) / Math.max(0.01, halflifeS);
+  const j0 = val - target;
+  const j1 = vel + wn * j0;
+  const e = Math.exp(-wn * dt);
+  out[0] = target + (j0 + j1 * dt) * e;
+  out[1] = (vel - j1 * wn * dt) * e;
+}
+
+const _sp: [number, number] = [0, 0];
 
 // Exact bone lengths matching src/game/characterRig.ts
 const L1 = HUMAN_RIG_PROPORTIONS.thighLengthM; // 0.43 m
@@ -100,6 +128,58 @@ interface FootState {
   stanceProg: number;
 }
 
+export interface FC26KickState {
+  active: boolean;
+  wasCharging: boolean;
+  latchedPower: number;
+  microHoldT: number;
+  microHoldTotal: number;
+  kickElapsed: number;
+  kickTotalDur: number;
+  brakeTimeLeft: number;
+  brakeTotal: number;
+  plantEmitted: boolean;
+  emitTurfPending: boolean;
+  warpedBallX: number;
+  warpedBallY: number;
+  warpedBallZ: number;
+  style: string;
+  // Critically damped spring states (halflife 0.05-0.07 s)
+  cockVal: number;
+  cockVel: number;
+  hipRZVal: number;
+  hipRZVel: number;
+  kneeRZVal: number;
+  kneeRZVel: number;
+  bootRZVal: number;
+  bootRZVel: number;
+  pelvisYawVal: number;
+  pelvisYawVel: number;
+  spineYawVal: number;
+  spineYawVel: number;
+  armSpreadLVal: number;
+  armSpreadLVel: number;
+  torsoPitchVal: number;
+  torsoPitchVel: number;
+  torsoRollVal: number;
+  torsoRollVel: number;
+  comDropVal: number;
+  comDropVel: number;
+  plantSinkVal: number;
+  plantSinkVel: number;
+  headPitchVal: number;
+  headPitchVel: number;
+  headYawVal: number;
+  headYawVel: number;
+  // Peak coiled pose latched right before release for seamless micro-hold -> whip
+  peakHipRX: number;
+  peakHipRZ: number;
+  peakKneeRZ: number;
+  peakBootRZ: number;
+  peakPelvisYaw: number;
+  peakSpineYaw: number;
+}
+
 export interface FC26ExtraContext {
   trapT: number;
   isSkill: boolean;
@@ -124,6 +204,7 @@ export interface FC26PlayerAnimState {
   prevHasBall: boolean;
   pelvisShiftZ: number;
   feet: [FootState, FootState];
+  kick: FC26KickState;
   hipY: number;
   hipRoll: number;
   pelvisYaw: number;
@@ -152,6 +233,68 @@ export interface FC26PlayerAnimState {
   footRollR: number;
   footYawR: number;
   footPitchR: number;
+}
+
+function makeKickState(): FC26KickState {
+  return {
+    active: false,
+    wasCharging: false,
+    latchedPower: 0,
+    microHoldT: 0,
+    microHoldTotal: 0,
+    kickElapsed: 0,
+    kickTotalDur: 0.34,
+    brakeTimeLeft: 0,
+    brakeTotal: 0,
+    plantEmitted: false,
+    emitTurfPending: false,
+    warpedBallX: 0.56,
+    warpedBallY: 0,
+    warpedBallZ: 0,
+    style: 'INSTEP_KICK',
+    cockVal: 0, cockVel: 0,
+    hipRZVal: 0, hipRZVel: 0,
+    kneeRZVal: -0.22, kneeRZVel: 0,
+    bootRZVal: 0, bootRZVel: 0,
+    pelvisYawVal: 0, pelvisYawVel: 0,
+    spineYawVal: 0, spineYawVel: 0,
+    armSpreadLVal: 0.16, armSpreadLVel: 0,
+    torsoPitchVal: 0.08, torsoPitchVel: 0,
+    torsoRollVal: 0, torsoRollVel: 0,
+    comDropVal: 0, comDropVel: 0,
+    plantSinkVal: 0, plantSinkVel: 0,
+    headPitchVal: 0, headPitchVel: 0,
+    headYawVal: 0, headYawVel: 0,
+    peakHipRX: 0, peakHipRZ: -0.95, peakKneeRZ: -1.55,
+    peakBootRZ: -0.38, peakPelvisYaw: -0.18, peakSpineYaw: -0.36,
+  };
+}
+
+function resetKickState(ks: FC26KickState): void {
+  ks.active = false;
+  ks.wasCharging = false;
+  ks.latchedPower = 0;
+  ks.microHoldT = 0;
+  ks.microHoldTotal = 0;
+  ks.kickElapsed = 0;
+  ks.kickTotalDur = 0.34;
+  ks.brakeTimeLeft = 0;
+  ks.brakeTotal = 0;
+  ks.plantEmitted = false;
+  ks.emitTurfPending = false;
+  ks.cockVal = 0; ks.cockVel = 0;
+  ks.hipRZVal = 0; ks.hipRZVel = 0;
+  ks.kneeRZVal = -0.22; ks.kneeRZVel = 0;
+  ks.bootRZVal = 0; ks.bootRZVel = 0;
+  ks.pelvisYawVal = 0; ks.pelvisYawVel = 0;
+  ks.spineYawVal = 0; ks.spineYawVel = 0;
+  ks.armSpreadLVal = 0.16; ks.armSpreadLVel = 0;
+  ks.torsoPitchVal = 0.08; ks.torsoPitchVel = 0;
+  ks.torsoRollVal = 0; ks.torsoRollVel = 0;
+  ks.comDropVal = 0; ks.comDropVel = 0;
+  ks.plantSinkVal = 0; ks.plantSinkVel = 0;
+  ks.headPitchVal = 0; ks.headPitchVel = 0;
+  ks.headYawVal = 0; ks.headYawVel = 0;
 }
 
 function makeFoot(): FootState {
@@ -190,6 +333,7 @@ export function createFC26AnimState(): FC26PlayerAnimState {
     prevHasBall: false,
     pelvisShiftZ: 0,
     feet: [makeFoot(), makeFoot()],
+    kick: makeKickState(),
     hipY: HUMAN_RIG_PROPORTIONS.hipHeightM - 0.032,
     hipRoll: 0,
     pelvisYaw: 0,
@@ -238,6 +382,7 @@ export function resetFC26AnimState(st: FC26PlayerAnimState, wxPos: number, wzPos
   st.clipIdx = 0;
   st.touchGlanceT = 0;
   st.pelvisShiftZ = 0;
+  resetKickState(st.kick);
 
   for (let i = 0; i < 2; i++) {
     const f = st.feet[i];
@@ -313,8 +458,7 @@ const _ikScratch: IKResult = { hipX: 0, hipZ: 0, kneeZ: -0.28, bootX: 0, bootZ: 
 
 /**
  * Soft Analytical 2-Bone Leg Inverse Kinematics (zero heap allocations):
- * - C1 knee softening between 90% and 96.9% of total leg length so the knee NEVER snaps locked straight.
- * - Anatomical backward knee flexion (kneeZ <= 0).
+ * - C1 knee softening between 90% and 96.9% of total leg length so the knee NEVER snaps straight.
  */
 export function solveTwoBoneLegIK(
   targetX: number,
@@ -332,7 +476,6 @@ export function solveTwoBoneLegIK(
   const hipX = clamp(Math.atan2(-rz, -ry), -0.58, 0.58);
   const dYZ = Math.max(0.18, Math.hypot(ry, rz));
 
-  // Soft 90-96.9% reach curve prevents hyper-extension snap
   const rawDist = Math.max(MIN_LEG_REACH_M, Math.hypot(rx, dYZ));
   let dist = rawDist;
   if (dist > SOFT_KNEE_START_M) {
@@ -360,11 +503,17 @@ const _ikWarpPlant: IKResult = { hipX: 0, hipZ: 0, kneeZ: -0.25, bootX: 0, bootZ
 const _ikWarpKick: IKResult = { hipX: 0, hipZ: 0, kneeZ: -0.25, bootX: 0, bootZ: 0 };
 
 /**
- * 4-Phase Kick + World-Space Ball Motion Warping:
- * 1) Plant Foot Placement (L foot planted cleanly beside ball via Soft 2-Bone IK)
- * 2) Backswing Wind-Up (kicking leg coils back, torso/hips counter-rotate)
- * 3) Whip Snap (2-Bone IK warps kicking boot onto live predicted ball contact + ankle contact orientation)
- * 4) Follow-Through (smooth momentum arc across body)
+ * 10-Point Biomechanical Kick Anticipation & Motion Warping Solver:
+ * 1) Real-time progressive cocking (Critically Damped Spring, halflife 0.055-0.065s)
+ * 2) Automatic approach stride & proportional plant width (0.22 m -> 0.32 m)
+ * 3) Micro-Hold anticipation tension (0.02-0.04 s at >70% power)
+ * 4) Proximal-to-Distal Whip (pelvis -> thigh -> knee/shin)
+ * 5) Ankle Pre-Tension (-0.30 to -0.45 rad)
+ * 6) Plant Foot Compression (CoM drop 0.04-0.08 m, foot sink 0.02-0.025 m, turf puff)
+ * 7) Counter-Torque left shoulder/arm opening (0.60-0.85 rad)
+ * 8) Power-driven Body Lean (neutral / over-the-ball / overcharge lean-back + hop)
+ * 9) Gaze Lock onto ball through contact
+ * 10) Motion Warping to pred_ball_pos + power-scaled follow-through & braking steps
  */
 export function evaluateFC26KickWarp(
   out: KickRigPoseTarget,
@@ -376,31 +525,295 @@ export function evaluateFC26KickWarp(
   ballLocalX: number,
   ballLocalY: number,
   ballLocalZ: number,
+  animState?: FC26PlayerAnimState,
+  dtRaw = 1 / 60,
+  animT = 0,
 ): boolean {
-  if (!isCharging && kA <= 0) return false;
-  if (style === 'HEADER' || style === 'BICYCLE') return false;
+  if (!animState) return false;
+  const ks = animState.kick;
+  const dt = clamp(dtRaw, 0, 0.05);
 
-  const isFinesse = style === 'INSIDE_FOOT' || style === 'FINESSE';
-  const isTrivela = style === 'OUTSIDE_FOOT';
-  const isKnuckle = style === 'KNUCKLEBALL' || style === 'KNUCKLE';
-  const isToe = style === 'TOE_POKE' || style === 'LOW_DRIVEN' || style === 'LOW_POKE';
-  const isHeel = style === 'BACKHEEL';
-  const isChip = style === 'CHIP';
+  if (style === 'HEADER' || style === 'BICYCLE') {
+    if (ks.active) resetKickState(ks);
+    return false;
+  }
 
-  const plantSideZ = isTrivela ? -0.34 : isFinesse ? -0.26 : -0.23;
-  const plantX = clamp(ballLocalX - 0.10, -0.22, 0.36);
-  const plantZ = clamp(ballLocalZ + plantSideZ, -0.44, -0.14);
+  // Trigger start of strike lifecycle (charge -> release -> micro-hold -> whip -> follow-through -> brake)
+  if (isCharging) {
+    if (!ks.wasCharging) {
+      ks.active = true;
+      ks.plantEmitted = false;
+      ks.emitTurfPending = false;
+      ks.microHoldT = 0;
+      ks.kickElapsed = 0;
+      ks.brakeTimeLeft = 0;
+      ks.latchedPower = Math.max(0.08, chargeT);
+    }
+    ks.wasCharging = true;
+    ks.style = style;
+    ks.latchedPower = clamp(Math.max(chargeT, ks.latchedPower * 0.985), 0.08, 1.0);
+    // Keep tracking predicted rolling ball position live while charging
+    ks.warpedBallX = clamp(ballLocalX, 0.16, 0.78);
+    ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
+    ks.warpedBallZ = clamp(ballLocalZ, -0.22, 0.34);
+  } else if (ks.wasCharging || (kA > 0.28 && !ks.active)) {
+    // Moment of button release (kick shot fired or AI kicked!)
+    ks.wasCharging = false;
+    ks.active = true;
+    const pwRel = clamp(ks.latchedPower > 0.05 ? ks.latchedPower : 0.62, 0.12, 1.0);
+    ks.latchedPower = pwRel;
+    ks.style = style || ks.style;
+    // Freeze predicted ball impact spot at strike release (never chases ball downfield!)
+    ks.warpedBallX = clamp(ballLocalX, 0.18, 0.76);
+    ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
+    ks.warpedBallZ = clamp(ballLocalZ, -0.18, 0.34);
+    // Micro-Hold anticipation tension: 0.02-0.04 s at > 70% power
+    ks.microHoldTotal = pwRel > 0.70 ? 0.02 + ((pwRel - 0.70) / 0.30) * 0.02 : 0;
+    ks.microHoldT = ks.microHoldTotal;
+    ks.kickElapsed = 0;
+    ks.kickTotalDur = 0.29 + pwRel * 0.21; // 0.31s tap -> 0.50s full power
+    ks.brakeTotal = pwRel > 0.35 ? 0.10 + (pwRel - 0.35) * 0.44 : 0; // 0..3 chopping brake steps
+    ks.brakeTimeLeft = 0;
+    // Save exact peak coiled pose for seamless micro-hold -> whip handoff
+    ks.peakHipRX = ks.style === 'INSIDE_FOOT' || ks.style === 'FINESSE' ? -0.24 * pwRel : ks.style === 'OUTSIDE_FOOT' ? 0.16 * pwRel : -0.05;
+    ks.peakHipRZ = ks.hipRZVal;
+    ks.peakKneeRZ = ks.kneeRZVal;
+    ks.peakBootRZ = ks.bootRZVal;
+    ks.peakPelvisYaw = ks.pelvisYawVal;
+    ks.peakSpineYaw = ks.spineYawVal;
+  }
 
-  const hipY = baseHipY - (isCharging ? 0.048 * clamp(chargeT, 0.08, 1) : 0.042);
-  out.hipY = hipY;
+  if (!ks.active) return false;
+
+  const pw = clamp(ks.latchedPower, 0.08, 1.0);
+  const effStyle = ks.style || style;
+  const isFinesse = effStyle === 'INSIDE_FOOT' || effStyle === 'FINESSE';
+  const isTrivela = effStyle === 'OUTSIDE_FOOT';
+  const isKnuckle = effStyle === 'KNUCKLEBALL' || effStyle === 'KNUCKLE';
+  const isToe = effStyle === 'TOE_POKE' || effStyle === 'LOW_DRIVEN' || effStyle === 'LOW_POKE';
+  const isHeel = effStyle === 'BACKHEEL';
+  const isChip = effStyle === 'CHIP';
+  const isOvercharge = pw > 0.85;
+
+  // Contact-surface ankle angle + Ankle Pre-Tension (-0.30 to -0.45 rad)
+  let contactYaw = 0;
+  let contactRoll = 0;
+  let contactPitch = -(0.30 + 0.15 * pw); // exact -0.30..-0.45 rad lock!
+  if (isFinesse) {
+    contactYaw = 76 * DEG;
+    contactRoll = 12 * DEG;
+    contactPitch = -(0.18 + 0.14 * pw);
+  } else if (isTrivela) {
+    contactYaw = -36 * DEG;
+    contactRoll = 26 * DEG;
+    contactPitch = -(0.30 + 0.12 * pw);
+  } else if (isToe) {
+    contactPitch = -0.18 * (0.6 + 0.4 * pw);
+  } else if (isChip) {
+    contactYaw = 14 * DEG;
+    contactRoll = 6 * DEG;
+    contactPitch = 18 * DEG;
+  } else if (isHeel) {
+    contactPitch = 22 * DEG;
+  } else if (isKnuckle) {
+    contactPitch = -(0.34 + 0.11 * pw);
+  }
+
+  // Approach Stride: plant width widens proportionally 0.22 m (low) -> 0.32 m (full power)
+  const plantWidthM = isTrivela ? 0.28 + 0.08 * pw : 0.22 + 0.10 * pw;
+  const plantX = clamp(ks.warpedBallX - (0.06 + 0.09 * pw), -0.26, 0.38);
+  const plantZ = clamp(ks.warpedBallZ - plantWidthM, -0.48, -0.14);
+
+  // Target body lean per shot type & power
+  const targetLeanPitch = isChip
+    ? 0.03
+    : isOvercharge
+      ? -(0.20 + 0.16 * ((pw - 0.85) / 0.15)) // extreme lean-back overcharge (86-100%)
+      : pw < 0.42
+        ? 0.05 + pw * 0.10                    // near-neutral on low taps
+        : 0.16 + 0.12 * ((pw - 0.42) / 0.43); // over the ball for driven power (42-85%)
+  const targetLeanRoll = isFinesse ? -0.22 * pw : isTrivela ? -0.26 * pw : -(0.08 + 0.12 * pw);
+
+  // Plant Foot Compression (CoM drop 0.04-0.08 m, foot sink 0.02-0.025 m)
+  const targetComDrop = isCharging || ks.microHoldT > 0 || ks.kickElapsed < 0.14
+    ? 0.04 + 0.04 * pw
+    : 0.02 * (1 - clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1));
+  const targetPlantSink = (isCharging && pw >= 0.32) || ks.microHoldT > 0 || ks.kickElapsed < 0.12
+    ? (pw >= 0.32 ? 0.020 + 0.005 * clamp((pw - 0.32) / 0.68, 0, 1) : 0)
+    : 0;
+
+  let hopM = 0;
+
+  if (isCharging) {
+    // === PHASE 1 & 2: Progressive Real-Time Cocking (halflife 0.055-0.065 s) ===
+    const tCock = clamp(chargeT, 0.08, 1.0);
+    const tHipRZ = isToe ? -0.26 * tCock : -(0.38 + 0.90 * tCock);
+    const tKneeRZ = isToe ? -0.45 * tCock : -(0.52 + 1.18 * tCock);
+    const tBootRZ = contactPitch * (0.45 + 0.55 * tCock);
+    const tPelYaw = -0.10 - 0.18 * tCock;
+    const tSpiYaw = -0.18 - 0.32 * tCock;
+    // Counter-Torque: left arm/shoulder opens wide 0.60-0.85 rad opposite hip coil
+    const tArmL = 0.60 + 0.25 * tCock;
+    // Gaze Lock: glance briefly at goal (<0.55) then lock down on ball (>=0.55)
+    const tHeadP = tCock < 0.55 ? 0.02 : -0.38;
+    const tHeadY = tCock < 0.55 ? 0.0 : clamp(-Math.atan2(ks.warpedBallZ, Math.max(0.2, ks.warpedBallX)), -0.6, 0.6);
+
+    stepSpring(ks.cockVal, ks.cockVel, tCock, 0.058, dt, _sp); ks.cockVal = _sp[0]; ks.cockVel = _sp[1];
+    stepSpring(ks.hipRZVal, ks.hipRZVel, tHipRZ, 0.062, dt, _sp); ks.hipRZVal = _sp[0]; ks.hipRZVel = _sp[1];
+    stepSpring(ks.kneeRZVal, ks.kneeRZVel, tKneeRZ, 0.058, dt, _sp); ks.kneeRZVal = _sp[0]; ks.kneeRZVel = _sp[1];
+    stepSpring(ks.bootRZVal, ks.bootRZVel, tBootRZ, 0.052, dt, _sp); ks.bootRZVal = _sp[0]; ks.bootRZVel = _sp[1];
+    stepSpring(ks.pelvisYawVal, ks.pelvisYawVel, tPelYaw, 0.055, dt, _sp); ks.pelvisYawVal = _sp[0]; ks.pelvisYawVel = _sp[1];
+    stepSpring(ks.spineYawVal, ks.spineYawVel, tSpiYaw, 0.068, dt, _sp); ks.spineYawVal = _sp[0]; ks.spineYawVel = _sp[1];
+    stepSpring(ks.armSpreadLVal, ks.armSpreadLVel, tArmL, 0.060, dt, _sp); ks.armSpreadLVal = _sp[0]; ks.armSpreadLVel = _sp[1];
+    stepSpring(ks.torsoPitchVal, ks.torsoPitchVel, targetLeanPitch, 0.065, dt, _sp); ks.torsoPitchVal = _sp[0]; ks.torsoPitchVel = _sp[1];
+    stepSpring(ks.torsoRollVal, ks.torsoRollVel, targetLeanRoll, 0.065, dt, _sp); ks.torsoRollVal = _sp[0]; ks.torsoRollVel = _sp[1];
+    stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.058, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
+    stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.055, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
+    stepSpring(ks.headPitchVal, ks.headPitchVel, tHeadP, 0.065, dt, _sp); ks.headPitchVal = _sp[0]; ks.headPitchVel = _sp[1];
+    stepSpring(ks.headYawVal, ks.headYawVel, tHeadY, 0.060, dt, _sp); ks.headYawVal = _sp[0]; ks.headYawVel = _sp[1];
+
+    if (!ks.plantEmitted && tCock >= 0.48) {
+      ks.plantEmitted = true;
+      ks.emitTurfPending = true;
+    }
+
+    out.hipRX = isFinesse ? -0.24 * ks.cockVal : isTrivela ? 0.14 * ks.cockVal : -0.05 * ks.cockVal;
+    out.hipRZ = ks.hipRZVal;
+    out.kneeRZ = ks.kneeRZVal;
+    out.bootRX = contactRoll * ks.cockVal * 0.65;
+    out.bootRY = contactYaw * ks.cockVal * 0.55;
+    out.bootRZ = ks.bootRZVal;
+  } else if (ks.microHoldT > 0) {
+    // === MICRO-HOLD ANTICIPATION TENSION (0.02-0.04 s at >70% power) ===
+    ks.microHoldT = Math.max(0, ks.microHoldT - dt);
+    const tremor = Math.sin(animT * 95) * 0.012;
+    out.hipRX = ks.peakHipRX;
+    out.hipRZ = ks.peakHipRZ + tremor;
+    out.kneeRZ = ks.peakKneeRZ - Math.abs(tremor);
+    out.bootRX = contactRoll * 0.85;
+    out.bootRY = contactYaw * 0.78;
+    out.bootRZ = ks.peakBootRZ;
+    ks.pelvisYawVal = ks.peakPelvisYaw;
+    ks.spineYawVal = ks.peakSpineYaw;
+    ks.headPitchVal = expLerp(ks.headPitchVal, -0.40, 24, dt);
+  } else if (ks.kickElapsed < ks.kickTotalDur) {
+    // === PHASE 3 (Proximal-to-Distal Whip) & PHASE 4 (Power Follow-Through) ===
+    ks.kickElapsed += dt;
+    const whipDur = 0.13 - pw * 0.02;
+    const tTotal = clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1);
+
+    const hipYNow = baseHipY - ks.comDropVal;
+    const cX = isHeel ? clamp(ks.warpedBallX - 0.18, -0.34, 0.16) : clamp(ks.warpedBallX, 0.18, 0.74);
+    const cY = SOLE_OFFSET_M + clamp(ks.warpedBallY, 0, 0.42);
+    const cZ = clamp(ks.warpedBallZ, -0.16, 0.34);
+    const contactIK = solveTwoBoneLegIK(cX, cY, cZ, hipYNow + HIP_SOCKET_Y_OFFSET, HIP_SOCKET_Z_R, 0, _ikWarpKick);
+
+    // Overcharge hop on plant foot (86-100% power)
+    if (isOvercharge && tTotal > 0.24 && tTotal < 0.78) {
+      hopM = Math.sin(((tTotal - 0.24) / 0.54) * Math.PI) * 0.048 * ((pw - 0.85) / 0.15);
+    }
+
+    if (ks.kickElapsed <= whipDur) {
+      // Phase 3: Proximal-to-Distal Whip (pelvis -> thigh -> knee/shin!)
+      const u = clamp(ks.kickElapsed / whipDur, 0, 1);
+      const uPelvis = smooth01(u / 0.58);          // FIRST: hips whip forward
+      const uThigh = smooth01((u - 0.14) / 0.66);  // SECOND: thigh drives forward
+      const uKnee = smooth01((u - 0.30) / 0.70);   // LAST: shin/knee snaps violently onto ball!
+
+      ks.pelvisYawVal = ks.peakPelvisYaw + (0.28 + 0.12 * pw - ks.peakPelvisYaw) * uPelvis;
+      ks.spineYawVal = ks.peakSpineYaw + (0.26 * pw - ks.peakSpineYaw) * smooth01((u - 0.10) / 0.90);
+      out.hipRX = ks.peakHipRX * (1 - uThigh) + contactIK.hipX * uThigh;
+      out.hipRZ = ks.peakHipRZ * (1 - uThigh) + contactIK.hipZ * uThigh;
+      out.kneeRZ = ks.peakKneeRZ * (1 - uKnee) + contactIK.kneeZ * uKnee;
+      out.bootRX = contactRoll * uKnee;
+      out.bootRY = contactYaw * uKnee;
+      out.bootRZ = contactPitch * (0.6 + 0.4 * uKnee);
+      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.64 + 0.21 * pw, 20, dt);
+      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, targetLeanPitch, 16, dt);
+      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll, 16, dt);
+      // Gaze locked down strictly on the ball at impact
+      ks.headPitchVal = expLerp(ks.headPitchVal, -0.40, 26, dt);
+      ks.headYawVal = expLerp(ks.headYawVal, clamp(-Math.atan2(cZ, Math.max(0.2, cX)), -0.6, 0.6), 24, dt);
+    } else {
+      // Phase 4: Follow-Through height scaled directly by released power bar
+      const u = clamp((ks.kickElapsed - whipDur) / Math.max(0.08, ks.kickTotalDur - whipDur), 0, 1);
+      const arc = Math.sin(u * Math.PI * 0.72);
+      const fade = 1 - u * u;
+      const followHipZ = isHeel
+        ? -0.78 - 0.48 * pw
+        : isToe
+          ? 0.65 + 0.40 * pw
+          : isChip
+            ? 0.58 + 0.34 * pw
+            : 0.74 + 0.84 * pw; // low tap ~0.9 rad -> full power ~1.58 rad high sweep!
+      const followKneeZ = isHeel ? -0.58 : isToe ? -0.14 : isChip ? -0.34 : -0.18 - 0.14 * (1 - pw);
+      const followHipX = isFinesse ? -0.34 : isTrivela ? 0.24 : -0.14;
+
+      out.hipRX = contactIK.hipX * (1 - arc * 0.6) + followHipX * (arc * 0.6);
+      out.hipRZ = contactIK.hipZ * (1 - arc) + followHipZ * arc;
+      out.kneeRZ = contactIK.kneeZ * (1 - arc) + followKneeZ * arc;
+      out.bootRX = contactRoll * fade;
+      out.bootRY = contactYaw * fade;
+      out.bootRZ = contactPitch * fade;
+      ks.pelvisYawVal = expLerp(ks.pelvisYawVal, 0.30 * fade, 14, dt);
+      ks.spineYawVal = expLerp(ks.spineYawVal, 0.48 * fade, 12, dt);
+      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.60 * fade + 0.16, 12, dt);
+      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, isOvercharge ? -0.32 * fade : targetLeanPitch * fade, 10, dt);
+      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll * fade, 12, dt);
+      // Gaze smoothly lifts back up toward the goal flight result!
+      ks.headPitchVal = expLerp(ks.headPitchVal, 0.06 * (1 - fade), 10, dt);
+      ks.headYawVal = expLerp(ks.headYawVal, 0, 10, dt);
+    }
+
+    stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.065, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
+    stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.060, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
+
+    if (ks.kickElapsed >= ks.kickTotalDur) {
+      if (ks.brakeTotal > 0.04) {
+        ks.brakeTimeLeft = ks.brakeTotal;
+      } else {
+        resetKickState(ks);
+        return false;
+      }
+    }
+  } else if (ks.brakeTimeLeft > 0) {
+    // === Power-Scaled Chopping Braking Recovery Steps (0 steps low -> 1-3 steps high) ===
+    ks.brakeTimeLeft = Math.max(0, ks.brakeTimeLeft - dt);
+    const bu = 1 - ks.brakeTimeLeft / Math.max(0.05, ks.brakeTotal);
+    const chop = Math.sin(bu * Math.PI * (1 + Math.round(pw * 2)));
+    const fade = 1 - bu;
+    out.hipRX = -0.05;
+    out.hipRZ = 0.22 * chop * fade;
+    out.kneeRZ = -0.45 * Math.abs(chop) * fade - 0.16;
+    out.bootRX = 0; out.bootRY = 0; out.bootRZ = 0.10 * fade;
+    ks.torsoPitchVal = expLerp(ks.torsoPitchVal, -0.08 * fade, 14, dt);
+    ks.torsoRollVal = expLerp(ks.torsoRollVal, 0, 12, dt);
+    ks.pelvisYawVal = expLerp(ks.pelvisYawVal, 0, 14, dt);
+    ks.spineYawVal = expLerp(ks.spineYawVal, 0, 12, dt);
+    ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.36 * fade + 0.14, 12, dt);
+    ks.comDropVal = expLerp(ks.comDropVal, 0.05 * fade, 12, dt);
+    ks.plantSinkVal = expLerp(ks.plantSinkVal, 0, 16, dt);
+    ks.headPitchVal = expLerp(ks.headPitchVal, 0.0, 12, dt);
+    if (ks.brakeTimeLeft <= 0) {
+      resetKickState(ks);
+      return false;
+    }
+  } else {
+    resetKickState(ks);
+    return false;
+  }
+
+  // Apply Plant Foot IK with Compression Sink & Overcharge Hop
+  const finalHipY = baseHipY - ks.comDropVal + hopM;
+  out.hipY = finalHipY;
   out.hipLPosZ = HIP_SOCKET_Z_L;
   out.hipRPosZ = HIP_SOCKET_Z_R;
-
+  const plantY = SOLE_OFFSET_M - ks.plantSinkVal + hopM * 0.85;
   const plantIK = solveTwoBoneLegIK(
     plantX,
-    SOLE_OFFSET_M,
+    plantY,
     plantZ,
-    hipY + HIP_SOCKET_Y_OFFSET,
+    finalHipY + HIP_SOCKET_Y_OFFSET,
     HIP_SOCKET_Z_L,
     0,
     _ikWarpPlant,
@@ -412,124 +825,19 @@ export function evaluateFC26KickWarp(
   out.bootLY = 0;
   out.bootLZ = plantIK.bootZ;
 
-  // Contact-surface ankle orientation
-  let contactYaw = 0;
-  let contactRoll = 0;
-  let contactPitch = -46 * DEG;
-  if (isFinesse) {
-    contactYaw = 76 * DEG;
-    contactRoll = 12 * DEG;
-    contactPitch = -12 * DEG;
-  } else if (isTrivela) {
-    contactYaw = -36 * DEG;
-    contactRoll = 26 * DEG;
-    contactPitch = -24 * DEG;
-  } else if (isToe) {
-    contactYaw = 0;
-    contactRoll = 0;
-    contactPitch = -10 * DEG;
-  } else if (isChip) {
-    contactYaw = 14 * DEG;
-    contactRoll = 6 * DEG;
-    contactPitch = 18 * DEG;
-  } else if (isHeel) {
-    contactYaw = 0;
-    contactRoll = 0;
-    contactPitch = 22 * DEG;
-  } else if (isKnuckle) {
-    contactYaw = 0;
-    contactRoll = 0;
-    contactPitch = -42 * DEG;
-  }
-
-  // Phase 1 & 2: Plant Foot + Backswing Wind-Up
-  if (isCharging) {
-    const w = clamp(chargeT, 0.08, 1);
-    const backHip = isToe ? -0.22 * w : -(48 + 22 * w) * DEG;
-    const backKnee = isToe ? -0.42 * w : -(85 + 24 * w) * DEG;
-    out.hipRX = isFinesse ? -0.24 * w : isTrivela ? 0.14 * w : -0.06 * w;
-    out.hipRZ = backHip;
-    out.kneeRZ = backKnee;
-    out.bootRX = contactRoll * w * 0.6;
-    out.bootRY = contactYaw * w * 0.55;
-    out.bootRZ = contactPitch * w;
-    out.torsoPitch = (isToe ? 0.14 : 0.20) * w;
-    out.torsoRoll = isFinesse ? -0.20 * w : isTrivela ? -0.24 * w : -0.10 * w;
-    out.spineYaw = -0.38 * w;
-    out.pelvisYaw = -0.14 * w;
-    out.armSpreadL = 0.42 + 0.30 * w;
-    out.armSpreadR = 0.28 + 0.20 * w;
-    out.armSwingL = 0.78 * w;
-    out.armSwingR = -0.56 * w;
-    out.elbowBendL = 0.66;
-    out.elbowBendR = 0.58;
-    out.headPitch = -0.20 * w;
-    return true;
-  }
-
-  // Phase 3 (Whip Snap) -> Phase 4 (Follow-Through)
-  const kProg = clamp(1 - kA / 0.34, 0, 1);
-  const contactX = isHeel ? clamp(ballLocalX - 0.18, -0.34, 0.16) : clamp(ballLocalX, 0.18, 0.74);
-  const contactY = SOLE_OFFSET_M + clamp(ballLocalY, 0, 0.42);
-  const contactZ = clamp(ballLocalZ, -0.16, 0.34);
-
-  const contactIK = solveTwoBoneLegIK(
-    contactX,
-    contactY,
-    contactZ,
-    hipY + HIP_SOCKET_Y_OFFSET,
-    HIP_SOCKET_Z_R,
-    0,
-    _ikWarpKick,
-  );
-
-  // Follow-through target sweeps across body cleanly
-  const followHipZ = isHeel ? -1.18 : isToe ? 0.96 : isKnuckle ? 0.92 : isChip ? 0.86 : 1.38;
-  const followKneeZ = isHeel ? -0.58 : isToe ? -0.14 : isChip ? -0.34 : -0.22;
-  const followHipX = isFinesse ? -0.32 : isTrivela ? 0.24 : -0.14;
-
-  if (kProg < 0.38) {
-    // Phase 3: Explosive Whip Snap directly onto warped ball contact target
-    const u = kProg / 0.38;
-    const s = u * u * (3 - 2 * u);
-    const windHipZ = isToe ? -0.20 : -0.92;
-    const windKneeZ = isToe ? -0.38 : -1.58;
-    out.hipRX = (isFinesse ? -0.22 : 0) * (1 - s) + contactIK.hipX * s;
-    out.hipRZ = windHipZ * (1 - s) + contactIK.hipZ * s;
-    out.kneeRZ = windKneeZ * (1 - s) + contactIK.kneeZ * s;
-    out.bootRX = contactRoll * s;
-    out.bootRY = contactYaw * s;
-    out.bootRZ = contactPitch * s;
-    out.torsoPitch = (isToe ? 0.16 : isChip ? 0.04 : 0.12) * (1 - s);
-    out.torsoRoll = (isFinesse ? -0.22 : isTrivela ? -0.28 : -0.12) * s;
-    out.spineYaw = (-0.32 * (1 - s) + 0.36 * s);
-    out.pelvisYaw = 0.20 * s;
-    out.armSpreadL = 0.68 * s + 0.16;
-    out.armSpreadR = 0.48 * s + 0.14;
-    out.armSwingL = 1.02 * s;
-    out.armSwingR = -0.70 * s;
-  } else {
-    // Phase 4: Follow-Through carrying strike momentum across
-    const u = (kProg - 0.38) / 0.62;
-    const arc = Math.sin(u * Math.PI * 0.75);
-    const fade = 1 - u * u;
-    out.hipRX = contactIK.hipX * (1 - arc * 0.6) + followHipX * (arc * 0.6);
-    out.hipRZ = contactIK.hipZ * (1 - arc) + followHipZ * arc;
-    out.kneeRZ = contactIK.kneeZ * (1 - arc) + followKneeZ * arc;
-    out.bootRX = contactRoll * fade;
-    out.bootRY = contactYaw * fade;
-    out.bootRZ = contactPitch * fade;
-    out.torsoPitch = isChip ? 0.02 : -0.16 * arc * fade;
-    out.torsoRoll = (isFinesse ? -0.22 : isTrivela ? -0.28 : -0.12) * fade;
-    out.spineYaw = 0.42 * fade;
-    out.pelvisYaw = 0.24 * fade;
-    out.armSpreadL = 0.68 * fade + 0.14;
-    out.armSpreadR = 0.48 * fade + 0.12;
-    out.armSwingL = 1.02 * fade;
-    out.armSwingR = -0.70 * fade;
-  }
-  out.elbowBendL = 0.72;
-  out.elbowBendR = 0.56;
+  // Apply Torso, Counter-Torque Arms & Gaze Lock
+  out.torsoPitch = ks.torsoPitchVal;
+  out.torsoRoll = ks.torsoRollVal;
+  out.pelvisYaw = ks.pelvisYawVal;
+  out.spineYaw = ks.spineYawVal;
+  out.armSpreadL = ks.armSpreadLVal;
+  out.armSpreadR = clamp(0.24 + 0.24 * pw, 0.20, 0.56);
+  out.armSwingL = 0.88 * clamp(ks.cockVal || pw, 0, 1);
+  out.armSwingR = -0.60 * clamp(ks.cockVal || pw, 0, 1);
+  out.elbowBendL = 0.68;
+  out.elbowBendR = 0.58;
+  out.headPitch = ks.headPitchVal;
+  out.headYaw = ks.headYawVal;
   return true;
 }
 
@@ -558,7 +866,6 @@ export function evaluateFC26Anim(
     resetFC26AnimState(st, wxPos, wzPos, inp.facAng);
   }
 
-  // Trigger brief gaze glance down when trapping or gaining ball touch
   if ((inp.hasBall && !st.prevHasBall) || (extra && extra.trapT > 0.16)) {
     st.touchGlanceT = 0.26;
   }
@@ -584,7 +891,6 @@ export function evaluateFC26Anim(
   st.prevVzMs = vzMs;
   st.prevFac = inp.facAng;
 
-  // Detect slow backpedal sole-drag vs normal locomotion
   const isSoleDragBackpedal = vFwdMs < -0.35 && inp.hasBall && speedMs < 6.4;
 
   // 1. MOTION MATCHING
@@ -608,7 +914,6 @@ export function evaluateFC26Anim(
   const moveAngDeg = speedMs > 0.25 ? Math.abs(wrapAng(Math.atan2(vzMs, vxMs) - inp.facAng)) * (180 / Math.PI) : 0;
   out.locomotionMode = moveAngDeg > 130 ? 'BACKPEDAL' : moveAngDeg > 55 ? 'JOCKEY' : 'FORWARD';
 
-  // Physical stride cadence calibrated to ground distance
   const effStepLen = clamp(Math.max(clip.stepLenM, 0.72 + speedMs * 0.115), 0.72, 2.55);
   const phaseSign = vFwdMs < -0.45 ? -1 : 1;
   if (speedMs > 0.22 && !isActionOverride) {
@@ -627,7 +932,6 @@ export function evaluateFC26Anim(
   const isSkill = Boolean(extra?.isSkill);
   const isPushed = Boolean(extra?.isPushed) || inp.state === 2;
 
-  // Dynamic CoM drop on sharp cuts, hard braking, jockey, shielding, or sole-drag
   const turnDrop = clamp(Math.abs(st.yawRate) * 0.015, 0, 0.055);
   const brakeDrop = isBraking ? clamp((-aFwdMs2 - 3.5) * 0.008, 0, 0.045) : 0;
   const dynamicComDrop = turnDrop + brakeDrop + (inp.shielding ? 0.065 : 0) + (inp.isCh ? 0.04 : 0);
@@ -638,7 +942,6 @@ export function evaluateFC26Anim(
     dynamicComDrop +
     Math.abs(sL) * clip.bobM * mvS;
 
-  // 2. STANCE FOOT PINNING + CUBIC BEZIER SWING + 3. SOFT 2-BONE IK
   const grounded = wyPosM <= 0.06 && inp.state === 0;
   const kickWindupOrStrike = inp.isCh || inp.kA > 0;
   const allowFullFootLock = footLockEnabled && grounded && !isActionOverride;
@@ -768,7 +1071,6 @@ export function evaluateFC26Anim(
         f.curWz = f.wz;
         f.curLiftM = 0;
         f.stanceProg = Math.min(1, f.stanceProg + dt * (2.5 + speedMs * 0.35));
-        // Subtle heel-strike -> flat -> push-off ankle roll while pinned on grass
         f.curPitch = (0.14 - f.stanceProg * 0.30) * mvS;
         f.curRoll = clamp(st.yawRate * -0.075, -0.22, 0.22);
         f.curYaw = sideSign * 0.05 * mvS;
@@ -781,13 +1083,11 @@ export function evaluateFC26Anim(
         let destWx = idealWx + vxMs * predTime;
         let destWz = idealWz + vzMs * predTime;
 
-        // Backpedal Sole-Drag: swinging foot reaches atop the ball with toe tilted down
         if (isSoleDragBackpedal && i === 1 && extra) {
           destWx = wxPos + cosF * clamp(extra.ballLocalX - 0.04, 0.28, 0.56) + sideX * 0.06;
           destWz = wzPos + sinF * clamp(extra.ballLocalX - 0.04, 0.28, 0.56) + sideZ * 0.06;
         }
 
-        // Cubic Bezier 3D curved foot flight arc
         const spanX = destWx - f.swingStartX;
         const spanZ = destWz - f.swingStartZ;
         const p1X = f.swingStartX + spanX * 0.20 - vDirX * 0.08 * mvS;
@@ -801,12 +1101,10 @@ export function evaluateFC26Anim(
         f.curLiftM = evalCubicBezier(0, peakLift * 1.15, peakLift * 1.35, 0, u);
 
         if (isSoleDragBackpedal && i === 1) {
-          // Sole-drag plantarflexion (toe points down over ball)
           f.curPitch = -0.34 * Math.sin(u * Math.PI);
           f.curRoll = 0.08;
           f.curYaw = -0.14;
         } else {
-          // Toe-off plantarflexion (-0.40) -> mid-swing (+0.08) -> heel-strike dorsiflexion (+0.30)
           f.curPitch =
             u < 0.28
               ? -0.40 * (1 - u / 0.28)
@@ -840,7 +1138,6 @@ export function evaluateFC26Anim(
     footRollOff[i] = f.curRoll;
     footYawOff[i] = f.curYaw;
 
-    // Automatic pelvis drop keeps soft IK knees comfortably bent
     if (f.inStance && grounded && (footLockEnabled || ikEnabled)) {
       const horizSq = lx * lx + (lz - socketZ) * (lz - socketZ);
       const maxVert = Math.sqrt(Math.max(0.09, MAX_SOFT_REACH_M * MAX_SOFT_REACH_M - horizSq));
@@ -852,12 +1149,10 @@ export function evaluateFC26Anim(
   const clampedDropHipY = Math.max(baseHipY - 0.13, minReqHipY);
   st.hipY = expLerp(st.hipY, clampedDropHipY, 16, dt);
 
-  // Pelvis Lateral Weight Shift toward the active support leg
-  const supportBias = st.feet[1].lockBlend - st.feet[0].lockBlend; // -1 = Left weight, +1 = Right weight
+  const supportBias = st.feet[1].lockBlend - st.feet[0].lockBlend;
   const targetShiftZ = clamp(supportBias * 0.032 + clamp(st.yawRate * 0.01, -0.02, 0.02), -0.042, 0.042);
   st.pelvisShiftZ = expLerp(st.pelvisShiftZ, targetShiftZ, 12, dt);
 
-  // Hip-Torso Counter-Rotation with true counter-lag: hips respond briskly (25/s), chest follows smoothly (8.5/s)
   const turnLead = clamp(st.yawRate * 0.055, -0.20, 0.20);
   const soleDragTwist = isSoleDragBackpedal ? 0.16 : 0;
   const targetPelvisYaw = -sL * clip.pelvisYawAmp * mvS + turnLead + soleDragTwist;
@@ -879,9 +1174,8 @@ export function evaluateFC26Anim(
   st.pelvisPitch = expLerp(st.pelvisPitch, clamp(aFwdMs2 * 0.008, -0.09, 0.09), 15, dt);
   st.torsoPitch = expLerp(st.torsoPitch, targetPitch, 11, dt);
   st.torsoRoll = expLerp(st.torsoRoll, targetRoll, 11, dt);
-  st.spineYaw = expLerp(st.spineYaw, targetSpineYaw, 8.5, dt); // authentic counter-lag!
+  st.spineYaw = expLerp(st.spineYaw, targetSpineYaw, 8.5, dt);
 
-  // Arm Counter-Swing + Asymmetric Arm Flare (turns, braking, skills, impacts)
   let tArmSwingL = -sL * clip.armSwingAmp * mvS + 0.04;
   let tArmSwingR = sL * clip.armSwingAmp * mvS - 0.04;
   const flareBoost =
@@ -912,7 +1206,6 @@ export function evaluateFC26Anim(
   st.elbowBendL = expLerp(st.elbowBendL, tElbow + Math.max(0, -sL) * 0.12 * mvS, 14, dt);
   st.elbowBendR = expLerp(st.elbowBendR, tElbow + Math.max(0, sL) * 0.12 * mvS, 14, dt);
 
-  // Solve legs via Soft 2-Bone IK or smooth FK fallback
   if (ikEnabled && grounded) {
     const hipSockY = st.hipY + HIP_SOCKET_Y_OFFSET;
     const ikL = solveTwoBoneLegIK(
@@ -968,7 +1261,6 @@ export function evaluateFC26Anim(
     st.footPitchR = expLerp(st.footPitchR, -(tHipRZ + tKneeRZ) * 0.45 + footPitchOff[1], 16, dt);
   }
 
-  // 4. HEAD & NECK: Horizon Stabilization + Head-Turn Lead + Gaze Tracking
   let lookX = inp.ballX;
   let lookY = inp.ballY;
   let pitchScan = -st.torsoPitch * 0.65;
@@ -982,7 +1274,6 @@ export function evaluateFC26Anim(
     out.gazePhase = 'BALL';
     pitchScan = clamp((inp.ballZ - 14) * 0.0085 - st.torsoPitch * 0.4, 0.08, 0.48);
   } else if (isSoleDragBackpedal || st.touchGlanceT > 0) {
-    // Brief gaze drop onto ball at cleats during touch / sole-drag
     out.gazePhase = 'BALL';
     pitchScan = -0.34 - st.torsoPitch * 0.4;
   } else if (inp.hasBall) {
@@ -1000,17 +1291,14 @@ export function evaluateFC26Anim(
   }
 
   const angToLook = wrapAng(Math.atan2(lookY - inp.posY, lookX - inp.posX) - inp.facAng);
-  // Head-Turn Lead: anticipate turn trajectory before hips & shoulders catch up
   const turnAheadLead = clamp(-st.yawRate * 0.30, -0.58, 0.58);
   const tHeadYaw = clamp(
     -angToLook * 0.85 - st.spineYaw * 0.35 + turnAheadLead,
     -65 * DEG,
     65 * DEG,
   );
-  // Faster 18/s response on yaw so head leads the body into corners
   st.headYaw = expLerp(st.headYaw, tHeadYaw, 18, dt);
   st.headPitch = expLerp(st.headPitch, clamp(-(inp.hdP * 0.32) + pitchScan, -0.46, 0.50), 12, dt);
-  // Horizon Stabilization: cancel out torso/hip banking roll so head stays calmly level
   const tHorizonRoll = clamp(-(st.torsoRoll + st.hipRoll) * 0.82 + clamp(inp.hdR * 0.25, -0.1, 0.1), -0.26, 0.26);
   st.headRoll = expLerp(st.headRoll, tHorizonRoll, 16, dt);
 
