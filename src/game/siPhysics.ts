@@ -666,11 +666,11 @@ export function stepSICharacter(
     // Normal locomotion + air control
     const inAir = state.z > 0.02 || state.vz > 0;
     const rawDrib = matchSprint
-      ? Math.min(params.controlled_dribble_speed_ms, params.sprint_speed_ms * 0.56)
+      ? Math.min(params.controlled_dribble_speed_ms, params.sprint_speed_ms * 0.58)
       : params.controlled_dribble_speed_ms;
-    const rawSprintOff = matchSprint ? params.sprint_speed_ms * 1.16 : params.sprint_speed_ms;
+    const rawSprintOff = matchSprint ? params.sprint_speed_ms * 1.10 : params.sprint_speed_ms;
     const rawSprintBall = matchSprint
-      ? params.sprint_speed_ms * 1.12
+      ? params.sprint_speed_ms * 1.06
       : Math.min(params.sprint_speed_ms * 0.90, params.controlled_dribble_speed_ms * 1.24);
     const targetSpeedBase = (hasBall
       ? (sp ? rawSprintBall : rawDrib)
@@ -700,12 +700,18 @@ export function stepSICharacter(
       let vLat = state.vx * nX + state.vy * nY;
 
       const reversingOrSlowing = vFwd < -0.1 || targetSpeed < vFwd * 0.90;
-      const sprintAccelBoost = matchSprint && sp && !reversingOrSlowing ? 1.32 : 1.0;
+      // Heavier body mass genuinely slows takeoff & stopping momentum in live SI match mode
+      const massInertia = matchSprint ? clampSI(76.0 / params.mass_kg, 0.78, 1.12) : 1.0;
+      const heavyAccelScale = matchSprint ? 0.70 * massInertia : 1.0;
+      const heavyBrakeScale = matchSprint ? 0.76 * massInertia : 1.0;
+      const sprintAccelBoost = matchSprint && sp && !reversingOrSlowing ? 1.10 : 1.0;
       const fwdRate = Math.min(
-        (reversingOrSlowing ? params.max_deceleration_ms2 * gripStopBoost : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9) * stancePush * sprintAccelBoost)
+        (reversingOrSlowing
+          ? params.max_deceleration_ms2 * gripStopBoost * heavyBrakeScale
+          : params.max_acceleration_ms2 * gripAccelBoost * Math.max(1, paceMult * 0.9) * stancePush * sprintAccelBoost * heavyAccelScale)
           * fatigue.accelMult
           * surf.tractionMult,
-        tractionLimit * (reversingOrSlowing ? 1.25 : 1.05 * stancePush * sprintAccelBoost),
+        tractionLimit * (reversingOrSlowing ? 1.10 * heavyBrakeScale : 0.95 * stancePush * sprintAccelBoost * heavyAccelScale),
       );
       const fwdDiff = targetSpeed - vFwd;
       const fwdStep = fwdRate * safeDt;
@@ -757,8 +763,8 @@ export function stepSICharacter(
     let diff = desiredYaw - state.yaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    const effTurnSpeed = prevSpeed / (1 + (cleatGrip - 1.0) * 0.45);
-    const maxTurn = computeTurnRateRadS(params, effTurnSpeed) * (1 + (cleatGrip - 1.0) * 0.55) * safeDt;
+    const effTurnSpeed = prevSpeed / (1 + (cleatGrip - 1.0) * (matchSprint ? 0.25 : 0.45));
+    const maxTurn = computeTurnRateRadS(params, effTurnSpeed) * (1 + (cleatGrip - 1.0) * (matchSprint ? 0.30 : 0.55)) * safeDt;
     const appliedTurn = preserveFacing ? 0 : clampSI(diff, -maxTurn, maxTurn);
     state.yaw += appliedTurn;
     state.yawRate = appliedTurn / safeDt;

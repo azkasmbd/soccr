@@ -2971,10 +2971,10 @@ export class ApexPitchEngine {
       siSt.vz = p.vz * SI_M_PER_PX;
       siSt.yaw = p.fac;
       siSt.stamina = p.st;
-      const siPaceMult = 1.40;
+      const siPaceMult = 1.14;
       const inLenSi = Math.hypot(mx, my);
       const faceDotSi = inLenSi > 0.15 ? (mx / inLenSi) * Math.cos(p.fac) + (my / inLenSi) * Math.sin(p.fac) : 1;
-      const curSpdRatio = Math.hypot(p.vx, p.vy) / Math.max(1, siPm.sprint_speed_ms * siPaceMult * 1.16 * SI_PX_PER_M);
+      const curSpdRatio = Math.hypot(p.vx, p.vy) / Math.max(1, siPm.sprint_speed_ms * siPaceMult * 1.10 * SI_PX_PER_M);
       let slowBackpedal = false;
       if (inLenSi > 0.15 && faceDotSi < -0.45) {
         if (p.bpLocked) {
@@ -3003,8 +3003,8 @@ export class ApexPitchEngine {
         : 1.0;
       stepSICharacter(siSt, siPm, mx, my, sp, has, p.shielding, dt, siCfg.siSurface, {
         paceMult: siPaceMult,
-        cleatGripMult: 2.25,
-        inputDelayScale: 0.20,
+        cleatGripMult: 1.42,
+        inputDelayScale: 0.52,
         preserveFacing: slowBackpedal,
         stancePushFactor: pushFactor,
         matchSprintFeel: true,
@@ -3016,7 +3016,7 @@ export class ApexPitchEngine {
       if (p.st <= 0.25) p.stExhausted = true;
       else if (p.st >= 15) p.stExhausted = false;
       resSpd = Math.hypot(p.vx, p.vy);
-      mxS = siPm.sprint_speed_ms * siPaceMult * 1.16 * SI_PX_PER_M;
+      mxS = siPm.sprint_speed_ms * siPaceMult * 1.10 * SI_PX_PER_M;
     } else {
       const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0, wScale, sp);
       p.vx = res.vx;
