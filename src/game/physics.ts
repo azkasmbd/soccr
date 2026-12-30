@@ -158,6 +158,13 @@ const _simScratch: BallPhysicsState = {
   kt: 0,
 };
 
+export interface SimLineOptions {
+  backspin?: number;
+  drivenGround?: boolean;
+  maxSteps?: number;
+  noGroundBounce?: boolean;
+}
+
 export function simToLine(
   x: number,
   y: number,
@@ -171,6 +178,7 @@ export function simToLine(
   gx: number,
   out: SimLineResult = { t: 0, y: 0, z: 0, hit: false },
   gravScale = 1,
+  opts?: SimLineOptions,
 ): SimLineResult {
   const o = _simScratch;
   o.x = x;
@@ -183,25 +191,59 @@ export function simToLine(
   o.dip = dip;
   o.knk = knk;
   o.kt = 0;
-  o.backspin = 0;
-  o.drivenGround = false;
+  o.backspin = opts?.backspin ?? 0;
+  o.drivenGround = Boolean(opts?.drivenGround);
+  const maxSteps = opts?.maxSteps ?? 210;
+  const noBounce = Boolean(opts?.noGroundBounce);
   const dir = gx > x ? 1 : -1;
   let n = 0;
   let px = x;
   let py = y;
   let pz = z;
-  while (n < 150) {
+  while (n < maxSteps) {
     px = o.x;
     py = o.y;
     pz = o.z;
-    ballPhys(o, FDT, gravScale);
+    if (noBounce) {
+      const s2 = Math.hypot(o.vx, o.vy);
+      if (Math.abs(o.spin) > 0.02 && s2 > 60) {
+        const f = o.spin * C.bl.magnus * (o.z > 4 ? 1.15 : 0.65);
+        const ovx = o.vx;
+        o.vx += (-o.vy / s2) * f * FDT;
+        o.vy += (ovx / s2) * f * FDT;
+        o.spin *= Math.pow(0.985, FDT * 60);
+      }
+      if (o.knk > 0 && o.z > 6 && s2 > 200) {
+        o.kt += FDT;
+        const wave = Math.sin(o.kt * 15) + 0.55 * Math.cos(o.kt * 23);
+        const k = wave * o.knk * 0.78;
+        const ovx = o.vx;
+        o.vx += (-o.vy / s2) * k * FDT;
+        o.vy += (ovx / s2) * k * FDT;
+        o.vz += Math.sin(o.kt * 19) * o.knk * 0.22 * FDT;
+      }
+      const bs = o.backspin ?? 0;
+      if (bs > 0.01 && o.z > 2 && s2 > 80) {
+        o.vz += bs * 195 * FDT;
+      }
+      const dm = Math.pow(C.bl.aDrag, FDT * 60);
+      o.vx *= dm;
+      o.vy *= dm;
+      const gStep = C.bl.grav * clamp(gravScale, 0.7, 1.8) * (1 + (o.z > 2 ? dip : 0));
+      o.vz -= gStep * FDT;
+      o.x += o.vx * FDT;
+      o.y += o.vy * FDT;
+      o.z += o.vz * FDT;
+    } else {
+      ballPhys(o, FDT, gravScale);
+    }
     n++;
     if ((o.x - gx) * dir >= 0) {
       const denom = o.x - px;
       const f = Math.abs(denom) > 1e-4 ? clamp((gx - px) / denom, 0, 1) : 1;
       out.t = ((n - 1) + f) * FDT;
       out.y = py + (o.y - py) * f;
-      out.z = Math.max(0, pz + (o.z - pz) * f);
+      out.z = noBounce ? pz + (o.z - pz) * f : Math.max(0, pz + (o.z - pz) * f);
       out.hit = true;
       return out;
     }
@@ -219,6 +261,12 @@ export interface LaunchSolution {
   vz: number;
 }
 
+export interface SolveLaunchOptions {
+  backspin?: number;
+  drivenGround?: boolean;
+  maxSteps?: number;
+}
+
 export function solveLaunch(
   x: number,
   y: number,
@@ -234,24 +282,69 @@ export function solveLaunch(
   addY: number,
   out: LaunchSolution = { vx: 0, vy: 0, vz: 0 },
   gravScale = 1,
+  opts?: SolveLaunchOptions,
 ): LaunchSolution {
   const d = Math.hypot(gx - x, tY - y) || 1;
-  const g = C.bl.grav * clamp(gravScale, 0.7, 1.8) * (1 + dip);
+  const bs = opts?.backspin ?? 0;
+  const gEff = Math.max(120, C.bl.grav * clamp(gravScale, 0.7, 1.8) * (1 + dip) - bs * 195);
   let ang = Math.atan2(tY - y, gx - x);
   const T = d / Math.max(200, force * 0.85);
-  let vz = clamp((tH - z + 0.5 * g * T * T) / T, 0, 470);
+  let vz = clamp((tH - z + 0.5 * gEff * T * T) / T, 0, 470);
   const sr: SimLineResult = { t: 0, y: 0, z: 0, hit: false };
-  for (let it = 0; it < 6; it++) {
-    simToLine(x, y, z, Math.cos(ang) * force + addX, Math.sin(ang) * force + addY, vz, spin, dip, knk, gx, sr, gravScale);
-    vz = clamp(vz + ((tH - sr.z) / Math.max(0.15, sr.t)) * 0.85, 0, 470);
-    let da = Math.atan2(tY - y, gx - x) - Math.atan2(sr.y - y, gx - x);
-    while (da > Math.PI) da -= 6.28318;
-    while (da < -Math.PI) da += 6.28318;
-    ang += clamp(da * (Math.abs(spin) > 1 ? 0.75 : 0.95), -0.4, 0.4);
+  const simOpts: SimLineOptions = {
+    backspin: bs,
+    drivenGround: opts?.drivenGround,
+    maxSteps: opts?.maxSteps ?? 210,
+  };
+  const airOpts: SimLineOptions = {
+    backspin: bs,
+    drivenGround: opts?.drivenGround,
+    maxSteps: opts?.maxSteps ?? 210,
+    noGroundBounce: true,
+  };
+
+  for (let outer = 0; outer < 2; outer++) {
+    // Refine horizontal aim angle so lateral Magnus curve lands on tY
+    for (let it = 0; it < 4; it++) {
+      simToLine(x, y, z, Math.cos(ang) * force + addX, Math.sin(ang) * force + addY, vz, spin, dip, knk, gx, sr, gravScale, simOpts);
+      let da = Math.atan2(tY - y, gx - x) - Math.atan2(sr.y - y, gx - x);
+      while (da > Math.PI) da -= 6.28318;
+      while (da < -Math.PI) da += 6.28318;
+      ang += clamp(da * (Math.abs(spin) > 1 ? 0.75 : 0.95), -0.4, 0.4);
+    }
+    // Monotone bisection on vz (no ground bounce during solve) so shots never spike to vz=470
+    // and backspin chips match traceBallArc() target height tH cleanly!
+    const lvx = Math.cos(ang) * force + addX;
+    const lvy = Math.sin(ang) * force + addY;
+    let lo = 0;
+    let hi = 470;
+    simToLine(x, y, z, lvx, lvy, lo, spin, dip, knk, gx, sr, gravScale, airOpts);
+    if (sr.hit && sr.z >= tH) {
+      vz = lo;
+    } else {
+      simToLine(x, y, z, lvx, lvy, hi, spin, dip, knk, gx, sr, gravScale, airOpts);
+      if (sr.hit && sr.z <= tH) {
+        vz = hi;
+      } else {
+        for (let b = 0; b < 11; b++) {
+          const mid = (lo + hi) * 0.5;
+          simToLine(x, y, z, lvx, lvy, mid, spin, dip, knk, gx, sr, gravScale, airOpts);
+          if (!sr.hit) {
+            // Too slow horizontally to reach gx cleanly in 210 ticks; keep vz low/moderate rather than skyrocketing
+            hi = mid;
+            continue;
+          }
+          if (sr.z < tH) lo = mid;
+          else hi = mid;
+        }
+        vz = (lo + hi) * 0.5;
+      }
+    }
   }
+
   out.vx = Math.cos(ang) * force + addX;
   out.vy = Math.sin(ang) * force + addY;
-  out.vz = vz;
+  out.vz = clamp(vz, 0, 470);
   return out;
 }
 
@@ -957,10 +1050,10 @@ export function planSmartPass(
     speed = clamp(speed * energyMult, 390, 940);
   }
 
-  // Wrap/spin away from a defender close to the lane so tight ground passes bend past outstretched boots
-  // (Disabled for lofted and through passes so arrival accuracy stays exact!)
+  // Gentle wrap/spin away from a defender close to the lane so tight ground passes bend past outstretched boots
+  // without curving wide of the receiver (disabled for lofted and through passes so arrival accuracy stays exact!).
   let spin = 0;
-  if (!lofted && kind !== 'T' && bestClearance < 74 && !isBackheel) {
+  if (!lofted && kind !== 'T' && bestClearance < 68 && !isBackheel && dist <= 460) {
     let closestOpp: SimpleActor | null = null;
     let cd = 999;
     for (let i = 0; i < actors.length; i++) {
@@ -974,8 +1067,9 @@ export function planSmartPass(
     }
     if (closestOpp) {
       const cross = dirX * (closestOpp.y - ballY) - dirY * (closestOpp.x - ballX);
-      const tightMul = bestClearance < 42 ? 1.35 : 1.0;
-      spin = clamp((cross >= 0 ? -0.62 : 0.62) * tightMul * (0.65 + pasN * 0.6), -1.25, 1.25);
+      const tightMul = bestClearance < 40 ? 1.15 : 0.85;
+      const distFade = dist > 300 ? clamp(1 - (dist - 300) / 220, 0.3, 1) : 1;
+      spin = clamp((cross >= 0 ? -0.32 : 0.32) * tightMul * distFade * (0.65 + pasN * 0.45), -0.38, 0.38);
     }
   }
 
@@ -3215,58 +3309,10 @@ function evalCamPoseForDist(
   };
 }
 
-function pointsFitInsideCameraNdc(
-  pose: { cx: number; cy: number; cz: number; lx: number; ly: number; lz: number },
-  points: Array<{ x: number; y: number; z: number }>,
-  fovDeg: number,
-  aspect: number,
-  marginH: number,
-  marginV: number,
-): boolean {
-  const fx = pose.lx - pose.cx;
-  const fy = pose.ly - pose.cy;
-  const fz = pose.lz - pose.cz;
-  const fLen = Math.hypot(fx, fy, fz) || 1;
-  const fwdX = fx / fLen;
-  const fwdY = fy / fLen;
-  const fwdZ = fz / fLen;
-
-  // right = normalize(fwd x worldUp(0,1,0)) = normalize(-fwdZ, 0, fwdX)
-  const rxRaw = -fwdZ;
-  const rzRaw = fwdX;
-  const rLen = Math.hypot(rxRaw, rzRaw) || 1;
-  const rightX = rxRaw / rLen;
-  const rightZ = rzRaw / rLen;
-
-  // up = right x fwd
-  const upX = -rightZ * fwdY;
-  const upY = rightZ * fwdX - rightX * fwdZ;
-  const upZ = rightX * fwdY;
-
-  const halfTanV = Math.tan((fovDeg * Math.PI) / 360);
-  const halfTanH = halfTanV * Math.max(0.35, aspect);
-
-  for (let i = 0; i < points.length; i++) {
-    const pt = points[i];
-    const dx = pt.x - pose.cx;
-    const dy = pt.y - pose.cy;
-    const dz = pt.z - pose.cz;
-    const zCam = dx * fwdX + dy * fwdY + dz * fwdZ;
-    if (zCam <= 1.2) return false;
-    const xCam = dx * rightX + dz * rightZ;
-    const yCam = dx * upX + dy * upY + dz * upZ;
-    const ndcX = Math.abs(xCam / (zCam * halfTanH));
-    const ndcY = Math.abs(yCam / (zCam * halfTanV));
-    if (ndcX > marginH || ndcY > marginV) return false;
-  }
-  return true;
-}
-
 /**
  * Computes broadcast / dynamic / end-to-end camera target & distance:
  * - Spot center stays locked on the ball (or lagged human camera-operator ball spot `lookX/lookY`).
- * - Zooms out/in ONLY as needed around that ball-centered spot so active controlled player(s)
- *   and the ball stay visible inside the viewport.
+ * - Uses the user's configured zoom percentage cleanly without aggressive auto zoom-out.
  */
 export function computePlayerBallCameraFrame(params: {
   ballX: number;
@@ -3306,70 +3352,13 @@ export function computePlayerBallCameraFrame(params: {
   const zoomDistScale = zoomPctToDistanceScale(params.zoomPct);
   const px = 1 - Math.min(1, Math.min(params.ballX, fieldW - params.ballX) / (fieldW * 0.48));
   const portraitZoom = params.aspect < 1.0 ? 1.22 : 1.0;
-  const dBase =
+  const chosenDist =
     46 *
     zoomDistScale *
     portraitZoom *
     (1 - px * (params.camPreset === 'Dynamic Tele' ? 0.18 : 0.1));
 
   const pr = params.pitchDeg * 0.017453;
-
-  // Build world-space target points to keep strictly inside frame: ball + every active controlled player (feet + head)
-  const worldTargets: Array<{ x: number; y: number; z: number }> = [
-    {
-      x: (params.ballX - hw) * CAM_WS,
-      y: Math.max(0.22, params.ballZ * CAM_WS + 0.22),
-      z: (params.ballY - hh) * CAM_WS,
-    },
-  ];
-  for (let i = 0; i < params.players.length; i++) {
-    const p = params.players[i];
-    const wxP = (p.x - hw) * CAM_WS;
-    const wzP = (p.y - hh) * CAM_WS;
-    const py0 = (p.z ?? 0) * CAM_WS;
-    worldTargets.push({ x: wxP, y: py0, z: wzP });
-    worldTargets.push({ x: wxP, y: py0 + 1.85, z: wzP });
-  }
-
-  let chosenDist = dBase;
-  if (worldTargets.length > 1) {
-    const dMax = Math.max(dBase, 118);
-    const fitsAtBase = pointsFitInsideCameraNdc(
-      evalCamPoseForDist(lxBase, lyBase, lzBase, pr, dBase, params.e2e, params.atkDir),
-      worldTargets,
-      params.fovDeg,
-      params.aspect,
-      0.82,
-      0.78,
-    );
-    if (!fitsAtBase) {
-      let lo = dBase;
-      let hi = dMax;
-      const fitsAtMax = pointsFitInsideCameraNdc(
-        evalCamPoseForDist(lxBase, lyBase, lzBase, pr, hi, params.e2e, params.atkDir),
-        worldTargets,
-        params.fovDeg,
-        params.aspect,
-        0.82,
-        0.78,
-      );
-      if (!fitsAtMax) {
-        chosenDist = dMax;
-      } else {
-        for (let iter = 0; iter < 11; iter++) {
-          const mid = (lo + hi) * 0.5;
-          const poseMid = evalCamPoseForDist(lxBase, lyBase, lzBase, pr, mid, params.e2e, params.atkDir);
-          if (pointsFitInsideCameraNdc(poseMid, worldTargets, params.fovDeg, params.aspect, 0.82, 0.78)) {
-            hi = mid;
-          } else {
-            lo = mid;
-          }
-        }
-        chosenDist = hi;
-      }
-    }
-  }
-
   const finalPose = evalCamPoseForDist(lxBase, lyBase, lzBase, pr, chosenDist, params.e2e, params.atkDir);
   return {
     ...finalPose,

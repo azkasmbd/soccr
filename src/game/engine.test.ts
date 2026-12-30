@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  advanceTutorialStep,
+  createTutorialState,
+  getCurrentTutorialStep,
+  getTutorialSnapshot,
+  recordTutorialEvent,
+  tickTutorialState,
+  TUTORIAL_ADVANCE_DELAY_S,
+  TUTORIAL_STEPS,
+} from './tutorial';
+import {
   createSlideTackleState,
   evaluateSlideTacklePose,
   getSlideFrictionMu,
@@ -1499,11 +1509,35 @@ import {
   triggerSIJump,
   triggerSISlideTackle,
 } from './siPhysics';
-import { C, normalizeSiPhysicsConfig, resolveEffectiveWeight, SI_BETA_AUTO_WEIGHT } from './types';
+import {
+  clampRadialOpacity,
+  clampRadialSensitivity,
+  computeDesktopStepPx,
+  computeTouchDeadzonePx,
+  DEFAULT_TOUCH_LAYOUT,
+  describeArcWedgePath,
+  getWedgeAngles,
+  getWheelOptions,
+  isInsideCancelTarget,
+  isRadialKeyDisabledInBeta,
+  normalizeTouchLayout,
+  PASS_WHEEL_OPTIONS,
+  passVariationToKind,
+  pickRadialIndexFromVector,
+  RADIAL_OPACITY_DEFAULT,
+  RADIAL_SENSITIVITY_DEFAULT,
+  SHOOT_WHEEL_OPTIONS,
+  shootVariationToSmartType,
+  SKILL_WHEEL_OPTIONS,
+  skillVariationToMoveId,
+  stepRadialIndex,
+} from './radialControls';
+import { SKILL_SPECS } from './skillsAndPractice';
+import { C, normalizeRadialControlsConfig, normalizeSiPhysicsConfig, resolveEffectiveWeight, SI_BETA_AUTO_WEIGHT } from './types';
 
-test('KeyBindings defaults include skill, knockon, shield, and reset', () => {
+test('KeyBindings defaults include skill, shield, and reset (knockon removed)', () => {
   assert.equal(C.defaultKeys.p1.skill, 'KeyE');
-  assert.equal(C.defaultKeys.p1.knockon, 'Space');
+  assert.equal('knockon' in C.defaultKeys.p1, false);
   assert.equal(C.defaultKeys.p1.shield, 'KeyF');
   assert.equal(C.defaultKeys.p1.reset, 'KeyR');
   assert.deepEqual(normalizeSiPhysicsConfig({}), {
@@ -4361,7 +4395,7 @@ test('r21 broadcast camera centers on the ball, zooms out/in only to keep contro
     };
   };
 
-  // 1) Controlled player and ball separated: spot stays centered on BALL (`focusX === bX, ballNdcX ≈ 0`) while zoom adjusts so BOTH stay inside NDC [-0.85, +0.85]
+  // 1) Pure ball-centered framing: spot stays locked on BALL (`focusX === bX, ballNdcX ≈ 0`) and distance strictly follows user zoom % (NO auto zoom-out for separated players!)
   const scenarios = [
     { label: 'broadcast-16x9-split', pX: 360, pY: 280, bX: 820, bY: 460, preset: 'Broadcast', pitch: 54, zoomPct: 90, e2e: false, aspect: 16 / 9, fov: 42 },
     { label: 'dyn-tele-100pct-pass', pX: 420, pY: 500, bX: 780, bY: 260, preset: 'Dynamic Tele', pitch: 38, zoomPct: 100, e2e: false, aspect: 16 / 9, fov: 42 },
@@ -4375,18 +4409,23 @@ test('r21 broadcast camera centers on the ball, zooms out/in only to keep contro
       camPreset: sc.preset, pitchDeg: sc.pitch, zoomPct: sc.zoomPct,
       e2e: sc.e2e, atkDir: 1, aspect: sc.aspect, fovDeg: sc.fov,
     });
+    const noPlayersFrame = computePlayerBallCameraFrame({
+      ballX: sc.bX, ballY: sc.bY, ballZ: 12, ballVx: 180, ballVy: 0,
+      players: [],
+      camPreset: sc.preset, pitchDeg: sc.pitch, zoomPct: sc.zoomPct,
+      e2e: sc.e2e, atkDir: 1, aspect: sc.aspect, fovDeg: sc.fov,
+    });
     assert.equal(frame.focusX, sc.bX, `${sc.label} spot focusX must stay on the ball`);
     assert.equal(frame.focusY, sc.bY, `${sc.label} spot focusY must stay on the ball`);
+    assert.equal(frame.distM, noPlayersFrame.distM, `${sc.label} distance must stay strictly fixed to user zoom % (no auto zoom-out)`);
     const ballNdc = projectNdc(frame, (sc.bX - HW) * 0.04, 12 * 0.04 + 0.22, (sc.bY - HH) * 0.04, sc.fov, sc.aspect);
-    const pHeadNdc = projectNdc(frame, (sc.pX - HW) * 0.04, 1.85, (sc.pY - HH) * 0.04, sc.fov, sc.aspect);
     assert.ok(ballNdc.zCam > 1.2 && Math.abs(ballNdc.ndcX) <= 0.85 && Math.abs(ballNdc.ndcY) <= 0.82, `${sc.label} ball out of frame: ${JSON.stringify(ballNdc)}`);
     if (!sc.e2e) {
       assert.ok(Math.abs(ballNdc.ndcX) < 0.06, `${sc.label} ball should remain horizontally centered, got ndcX=${ballNdc.ndcX.toFixed(3)}`);
     }
-    assert.ok(pHeadNdc.zCam > 1.2 && Math.abs(pHeadNdc.ndcX) <= 0.85 && Math.abs(pHeadNdc.ndcY) <= 0.82, `${sc.label} player out of frame: ${JSON.stringify(pHeadNdc)}`);
   }
 
-  // 1b) Pass in flight: once ball is passed, active player switches to target receiver ONLY, so even at 100% zoom the receiver enters the frame immediately
+  // 1b) Pass in flight at 100% zoom stays tight and ball-centered (no aggressive zoom-out spike)
   const passReceiverFrame = computePlayerBallCameraFrame({
     ballX: 480, ballY: 360, ballZ: 24, ballVx: 360, ballVy: -80,
     players: [{ x: 860, y: 240, z: 0 }],
@@ -4394,10 +4433,9 @@ test('r21 broadcast camera centers on the ball, zooms out/in only to keep contro
     e2e: false, atkDir: 1, aspect: 16 / 9, fovDeg: 42,
   });
   assert.equal(passReceiverFrame.focusX, 480, 'Mid-flight pass camera spot stays centered on ball');
+  assert.ok(passReceiverFrame.distM <= 18.5, `100% zoom pass camera must remain tight (<=18.5m), got ${passReceiverFrame.distM.toFixed(1)}m`);
   const midPassBallNdc = projectNdc(passReceiverFrame, (480 - HW) * 0.04, 24 * 0.04 + 0.22, (360 - HH) * 0.04, 42, 16 / 9);
-  const midPassRecNdc = projectNdc(passReceiverFrame, (860 - HW) * 0.04, 1.85, (240 - HH) * 0.04, 42, 16 / 9);
   assert.ok(Math.abs(midPassBallNdc.ndcX) < 0.06, `Mid-flight ball stays centered, got ${midPassBallNdc.ndcX.toFixed(3)}`);
-  assert.ok(midPassRecNdc.zCam > 1.2 && Math.abs(midPassRecNdc.ndcX) <= 0.85 && Math.abs(midPassRecNdc.ndcY) <= 0.82, `Pass target receiver must immediately fit inside frame, got ${JSON.stringify(midPassRecNdc)}`);
 
   // 2) Percentage Zoom: higher % => closer camera, and 100% reaches tight close-up (~16.6m)
   const dScale20 = zoomPctToDistanceScale(20);
@@ -4493,5 +4531,239 @@ test('r22 pass-aim latch preserves lob/pass receiver auto-tracking while pass-ai
     false,
     'Intentionally changing stick angle after pass launch should yield manual receiver control',
   );
+});
+
+test('r23 interactive 7-step tutorial enforces objective progression, pass kinds, opponent setups, and completion', () => {
+  const st = createTutorialState();
+  assert.equal(TUTORIAL_STEPS.length, 7);
+  assert.equal(getCurrentTutorialStep(st).id, 'DRIBBLE');
+  assert.equal(getCurrentTutorialStep(st).opponents, 0);
+
+  // 1) DRIBBLE accumulates distance & requires reaching target
+  assert.equal(recordTutorialEvent(st, { type: 'DRIBBLE_DIST', distPx: 120, sprinting: true }), false);
+  assert.ok(Math.abs(getTutorialSnapshot(st).progress01 - 120 / 210) < 0.02);
+  assert.equal(recordTutorialEvent(st, { type: 'DRIBBLE_DIST', distPx: 95, sprinting: true }), true);
+  assert.equal(tickTutorialState(st, TUTORIAL_ADVANCE_DELAY_S + 0.05), 'next');
+
+  // 2) PASS rejects through/lob passes and clears on ground pass 'G'
+  assert.equal(getCurrentTutorialStep(st).id, 'PASS');
+  assert.equal(getCurrentTutorialStep(st).teammates, 1);
+  assert.equal(getCurrentTutorialStep(st).opponents, 1);
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'T' }), false);
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'G' }), true);
+  assert.equal(tickTutorialState(st, TUTORIAL_ADVANCE_DELAY_S + 0.05), 'next');
+
+  // 3) THROUGH rejects ground pass and clears on 'T'
+  assert.equal(getCurrentTutorialStep(st).id, 'THROUGH');
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'G' }), false);
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'T' }), true);
+  assert.equal(advanceTutorialStep(st), 'next');
+
+  // 4) LOB uses a block_lane defender and clears on chip 'C'
+  const lobDef = getCurrentTutorialStep(st);
+  assert.equal(lobDef.id, 'LOB');
+  assert.equal(lobDef.opps[0]?.behavior, 'block_lane');
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'G' }), false);
+  assert.equal(recordTutorialEvent(st, { type: 'PASS_COMPLETE', kind: 'C' }), true);
+  assert.equal(advanceTutorialStep(st), 'next');
+
+  // 5) SKILL clears on SKILL_USED
+  assert.equal(getCurrentTutorialStep(st).id, 'SKILL');
+  assert.equal(getCurrentTutorialStep(st).opps[0]?.behavior, 'approach');
+  assert.equal(recordTutorialEvent(st, { type: 'SKILL_USED' }), true);
+  assert.equal(advanceTutorialStep(st), 'next');
+
+  // 6) DEFEND starts ball with opponent and clears on BALL_STOLEN
+  const defStep = getCurrentTutorialStep(st);
+  assert.equal(defStep.id, 'DEFEND');
+  assert.equal(defStep.ballStart, 'opponent');
+  assert.equal(defStep.opps[0]?.behavior, 'carry');
+  assert.equal(recordTutorialEvent(st, { type: 'BALL_STOLEN' }), true);
+  assert.equal(advanceTutorialStep(st), 'next');
+
+  // 7) SHOOT has GK only and marks tutorial completed on GOAL_SCORED
+  const shootStep = getCurrentTutorialStep(st);
+  assert.equal(shootStep.id, 'SHOOT');
+  assert.equal(shootStep.useGk, true);
+  assert.equal(shootStep.opponents, 0);
+  assert.equal(recordTutorialEvent(st, { type: 'GOAL_SCORED' }), true);
+  assert.equal(tickTutorialState(st, TUTORIAL_ADVANCE_DELAY_S + 0.05), 'complete');
+  assert.equal(st.completed, true);
+  assert.equal(getTutorialSnapshot(st).completed, true);
+  assert.ok(st.stepsCleared.every(Boolean), 'All 7 tutorial steps should be recorded as cleared');
+});
+
+test('r24: radial controls define pass/shoot/skill wheels, angle picking, desktop stepping & layout bounds', () => {
+  // Pass wheel has exact 3 options: SMART, LOB, THROUGH
+  assert.deepEqual(
+    PASS_WHEEL_OPTIONS.map((o) => o.id),
+    ['SMART', 'LOB', 'THROUGH'],
+  );
+  assert.equal(passVariationToKind('SMART'), 'G');
+  assert.equal(passVariationToKind('LOB'), 'C');
+  assert.equal(passVariationToKind('THROUGH'), 'T');
+
+  // Shoot wheel covers all 7 smart kick variations including knuckle & trivela
+  const shootIds = SHOOT_WHEEL_OPTIONS.map((o) => o.id);
+  assert.equal(shootIds.length, 7);
+  for (const required of ['STRAIGHT_LASER', 'FINESSE', 'TRIVELA', 'KNUCKLE', 'CHIP', 'TOE_POKE', 'CLINICAL_FINISH']) {
+    assert.ok(shootIds.includes(required as never), `Missing shoot variation ${required}`);
+  }
+  assert.equal(shootVariationToSmartType('AUTO'), null);
+  assert.equal(shootVariationToSmartType('KNUCKLE'), 'KNUCKLE');
+
+  // Skill wheel matches every non-NONE SKILL_SPECS move
+  const expectedSkills = Object.keys(SKILL_SPECS).filter((id) => id !== 'NONE');
+  assert.equal(SKILL_WHEEL_OPTIONS.length, expectedSkills.length);
+  for (const sk of expectedSkills) {
+    assert.ok(SKILL_WHEEL_OPTIONS.some((o) => o.id === sk), `Missing skill variation ${sk}`);
+  }
+  assert.equal(skillVariationToMoveId('AUTO'), null);
+  assert.equal(skillVariationToMoveId('ELASTICO'), 'ELASTICO');
+  assert.equal(getWheelOptions('pass').length, 3);
+  assert.equal(getWheelOptions('shoot').length, 7);
+  assert.equal(getWheelOptions('skill').length, 7);
+
+  // Deadzone returns -1, clockwise 12 o'clock mapping picks expected wedges
+  assert.equal(pickRadialIndexFromVector(5, 5, 3, 22), -1);
+  assert.equal(pickRadialIndexFromVector(0, -60, 3, 22), 0); // 12 o'clock -> SMART
+  assert.equal(pickRadialIndexFromVector(52, 30, 3, 22), 1); // 4 o'clock -> LOB
+  assert.equal(pickRadialIndexFromVector(-52, 30, 3, 22), 2); // 8 o'clock -> THROUGH
+
+  // Desktop hidden-cursor horizontal stepping with residual carry & wrap-around
+  let step = stepRadialIndex(-1, 14, 3, 28);
+  assert.equal(step.index, -1);
+  assert.equal(step.residualPx, 14);
+  step = stepRadialIndex(step.index, step.residualPx + 14, 3, 28);
+  assert.equal(step.index, 0);
+  assert.equal(step.residualPx, 0);
+  step = stepRadialIndex(step.index, -30, 3, 28);
+  assert.equal(step.index, 2);
+  assert.equal(step.residualPx, -2);
+  step = stepRadialIndex(2, 28, 3, 28);
+  assert.equal(step.index, 0);
+
+  // SVG arc wedge geometry returns valid closed path
+  const ang = getWedgeAngles(0, 3);
+  assert.ok(Math.abs(ang.midRad + Math.PI / 2) < 1e-6);
+  const path = describeArcWedgePath(120, 120, 42, 112, ang.startRad, ang.endRad);
+  assert.ok(path.startsWith('M ') && path.endsWith(' Z') && path.includes(' A '));
+
+  // Layout normalization clamps extreme values & preserves defaults
+  const norm = normalizeTouchLayout({
+    shoot: { xPct: 200, yPct: -5, scale: 9 },
+    pass: { xPct: Number.NaN, yPct: 50, scale: 0.1 },
+  });
+  assert.deepEqual(norm.shoot, { xPct: 95, yPct: 12, scale: 1.55 });
+  assert.deepEqual(norm.pass, { xPct: DEFAULT_TOUCH_LAYOUT.pass.xPct, yPct: 50, scale: 0.65 });
+  assert.deepEqual(norm.joystick, DEFAULT_TOUCH_LAYOUT.joystick);
+
+  const cfgNorm = normalizeRadialControlsConfig({ betaRadialControls: true });
+  assert.equal(cfgNorm.betaRadialControls, true);
+  assert.equal(cfgNorm.radialSensitivity, RADIAL_SENSITIVITY_DEFAULT);
+  assert.equal(cfgNorm.radialOpacity, RADIAL_OPACITY_DEFAULT);
+  assert.deepEqual(cfgNorm.touchLayout, DEFAULT_TOUCH_LAYOUT);
+
+  // Sensitivity & opacity clamping + step/deadzone inverse scaling
+  assert.equal(clampRadialSensitivity(5), 25);
+  assert.equal(clampRadialSensitivity(999), 200);
+  assert.equal(clampRadialOpacity(10), 25);
+  assert.equal(clampRadialOpacity(200), 100);
+  assert.ok(computeDesktopStepPx(200) < computeDesktopStepPx(100));
+  assert.ok(computeDesktopStepPx(100) < computeDesktopStepPx(50));
+  assert.ok(computeTouchDeadzonePx(200) < computeTouchDeadzonePx(100));
+  assert.ok(computeTouchDeadzonePx(100) < computeTouchDeadzonePx(50));
+
+  // Cancel badge hit-testing & beta-disabled legacy keybinds
+  assert.equal(isInsideCancelTarget(100, 100, 100, 100, 36), true);
+  assert.equal(isInsideCancelTarget(150, 100, 100, 100, 36), false);
+  assert.equal(isRadialKeyDisabledInBeta('through'), true);
+  assert.equal(isRadialKeyDisabledInBeta('chip'), false);
+  assert.equal(isRadialKeyDisabledInBeta('shoot'), false);
+  assert.equal(isRadialKeyDisabledInBeta('pass'), false);
+  assert.equal(isRadialKeyDisabledInBeta('skill'), false);
+
+  // Half-time radar consistency: with sidesSwapped=false, a player who swapped to the right half (x > HW)
+  // renders on the right side of the radar matching the live pitch view 1:1.
+  const homeRightHalf = fieldToRadar(FW * 0.85, HH, 200, 120, 10, false);
+  const awayLeftHalf = fieldToRadar(FW * 0.15, HH, 200, 120, 10, false);
+  assert.ok(homeRightHalf.rx > awayLeftHalf.rx);
+  assert.ok(homeRightHalf.rx > 100 && awayLeftHalf.rx < 100);
+});
+
+test('ground pass tight-lane spin stays bounded so passes arrive accurately on target', () => {
+  const passer = makeActor({ id: 4, tm: 0, ix: 4, x: 400, y: 500, fac: 0, pas: 95 });
+  const mateMid = makeActor({ id: 5, tm: 0, ix: 5, x: 760, y: 500, fac: 0 });
+  const laneOppMid = makeActor({ id: 9, tm: 1, ix: 2, x: 580, y: 536, fac: Math.PI });
+  const midPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, mateMid, laneOppMid], null, 0);
+  assert.ok(Math.abs(midPlan.spin) <= 0.38, `Expected bounded ground-pass spin <= 0.38, got ${midPlan.spin}`);
+
+  // Simulate actual ballPhys arrival distance — must land cleanly inside control radius (dCtrl = 28)
+  const b = {
+    x: passer.x,
+    y: passer.y,
+    z: 0,
+    vx: midPlan.vx,
+    vy: midPlan.vy,
+    vz: midPlan.vz,
+    spin: midPlan.spin,
+    dip: 0,
+    knk: 0,
+    kt: 0,
+    drivenGround: midPlan.driven,
+  };
+  let minDist = 999;
+  for (let i = 0; i < 90; i++) {
+    ballPhys(b, 1 / 60, 1);
+    minDist = Math.min(minDist, Math.hypot(b.x - mateMid.x, b.y - mateMid.y));
+  }
+  assert.ok(minDist <= 12, `Expected tight-lane ground pass to arrive within 12px, got ${minDist.toFixed(1)}px`);
+
+  // Long ground pass (> 460px) uses zero lateral spin so it never bends wide of a sprinting runner
+  const mateLong = makeActor({ id: 6, tm: 0, ix: 6, x: 940, y: 500, vx: 180, vy: -60, fac: -0.3 });
+  const laneOppLong = makeActor({ id: 10, tm: 1, ix: 3, x: 660, y: 528, fac: Math.PI });
+  const longPlan = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, mateLong, laneOppLong], null, 0);
+  assert.equal(longPlan.spin, 0, `Expected long ground pass spin === 0 for exact delivery, got ${longPlan.spin}`);
+});
+
+test('shooting, chip, penalty, and set-piece markers match simulated ballPhys height and landing', () => {
+  const scratch = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, dip: 0, knk: 0, kt: 0 };
+  const pts = Array.from({ length: 12 }, () => ({ x: 0, y: 0, z: 0 }));
+
+  // 1) Chip shot with backspin must solve to target height under crossbar (no +50px overshoot!)
+  const chipSol = solveLaunch(1280, 200, 0, FW, 549, 36, 560, -0.1, 0, 0, 0, 0, undefined, 1.18, { backspin: 0.55 });
+  const chipTr = traceBallArc(1280, 200, 0, chipSol.vx, chipSol.vy, chipSol.vz, -0.1, 0, 0, scratch, pts, {
+    goalX: FW, maxSteps: 210, maxReachPx: 1400, stopOnBounce: false, gravScale: 1.18, backspin: 0.55,
+  });
+  assert.ok(Math.abs(chipTr.endZ - 36) <= 5, `Chip marker endZ (${chipTr.endZ.toFixed(1)}) should stay close to target 36`);
+  assert.ok(chipTr.endZ <= 44, `Chip marker must stay below crossbar (44), got ${chipTr.endZ.toFixed(1)}`);
+
+  // 2) Box finesse/power shot must hit exact target Y and Z (<1.5px) at gravScale=1.18
+  const boxSol = solveLaunch(1260, HH, 0, FW, 549, 18, 760, -1.2, 0.26, 0, 0, 0, undefined, 1.18, { backspin: 0 });
+  const boxTr = traceBallArc(1260, HH, 0, boxSol.vx, boxSol.vy, boxSol.vz, -1.2, 0.26, 0, scratch, pts, {
+    goalX: FW, maxSteps: 210, maxReachPx: 1400, stopOnBounce: false, gravScale: 1.18, backspin: 0,
+  });
+  assert.ok(Math.abs(boxTr.endY - 549) <= 1.5, `Box shot Y drift too high: ${boxTr.endY}`);
+  assert.ok(Math.abs(boxTr.endZ - 18) <= 1.5, `Box shot Z drift too high: ${boxTr.endZ}`);
+
+  // 3) Penalty shot solved with gravScale=1.18 must hit target Z accurately (<1.5px)
+  const penSol = solveLaunch(FW - 165, HH, 0, FW, HH + 40, 26, 860, 0, 0.1, 0, 0, 0, undefined, 1.18);
+  const penTr = traceBallArc(FW - 165, HH, 0, penSol.vx, penSol.vy, penSol.vz, 0, 0.1, 0, scratch, pts, {
+    goalX: FW, maxSteps: 210, maxReachPx: 1400, stopOnBounce: false, gravScale: 1.18,
+  });
+  assert.ok(Math.abs(penTr.endZ - 26) <= 1.5, `Penalty Z drift too high: ${penTr.endZ}`);
+
+  // 4) Corner kick preview with backspin=0.55 matches actual ballPhys landing spot
+  const taker = makeActor({ id: 4, tm: 0, ix: 4, x: FW - 10, y: 10, fac: 0 });
+  const corner = computeSetPieceLaunch('CORNER', taker, FW - 10, 10, Math.PI * 0.72, 0, 0.55, 1, [taker], 'C', 0.5);
+  const cornerTr = traceBallArc(FW - 10, 10, 0, corner.vx, corner.vy, corner.vz, corner.spin, corner.dip, 0, scratch, pts, {
+    goalX: null, maxSteps: 210, maxReachPx: 1400, stopOnBounce: true, minBounceStep: 6, gravScale: 1.18, backspin: 0.55,
+  });
+  const sim = { x: FW - 10, y: 10, z: 0, vx: corner.vx, vy: corner.vy, vz: corner.vz, spin: corner.spin, dip: corner.dip, knk: 0, kt: 0, backspin: 0.55 };
+  for (let i = 0; i < 210; i++) {
+    ballPhys(sim, 1 / 60, 1.18);
+    if (i >= 5 && sim.z <= 0) break;
+  }
+  assert.ok(Math.hypot(sim.x - cornerTr.endX, sim.y - cornerTr.endY) <= 12, 'Corner preview must match ballPhys landing spot');
 });
 

@@ -19,7 +19,7 @@ export type KickStyle =
   | 'HEADER'
   | 'BACKHEEL';
 
-export type SkillMoveType = 'NONE' | 'LANE_CHANGE' | 'ROULETTE' | 'KNOCK_ON';
+export type SkillMoveType = 'NONE' | 'LANE_CHANGE' | 'ROULETTE';
 
 export type GKSaveType = 'NONE' | 'LOW_DIVE' | 'TOP_STRETCH' | 'FOOT_SAVE';
 

@@ -15,6 +15,18 @@ import {
   type PlayerMatchStats,
 } from './matchStats';
 import {
+  advanceTutorialStep,
+  createTutorialState,
+  getCurrentTutorialStep,
+  getTutorialSnapshot,
+  recordTutorialEvent,
+  resetCurrentTutorialStepProgress,
+  tickTutorialState,
+  type TutorialEvent,
+  type TutorialHudSnapshot,
+  type TutorialState,
+} from './tutorial';
+import {
   buildPlayerRig,
   createSharedCharacterAssets,
   updateRigTeamColors,
@@ -202,7 +214,16 @@ import {
   createShotAnalysisResult,
   type ShotActorLite,
   type ShotAnalysisResult,
+  type SmartKickType,
 } from './shotIntelligence';
+import {
+  passVariationToKind,
+  shootVariationToSmartType,
+  skillVariationToMoveId,
+  type PassVariationId,
+  type ShootVariationId,
+  type SkillVariationId,
+} from './radialControls';
 import {
   buildPlayerIdleFootLegCapsules,
   canPlayerKickOwnedBall,
@@ -332,7 +353,6 @@ interface PlayerEnt extends SimpleActor {
   skillType: SkillMoveType;
   skillT: number;
   gkSaveType: GKSaveType;
-  knockOnCd: number;
   rsStyle: RealisticShotStyle;
   rsKickSide: number;
   rsPlantOffM: number;
@@ -366,7 +386,6 @@ interface InputBuf {
   sRC: number;
   mC: number;
   skC: number;
-  koC: number;
   sdC: number;
   lp: number;
   lt: number;
@@ -376,28 +395,26 @@ interface InputBuf {
   lsr: number;
   lm: number;
   lsk: number;
-  lko: number;
   lsd: number;
   bufS: number;
   bufP: number;
   bufT: number;
   bufC: number;
   bufSk: number;
-  bufKo: number;
   bufSd: number;
 }
 
 const mkI = (): InputBuf => ({
   mx: 0, my: 0, sh: false, sp: false, shd: false,
-  pC: 0, tC: 0, cC: 0, wC: 0, sPC: 0, sRC: 0, mC: 0, skC: 0, koC: 0, sdC: 0,
-  lp: 0, lt: 0, lc: 0, lw: 0, lsp: 0, lsr: 0, lm: 0, lsk: 0, lko: 0, lsd: 0,
-  bufS: 0, bufP: 0, bufT: 0, bufC: 0, bufSk: 0, bufKo: 0, bufSd: 0,
+  pC: 0, tC: 0, cC: 0, wC: 0, sPC: 0, sRC: 0, mC: 0, skC: 0, sdC: 0,
+  lp: 0, lt: 0, lc: 0, lw: 0, lsp: 0, lsr: 0, lm: 0, lsk: 0, lsd: 0,
+  bufS: 0, bufP: 0, bufT: 0, bufC: 0, bufSk: 0, bufSd: 0,
 });
 
 const KICK_STYLE_ORDER: KickStyle[] = [
   'NONE', 'POWER', 'FINESSE', 'CHIP', 'LOW_DRIVEN', 'VOLLEY_SIDE', 'BICYCLE', 'HEADER', 'BACKHEEL',
 ];
-const SKILL_TYPE_ORDER: SkillMoveType[] = ['NONE', 'LANE_CHANGE', 'ROULETTE', 'KNOCK_ON'];
+const SKILL_TYPE_ORDER: SkillMoveType[] = ['NONE', 'LANE_CHANGE', 'ROULETTE'];
 const SAVE_TYPE_ORDER: GKSaveType[] = ['NONE', 'LOW_DIVE', 'TOP_STRETCH', 'FOOT_SAVE'];
 
 function detectSoftwareGl(): boolean {
@@ -421,6 +438,7 @@ export interface EngineCallbacks {
   onFullTime: () => void;
   onToast: (msg: string, kind?: 'info' | 'warn' | 'err') => void;
   onSkillUsed?: (txt: string) => void;
+  onTutorialUpdate?: (snap: TutorialHudSnapshot | null) => void;
   onNetState: (state: NetState) => void;
   onKeybindCaptured?: (player: 'p1' | 'p2', action: keyof KeyBindings, code: string) => void;
 }
@@ -579,6 +597,12 @@ export class ApexPitchEngine {
   private freestyleCycle = 0;
   private lastUsedSkill: SkillMoveId = 'NONE';
   private practiceCfg: PracticeConfig = { teammates: 0, opponents: 0, useGk: false };
+  private tutorialState: TutorialState = createTutorialState();
+  private tutorialOppBehaviors: Record<number, 'hold' | 'approach' | 'carry' | 'block_lane'> = {};
+  private tutorialOppSpawns: Record<number, { x: number; y: number }> = {};
+  private tutorialMateSpawns: Record<number, { x: number; y: number }> = {};
+  private tutorialFailResetT = 0;
+  private lastTutorialPassKind: 'G' | 'T' | 'C' | 'TH' | null = null;
   private shZoneLabelEl!: HTMLDivElement;
   private shTicks: HTMLElement[] = [];
   private skHeld = false;
@@ -593,6 +617,7 @@ export class ApexPitchEngine {
   private lastShootTapAt = -10;
   private isDoubleTapChip = false;
   private rsHoldSec = 0;
+  private pendingShotTypeOverride: SmartKickType | null = null;
   private _proPose: ProPosturePose = createProPosturePose();
   private _proInp: ProPostureInput = {
     vx: 0, vy: 0, facAng: 0, str: 0, hp: 0, hr: 0, hdP: 0, hdR: 0,
@@ -652,6 +677,8 @@ export class ApexPitchEngine {
   private fovKick = 0;
   private cInX = 0;
   private cInY = 0;
+  private pendingRadialLob = false;
+  private pendingRadialPassAim: { x: number; y: number } | null = null;
   private pNL = -1;
   private pNR = -1;
   private replayMode: ReplayCameraMode = 'AUTO';
@@ -830,7 +857,6 @@ export class ApexPitchEngine {
   private localPrevWC = 0;
   private localPrevSdC = 0;
   private localPrevSkC = 0;
-  private localPrevKoC = 0;
   private localBallFlyT = 0;
   private localBallVelX = 0;
   private localBallVelY = 0;
@@ -1014,7 +1040,7 @@ export class ApexPitchEngine {
         hr: HAIR_COLORS[(i * 5 + tm) % HAIR_COLORS.length],
         hs: r.hairStyle ?? (i % 4),
         trapT: 0, standTackleT: 0, shielding: false,
-        kickStyle: 'NONE', skillType: 'NONE', skillT: 0, gkSaveType: 'NONE', knockOnCd: 0,
+        kickStyle: 'NONE', skillType: 'NONE', skillT: 0, gkSaveType: 'NONE',
         rsStyle: 'NONE', rsKickSide: 1, rsPlantOffM: 0.32, headCd: 0,
         activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0, skillSlipT: 0, skCustomPlan: false,
         pFac: tm ? Math.PI : 0, lastMoveX: 0, lastMoveY: 0, lastSprint: false,
@@ -1353,7 +1379,7 @@ export class ApexPitchEngine {
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
     if (
-      (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', this.keys.p1.knockon, this.keys.p1.skill].includes(e.code)) &&
+      (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', this.keys.p1.skill].includes(e.code)) &&
       this.playing()
     ) {
       e.preventDefault();
@@ -1372,7 +1398,6 @@ export class ApexPitchEngine {
         e.code === 'KeyM' ||
         e.code === this.keys.p1.pass ||
         e.code === this.keys.p2.pass ||
-        e.code === this.keys.p1.knockon ||
         e.code === 'Space'
       ) {
         e.preventDefault();
@@ -1386,8 +1411,9 @@ export class ApexPitchEngine {
     }
     if (!this.kDown[e.code]) {
       this.kDown[e.code] = true;
+      const radialIntercept = Boolean(this.cfg.betaRadialControls) && this.M.mode !== 'DEMO' && this.M.ph === 'PLAYING';
       // Skill Cancel: pressing Pass (default M) while holding Skill cancels the skill cleanly without passing
-      if (e.code === this.keys.p1.pass && !e.repeat && (this.skHeld || this.skMobHeld)) {
+      if (!radialIntercept && e.code === this.keys.p1.pass && !e.repeat && (this.skHeld || this.skMobHeld)) {
         this.touchCancelSkill();
         return;
       }
@@ -1395,21 +1421,21 @@ export class ApexPitchEngine {
         const k = p ? this.keys.p2 : this.keys.p1;
         const i = this.lInp[p];
         if (e.code === k.up || e.code === k.down || e.code === k.left || e.code === k.right) i.mC++;
-        if (e.code === k.shoot) i.sPC++;
-        if (e.code === k.pass) i.pC++;
-        if (e.code === k.through) i.tC++;
+        if (e.code === k.shoot && !(p === 0 && radialIntercept)) i.sPC++;
+        if (e.code === k.pass && !(p === 0 && radialIntercept)) i.pC++;
+        if (e.code === k.through && !(p === 0 && radialIntercept)) i.tC++;
         if (e.code === k.chip) i.cC++;
         if (e.code === k.sw && !e.repeat) i.wC++;
-        if (e.code === k.knockon && !e.repeat) i.koC++;
         if (e.code === k.shield && !e.repeat) i.sdC++;
       }
-      if (e.code === this.keys.p1.skill && !e.repeat) {
+      if (e.code === this.keys.p1.skill && !e.repeat && !radialIntercept) {
         this.skHeld = true;
         this.skHoldT = 0;
         this.skPendingRelease = false;
       }
-      if (e.code === this.keys.p1.reset && !e.repeat && this.M.mode === 'PRACTICE') {
-        this.practiceResetBall();
+      if (e.code === this.keys.p1.reset && !e.repeat) {
+        if (this.M.mode === 'PRACTICE') this.practiceResetBall();
+        else if (this.M.mode === 'TUTORIAL') this.resetTutorialDrill();
       }
       if (e.code === 'ShiftLeft' && this.keys.p1.shield !== 'ShiftLeft' && !e.repeat) {
         this.lInp[0].sdC++;
@@ -1420,9 +1446,10 @@ export class ApexPitchEngine {
   private onKeyUp = (e: KeyboardEvent) => {
     if (this.kDown[e.code]) {
       this.kDown[e.code] = false;
+      const radialIntercept = Boolean(this.cfg.betaRadialControls) && this.M.mode !== 'DEMO' && this.M.ph === 'PLAYING';
       for (let p = 0; p < 2; p++) {
         const k = p ? this.keys.p2 : this.keys.p1;
-        if (e.code === k.shoot) this.lInp[p].sRC++;
+        if (e.code === k.shoot && !(p === 0 && radialIntercept)) this.lInp[p].sRC++;
       }
       if (e.code === this.keys.p1.skill && this.skHeld) {
         this.skHeld = false;
@@ -1452,7 +1479,7 @@ export class ApexPitchEngine {
   }
 
   public touchAction(
-    action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'knockon' | 'shield',
+    action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield',
     down: boolean,
   ): void {
     SFX.unlock();
@@ -1477,11 +1504,120 @@ export class ApexPitchEngine {
       else if (action === 'chip') i.cC++;
       else if (action === 'sw') i.wC++;
       else if (action === 'skill') i.skC++;
-      else if (action === 'knockon') i.koC++;
+    }
+  }
+
+  public previewRadialShotType(shotId: ShootVariationId): void {
+    this.pendingShotTypeOverride = shootVariationToSmartType(shotId);
+  }
+
+  public captureRadialPassAim(): void {
+    const inp = this.sInp[0];
+    const hasTouch = Math.hypot(this.vIn.mx, this.vIn.my) > 0.05;
+    const rawX = hasTouch ? this.vIn.mx : inp.mx;
+    const rawY = hasTouch ? this.vIn.my : inp.my;
+    if (Math.hypot(rawX, rawY) > 0.05) {
+      this.pendingRadialPassAim = { x: rawX, y: rawY };
+    } else {
+      this.pendingRadialPassAim = null;
+    }
+  }
+
+  public executeRadialShoot(shotId: ShootVariationId, holdSec = 0.62): void {
+    SFX.unlock();
+    COMMENTATOR.unlock();
+    const pid = this.M.act[0];
+    const p = pid >= 0 ? this.pl[pid] : null;
+    if (!p || p.off || this.M.ph !== 'PLAYING') {
+      this.pendingShotTypeOverride = null;
+      return;
+    }
+    const owns = this.bl.ow === p.id;
+    if (!owns) {
+      // Off-ball: trigger standing tackle / lunge cleanly
+      this.pendingShotTypeOverride = null;
+      const i = this.lInp[0];
+      i.sPC++;
+      i.sRC++;
+      this.vIn.sh = false;
+      return;
+    }
+    this.pendingShotTypeOverride = shootVariationToSmartType(shotId);
+    const inp = this.sInp[0];
+    const rawMx = Math.hypot(this.vIn.mx, this.vIn.my) > 0.05 ? this.vIn.mx : inp.mx;
+    const rawMy = Math.hypot(this.vIn.mx, this.vIn.my) > 0.05 ? this.vIn.my : inp.my;
+    this.mapCam(rawMx, rawMy, p.tm);
+    p.isCh = false;
+    p.chT = 0;
+    this.rsHoldSec = 0;
+    this.vIn.sh = false;
+    this.fireRealisticShot(p, rawMx, rawMy, clamp(holdSec, REAL_HOLD_MIN_S, REAL_HOLD_MAX_S), shotId === 'CHIP', 0);
+    this.pendingShotTypeOverride = null;
+  }
+
+  public executeRadialPass(passId: PassVariationId): void {
+    SFX.unlock();
+    COMMENTATOR.unlock();
+    if (this.M.ph === 'REPLAY') {
+      this.pendingRadialPassAim = null;
+      this.skipReplay();
+      return;
+    }
+    const kind = passVariationToKind(passId);
+    if (kind === 'C') {
+      // Route Lob Pass through humCtrl so it honors exact camera-mapped aim (incl. End-to-End) & canLobThroughOwned
+      this.pendingRadialLob = true;
+      return;
+    }
+    const i = this.lInp[0];
+    if (kind === 'T') i.tC++;
+    else i.pC++;
+  }
+
+  public executeRadialSkill(skillId: SkillVariationId): void {
+    SFX.unlock();
+    COMMENTATOR.unlock();
+    const pid = this.M.act[0];
+    const p = pid >= 0 ? this.pl[pid] : null;
+    if (!p || p.off || this.M.ph !== 'PLAYING' || this.bl.ow !== p.id) return;
+    const forced = skillVariationToMoveId(skillId);
+    const inp = this.sInp[0];
+    const rawMx = Math.hypot(this.vIn.mx, this.vIn.my) > 0.05 ? this.vIn.mx : inp.mx;
+    const rawMy = Math.hypot(this.vIn.mx, this.vIn.my) > 0.05 ? this.vIn.my : inp.my;
+    this.mapCam(rawMx, rawMy, p.tm);
+    const mx = this.cInX;
+    const my = this.cInY;
+    if (!forced) {
+      this.doIntelligentSkill(p, mx, my);
+    } else {
+      this.doForcedSkill(p, forced, mx, my);
+    }
+  }
+
+  public cancelRadialAction(wheel: 'shoot' | 'pass' | 'skill'): void {
+    this.pendingShotTypeOverride = null;
+    if (wheel === 'shoot') {
+      this.touchCancelShoot();
+      return;
+    }
+    if (wheel === 'skill') {
+      this.touchCancelSkill();
+      return;
+    }
+    this.pendingRadialLob = false;
+    this.pendingRadialPassAim = null;
+    const inp = this.lInp[0];
+    inp.bufP = 0;
+    inp.bufT = 0;
+    const pid = this.M.act[0];
+    if (pid >= 0 && this.pl[pid]) {
+      const p = this.pl[pid];
+      this.pop(p.x, p.y, 40, 'CANCEL', '#f43f5e');
     }
   }
 
   public touchCancelShoot(): void {
+    this.pendingShotTypeOverride = null;
     this.vIn.sh = false;
     this.isDoubleTapChip = false;
     this.rsHoldSec = 0;
@@ -1559,6 +1695,8 @@ export class ApexPitchEngine {
     this.skHeld = false; this.skPendingRelease = false;
     this.skMobHeld = false; this.skMobRelease = false;
     this.skHoldT = 0; this.skMobDrag01 = 0;
+    this.pendingRadialLob = false;
+    this.pendingRadialPassAim = null;
   }
 
   private handleResize = () => {
@@ -1613,7 +1751,9 @@ export class ApexPitchEngine {
       this.radar.draw({
         homeColor: hTeam.primary,
         awayColor: aTeam.primary,
-        sidesSwapped: this.M.swp,
+        // Teams physically swap world sides on half-time (M.swp), while camera stays fixed:
+        // keep sidesSwapped=false so the radar always mirrors actual on-screen positions 1:1.
+        sidesSwapped: false,
         ballX: this.bl.x,
         ballY: this.bl.y,
         players: this.radarDots,
@@ -1953,6 +2093,7 @@ export class ApexPitchEngine {
     this.nps.forEach((n) => { n.el.style.display = 'none'; n.vis = false; });
     this.targetRing.visible = false;
     this.aimDropLine.visible = false;
+    this.callbacks.onTutorialUpdate?.(null);
     this.startMatch('DEMO', this.cfg.hId, this.cfg.aId);
     document.body.dataset.state = 'title';
   }
@@ -1990,7 +2131,7 @@ export class ApexPitchEngine {
     this.hostSnapIntervalMs = 33.3; this.lastSnapHostSeq = 0;
     this.localIsCh = false; this.localChT = 0; this.localKickLock = 0;
     this.localPrevSh = false; this.localPrevPC = 0; this.localPrevTC = 0; this.localPrevCC = 0; this.localPrevWC = 0;
-    this.localPrevSdC = 0; this.localPrevSkC = 0; this.localPrevKoC = 0;
+    this.localPrevSdC = 0; this.localPrevSkC = 0;
     this.localBallFlyT = 0; this.localBallVelX = 0; this.localBallVelY = 0;
     for (let i = 0; i < this.PN; i++) { this.pBuf[i].s = 0; this.pBuf[i].pid = -1; }
     for (let i = 0; i < this.IN; i++) this.sBuf[i].v = 0;
@@ -2020,6 +2161,7 @@ export class ApexPitchEngine {
 
   public startMatch(mode: GameMode, hId: number, aId: number): void {
     this.M.mode = mode;
+    if (mode !== 'TUTORIAL') this.callbacks.onTutorialUpdate?.(null);
     if (mode !== 'DEMO') this.M.lMode = mode;
     this.M.tIds = [hId, aId];
     this.M.sc = [0, 0];
@@ -2116,6 +2258,7 @@ export class ApexPitchEngine {
     this.refreshMaterials();
     this.applyPracticeRoster();
     this.practiceResetBall();
+    this.callbacks.onTutorialUpdate?.(null);
     document.body.dataset.state = 'playing';
     this.pushHud();
   }
@@ -2172,6 +2315,172 @@ export class ApexPitchEngine {
     this.skillLobT = 0;
     this.clrTr();
     this.M.act[0] = p.id;
+    this.M.ph = 'PLAYING';
+    this.resetFC26AnimStates();
+  }
+
+  public startTutorial(hId: number, aId: number): void {
+    this.tutorialState = createTutorialState();
+    this.M.mode = 'TUTORIAL';
+    this.M.tIds = [hId, hId === aId ? (hId + 1) % this.teams.length : aId];
+    this.M.sc = [0, 0];
+    this.M.hf = 1;
+    this.M.clk = 0;
+    this.M.swp = false;
+    this.M.ph = 'PLAYING';
+    this.M.bnT = 0;
+    this.M.rpP = false;
+    this.freestyleCycle = 0;
+    this.lastUsedSkill = 'NONE';
+    for (let s = 0; s < 4; s++) { this.M.sHm[s] = false; this.M.act[s] = -1; }
+    this.M.sHm[0] = true; this.M.sTm[0] = 0;
+    this.syncRosters();
+    this.refreshMaterials();
+    this.setupTutorialDrill();
+    document.body.dataset.state = 'playing';
+    this.pushTutorialHud();
+    this.pushHud();
+  }
+
+  public resetTutorialDrill(): void {
+    if (this.M.mode !== 'TUTORIAL') return;
+    resetCurrentTutorialStepProgress(this.tutorialState);
+    this.tutorialState.stepCleared = false;
+    this.tutorialState.advanceTimerS = 0;
+    this.setupTutorialDrill();
+    this.pushTutorialHud();
+  }
+
+  public skipTutorialStep(): void {
+    if (this.M.mode !== 'TUTORIAL' || this.tutorialState.completed) return;
+    const res = advanceTutorialStep(this.tutorialState);
+    if (res === 'next') {
+      this.setupTutorialDrill();
+      this.pop(this.pl[6].x, this.pl[6].y, 48, getCurrentTutorialStep(this.tutorialState).title.toUpperCase(), '#fbbf24');
+    } else {
+      this.M.ph = 'PLAYING';
+    }
+    this.pushTutorialHud();
+  }
+
+  private pushTutorialHud(): void {
+    if (this.M.mode !== 'TUTORIAL') {
+      this.callbacks.onTutorialUpdate?.(null);
+      return;
+    }
+    this.callbacks.onTutorialUpdate?.(getTutorialSnapshot(this.tutorialState));
+  }
+
+  private emitTutorialEvent(ev: TutorialEvent): void {
+    if (this.M.mode !== 'TUTORIAL') return;
+    if (recordTutorialEvent(this.tutorialState, ev)) {
+      this.pop(this.pl[6].x, this.pl[6].y, 58, 'OBJECTIVE CLEAR!', '#34d399');
+      SFX.whistle('s');
+      this.pushTutorialHud();
+    } else if (ev.type === 'DRIBBLE_DIST') {
+      this.pushTutorialHud();
+    }
+  }
+
+  private setupTutorialDrill(): void {
+    const step = getCurrentTutorialStep(this.tutorialState);
+    this.tutorialOppBehaviors = {};
+    this.tutorialOppSpawns = {};
+    this.tutorialMateSpawns = {};
+    this.tutorialFailResetT = 0;
+    this.lastTutorialPassKind = null;
+    this.clrPL();
+    this.tpsShot.active = false;
+    this.pops.forEach((f) => { f.a = 0; f.el.style.display = 'none'; });
+
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      p.off = true;
+      p.yl = 0; p.state = SN; p.vx = 0; p.vy = 0; p.z = 0; p.vz = 0;
+      p.isCh = false; p.chT = 0; p.chB = false; p.activeSkill = 'NONE';
+      p.noT = 0; p.headCd = 0; p.frz = 0; p.feintT = 0; p.tCd = 0; p.standTackleT = 0;
+      p.st = 100; p.stExhausted = false;
+      p.aiW = 0; p.aiWT = -1; p.aiHold = 0; p.aiP = 0;
+      p.px = p.x; p.py = p.y; p.pFac = p.fac;
+    }
+
+    // Main user-controlled forward (id 6)
+    const userP = this.pl[6];
+    userP.off = false;
+    userP.x = step.playerX;
+    userP.y = step.playerY;
+    userP.px = userP.x;
+    userP.py = userP.y;
+    userP.fac = 0;
+    userP.pFac = 0;
+
+    // Teammates (slot ix 5, 4, 3...)
+    for (let m = 0; m < step.mates.length; m++) {
+      const mp = this.pl[5 - m];
+      const sp = step.mates[m];
+      mp.off = false;
+      mp.x = sp.x;
+      mp.y = sp.y;
+      mp.px = sp.x;
+      mp.py = sp.y;
+      mp.fac = step.id === 'THROUGH' ? 0 : Math.PI;
+      mp.pFac = mp.fac;
+      this.tutorialMateSpawns[mp.id] = { x: sp.x, y: sp.y };
+    }
+
+    // Opposing GK (id = TS)
+    if (step.useGk) {
+      const gk = this.pl[TS];
+      gk.off = false;
+      gk.x = FW - 46;
+      gk.y = HH;
+      gk.px = gk.x;
+      gk.py = gk.y;
+      gk.fac = Math.PI;
+      gk.pFac = Math.PI;
+    }
+
+    // Opposing outfielders (id = TS + 1, TS + 2...)
+    let firstOppId = -1;
+    for (let o = 0; o < step.opps.length; o++) {
+      const op = this.pl[TS + 1 + o];
+      const sp = step.opps[o];
+      op.off = false;
+      op.x = sp.x;
+      op.y = sp.y;
+      op.px = sp.x;
+      op.py = sp.y;
+      op.fac = Math.PI;
+      op.pFac = Math.PI;
+      this.tutorialOppBehaviors[op.id] = sp.behavior;
+      this.tutorialOppSpawns[op.id] = { x: sp.x, y: sp.y };
+      if (firstOppId < 0) firstOppId = op.id;
+    }
+
+    // Place ball on user or opponent
+    const holder = step.ballStart === 'opponent' && firstOppId >= 0 ? this.pl[firstOppId] : userP;
+    this.bl.x = holder.x + Math.cos(holder.fac) * 18;
+    this.bl.y = holder.y + Math.sin(holder.fac) * 18;
+    this.bl.z = 0;
+    this.bl.px = this.bl.x;
+    this.bl.py = this.bl.y;
+    this.bl.pz = 0;
+    this.bl.vx = 0;
+    this.bl.vy = 0;
+    this.bl.vz = 0;
+    this.bl.spin = 0;
+    this.bl.sideSpin = 0;
+    this.bl.topSpin = 0;
+    this.bl.knk = 0;
+    this.bl.ow = holder.id;
+    this.bl.pCd = 0;
+    this.bl.headStreak = 0;
+    this.bl.airHeadTime = 0;
+    this.bl.ltT = holder.tm;
+    this.bl.ltI = holder.id;
+    this.skillLobT = 0;
+    this.clrTr();
+    this.M.act[0] = userP.id;
     this.M.ph = 'PLAYING';
     this.resetFC26AnimStates();
   }
@@ -2242,6 +2551,8 @@ export class ApexPitchEngine {
 
   private rstKick(kt: number): void {
     this.clrPL();
+    this.pendingRadialLob = false;
+    this.pendingRadialPassAim = null;
     this.M.tTck = [0, 0];
     this.M.tPass = [0, 0];
     for (let i = 0; i < TP; i++) {
@@ -2261,7 +2572,7 @@ export class ApexPitchEngine {
       p.state = SN; p.sT = 0; p.tCd = 0; p.heelT = 0; p.feintT = 0; p.frz = 0; p.noT = 0; p.parT = 0;
       p.gkR = 0; p.chB = false; p.wall = false; p.isCh = false; p.chT = 0; p.bicT = 0; p.kdT = 0; p.celT = 0;
       p.trapT = 0; p.standTackleT = 0; p.shielding = false; p.kickStyle = 'NONE';
-      p.skillType = 'NONE'; p.skillT = 0; p.gkSaveType = 'NONE'; p.knockOnCd = 0;
+      p.skillType = 'NONE'; p.skillT = 0; p.gkSaveType = 'NONE';
       p.rsStyle = 'NONE'; p.rsKickSide = 1; p.rsPlantOffM = 0.32; p.headCd = 0; p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false; p.skillSlipT = 0; p.skCustomPlan = false;
       p.hP = 0; p.hR = 0; p.hVP = 0; p.hVR = 0; p.hdP = 0; p.hdR = 0; p.hdVP = 0; p.hdVR = 0;
       p.aiW = 0; p.aiWT = -1; p.aiHold = 0;
@@ -2405,7 +2716,7 @@ export class ApexPitchEngine {
       this.stepSP(dt); this.updCam(dt); this.recR(); return;
     }
 
-    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE') {
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') {
       this.M.clk += dt;
       this.trackLiveMatchFlowAndCommentary(dt);
       if (this.M.clk >= this.cfg.halfDur) {
@@ -2438,6 +2749,40 @@ export class ApexPitchEngine {
     this.stepBall(dt, true);
     this.updatePassGuide();
     this.chkGoals();
+    if (this.M.mode === 'TUTORIAL') {
+      const tutStep = getCurrentTutorialStep(this.tutorialState);
+      if (tutStep.id === 'DRIBBLE' && !this.tutorialState.stepCleared && !this.tutorialState.completed && this.bl.ow === 6) {
+        const up = this.pl[6];
+        const moved = Math.hypot(up.x - up.px, up.y - up.py);
+        if (moved > 0.15 && moved < 25) {
+          this.emitTutorialEvent({ type: 'DRIBBLE_DIST', distPx: moved, sprinting: up.lastSprint });
+        }
+      }
+      if (!this.tutorialState.stepCleared && !this.tutorialState.completed && this.M.ph === 'PLAYING') {
+        const oppHasBall = this.bl.ow >= 0 && this.pl[this.bl.ow].tm === 1;
+        const bSpd = Math.hypot(this.bl.vx, this.bl.vy);
+        const needReset =
+          (tutStep.id === 'SHOOT' && (oppHasBall || (this.bl.x > FW - 180 && bSpd < 55 && this.bl.ow < 0))) ||
+          ((tutStep.id === 'PASS' || tutStep.id === 'THROUGH' || tutStep.id === 'LOB') && oppHasBall);
+        if (needReset) {
+          this.tutorialFailResetT += dt;
+          if (this.tutorialFailResetT >= 1.35) {
+            this.resetTutorialDrill();
+            this.pop(this.pl[6].x, this.pl[6].y, 44, 'TRY AGAIN', '#fbbf24');
+          }
+        } else {
+          this.tutorialFailResetT = 0;
+        }
+      }
+      const adv = tickTutorialState(this.tutorialState, dt);
+      if (adv === 'next') {
+        this.setupTutorialDrill();
+        this.pop(this.pl[6].x, this.pl[6].y, 48, getCurrentTutorialStep(this.tutorialState).title.toUpperCase(), '#fbbf24');
+        this.pushTutorialHud();
+      } else if (adv === 'complete') {
+        this.pushTutorialHud();
+      }
+    }
     this.recR();
     this.updCam(dt);
   }
@@ -2510,16 +2855,21 @@ export class ApexPitchEngine {
       },
       this._lastAimAnalysis,
     );
-    const best = analysis.best;
+    const best =
+      sl === 0 && this.pendingShotTypeOverride
+        ? (analysis.candidates.find((cand) => cand.type === this.pendingShotTypeOverride) ?? analysis.best)
+        : analysis.best;
     shooter.rsStyle = best.rsStyle;
     const isHdrGuide = this.bl.z * WS > 1.35;
     const isAirGuide = this.bl.z * WS >= 0.45;
+    const drivenGuide = best.type === 'TOE_POKE' || best.type === 'BACKHEEL';
     const sol = solveLaunch(
       this.bl.x, this.bl.y, this.bl.z,
       best.targetX, best.targetY, best.targetH,
       best.force, best.spin, best.dip, best.knk,
       shooter.vx * C.ct.momInh * 0.45, shooter.vy * C.ct.momInh * 0.45,
       undefined, gBallCfg.ballGravity,
+      { backspin: best.backspin, drivenGround: drivenGuide },
     );
     const guideVz = isHdrGuide
       ? Math.min(sol.vz, 65)
@@ -2747,44 +3097,9 @@ export class ApexPitchEngine {
     this.pop(p.x, p.y, 44, isFakeShot && beta ? 'FAKE SHOT!' : 'FEINT!', '#e879f9');
     SFX.trap(0.75);
     if (this.pStats[p.id]) this.pStats[p.id].feints++;
-    if (this.M.mode !== 'DEMO') COMMENTATOR.say('feint', { player: p.name });
+    if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'SKILL_USED' });
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') COMMENTATOR.say('feint', { player: p.name });
     this.burst(p.x, p.y, 3, 8, 75, 48, 0.3, 3, 0xe879f9, 1);
-  }
-
-  private doKnockOn(p: PlayerEnt, mx: number, my: number, sprintHeld: boolean): void {
-    if (p.knockOnCd > 0) return;
-    const cosF = Math.cos(p.fac);
-    const sinF = Math.sin(p.fac);
-    const l = Math.hypot(mx, my);
-    const dx = l > 0.2 ? mx / l : cosF;
-    const dy = l > 0.2 ? my / l : sinF;
-    const speed = Math.hypot(p.vx, p.vy);
-    p.skillType = 'KNOCK_ON';
-    p.skillT = 0.38;
-    p.knockOnCd = 0.52;
-    p.noT = 0.24; // prevent instant re-capture so the knock-on visibly separates!
-    p.fac = Math.atan2(dy, dx);
-    this.clrPL();
-    this.bl.ow = -1;
-    this.bl.dt = -1;
-    this.bl.pCd = 0.26;
-    this.bl.ltT = p.tm;
-    this.bl.ltI = p.id;
-    // Place ball cleanly ahead along knock-on vector with crisp forward pace
-    this.bl.x = clamp(p.x + dx * 28, 12, FW - 12);
-    this.bl.y = clamp(p.y + dy * 28, 12, FH - 12);
-    const ballSpd = Math.max(speed + (sprintHeld ? 310 : 250), sprintHeld ? 520 : 415);
-    this.bl.vx = dx * ballSpd;
-    this.bl.vy = dy * ballSpd;
-    this.bl.vz = 26;
-    this.bl.spin = 0;
-    const playerBurst = Math.max(speed * 1.12, C.pl.spd * pSt(p.pac) * (sprintHeld ? 1.28 : 1.14));
-    p.vx = dx * Math.min(playerBurst, ballSpd * 0.72);
-    p.vy = dy * Math.min(playerBurst, ballSpd * 0.72);
-    this.triggerShock(p.x, p.y, 4, 0x38bdf8, 1.3);
-    this.burst(p.x, p.y, 4, 8, 95, 55, 0.32, 3.0, 0x38bdf8, 1);
-    this.pop(p.x, p.y, 46, 'KNOCK ON!', '#38bdf8');
-    SFX.dribble(1.0);
   }
 
   private executeAimedSkillFlick(p: PlayerEnt, plan: AimedSkillFlickPlan): void {
@@ -2815,6 +3130,7 @@ export class ApexPitchEngine {
     this.callbacks.onSkillUsed?.(`${plan.label} · ${plan.isPass ? `Pass → ${plan.passMateName}` : 'Aimed Flick'}`);
     SFX.trap(0.9);
     if (this.pStats[p.id]) this.pStats[p.id].feints++;
+    if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'SKILL_USED' });
     this.burst(p.x, p.y, 4, 9, 76, 48, 0.3, 3, parseInt(plan.color.slice(1), 16) || 0xe879f9, 1);
   }
 
@@ -2864,11 +3180,54 @@ export class ApexPitchEngine {
     this.callbacks.onSkillUsed?.(`${spec.label} · ${dec.reason}`);
     SFX.trap(0.9);
     if (this.pStats[p.id]) this.pStats[p.id].feints++;
-    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE') COMMENTATOR.say('feint', { player: p.name });
+    if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'SKILL_USED' });
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') COMMENTATOR.say('feint', { player: p.name });
     this.burst(p.x, p.y, 4, 9, 76, 48, 0.3, 3, parseInt(spec.color.slice(1), 16) || 0xe879f9, 1);
   }
 
-  private doSkillMove(p: PlayerEnt, mx: number, my: number, sprintHeld: boolean): void {
+  private doForcedSkill(p: PlayerEnt, skillId: Exclude<SkillMoveId, 'NONE'>, mx: number, my: number): void {
+    if (p.activeSkill !== 'NONE') return;
+    const spec = SKILL_SPECS[skillId];
+    const l = Math.hypot(mx, my);
+    const dx = l > 0.2 ? mx / l : Math.cos(p.fac);
+    const dy = l > 0.2 ? my / l : Math.sin(p.fac);
+    const oBase = (1 - p.tm) * TS;
+
+    this.freestyleCycle++;
+    this.lastUsedSkill = skillId;
+    p.activeSkill = skillId;
+    p.skillDur = spec.duration;
+    p.skillElapsed = 0;
+    p.skillSide = mx * -Math.sin(p.fac) + my * Math.cos(p.fac) >= 0 ? 1 : -1;
+    p.skillReleased = false;
+    p.skCustomPlan = false;
+    p.skillExitDx = dx;
+    p.skillExitDy = dy;
+    p.feintT = Math.max(spec.duration, 0.52);
+    p.skillT = spec.duration;
+    p.skillSlipT = spec.duration + 0.16;
+    p.skillType = skillId === 'MARSEILLE_ROULETTE' ? 'ROULETTE' : 'LANE_CHANGE';
+
+    for (let k = 0; k < TS; k++) {
+      const q = this.pl[oBase + k];
+      if (q && !q.off && q.ix !== 0 && Math.hypot(q.x - p.x, q.y - p.y) < spec.freezeRadiusPx) {
+        q.frz = Math.max(q.frz, spec.freezeDur * (0.85 + pSt(p.dri) * 0.2));
+      }
+    }
+    if (skillId === 'AKKA_3000' || skillId === 'RAINBOW_FLICK' || skillId === 'NEYMAR_FLICK') {
+      if (p.z <= 1) p.vz = skillId === 'AKKA_3000' ? 115 : 90;
+    }
+
+    this.pop(p.x, p.y, 48, spec.label, spec.color);
+    this.callbacks.onSkillUsed?.(`${spec.label} · Radial`);
+    SFX.trap(0.9);
+    if (this.pStats[p.id]) this.pStats[p.id].feints++;
+    if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'SKILL_USED' });
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') COMMENTATOR.say('feint', { player: p.name });
+    this.burst(p.x, p.y, 4, 9, 76, 48, 0.3, 3, parseInt(spec.color.slice(1), 16) || 0xe879f9, 1);
+  }
+
+  private doSkillMove(p: PlayerEnt, mx: number, my: number, _sprintHeld: boolean): void {
     const beta = normalizeBetaPosture(this.cfg);
     if (!beta) {
       this.doFeint(p, mx, my, false);
@@ -2877,27 +3236,8 @@ export class ApexPitchEngine {
     const cosF = Math.cos(p.fac);
     const sinF = Math.sin(p.fac);
     const vLat = -mx * sinF + my * cosF;
-    const speed = Math.hypot(p.vx, p.vy);
 
-    if (sprintHeld && p.knockOnCd <= 0) {
-      // Knock-On: push ball well ahead into open space and burst at sprint pace
-      const l = Math.hypot(mx, my);
-      const dx = l > 0.2 ? mx / l : cosF;
-      const dy = l > 0.2 ? my / l : sinF;
-      p.skillType = 'KNOCK_ON';
-      p.skillT = 0.36;
-      p.knockOnCd = 0.85;
-      p.fac = Math.atan2(dy, dx);
-      this.bl.ow = -1;
-      this.bl.pCd = 0.16;
-      this.bl.vx = dx * (speed + 195);
-      this.bl.vy = dy * (speed + 195);
-      this.bl.vz = 14;
-      p.vx = dx * Math.max(speed, C.pl.spd * pSt(p.pac) * 1.18);
-      p.vy = dy * Math.max(speed, C.pl.spd * pSt(p.pac) * 1.18);
-      this.pop(p.x, p.y, 44, 'KNOCK ON!', '#38bdf8');
-      SFX.dribble(1);
-    } else if (Math.abs(vLat) > 0.42) {
+    if (Math.abs(vLat) > 0.42) {
       // Lane Change (La Croqueta): slick lateral ball shift across feet
       const side = vLat >= 0 ? 1 : -1;
       const lx = -sinF * side;
@@ -2956,14 +3296,12 @@ export class ApexPitchEngine {
     if (inp.tC !== inp.lt) { inp.lt = inp.tC; inp.bufT = C.ct.bufDur; }
     if (inp.cC !== inp.lc) { inp.lc = inp.cC; inp.bufC = C.ct.bufDur; }
     if (inp.skC !== inp.lsk) { inp.lsk = inp.skC; inp.bufSk = C.ct.bufDur; }
-    if (inp.koC !== inp.lko) { inp.lko = inp.koC; inp.bufKo = C.ct.bufDur; }
     if (inp.sdC !== inp.lsd) { inp.lsd = inp.sdC; inp.bufSd = C.ct.bufDur; }
     if (inp.bufS > 0) inp.bufS -= dt;
     if (inp.bufP > 0) inp.bufP -= dt;
     if (inp.bufT > 0) inp.bufT -= dt;
     if (inp.bufC > 0) inp.bufC -= dt;
     if (inp.bufSk > 0) inp.bufSk -= dt;
-    if (inp.bufKo > 0) inp.bufKo -= dt;
     if (inp.bufSd > 0) inp.bufSd -= dt;
 
     if (p.state === SKN) {
@@ -3119,33 +3457,6 @@ export class ApexPitchEngine {
       }
     }
 
-    // Knock-On (Space / KO): works on-ball OR close to a loose ground ball; aerial jump if ball is high; burst lunge otherwise
-    if (inp.bufKo > 0) {
-      inp.bufKo = 0;
-      const canLooseKnockOn = !has && this.bl.ow < 0 && this.bl.z < 18 && dB < C.bl.dCtrl + 28 && this.bl.pCd <= 0;
-      if ((has || canLooseKnockOn) && !p.isCh && p.activeSkill === 'NONE') {
-        this.doKnockOn(p, mx, my, inp.sp);
-        inp.lm = inp.mC;
-        return;
-      } else if (!has && this.bl.z > 24 && this.bl.z * WS <= 2.45 && this.bl.headStreak === 0 && p.headCd <= 0 && dB < 85 && p.z <= 0.5) {
-        p.vz = 175; p.z = 1;
-        p.kickStyle = 'HEADER';
-        this.pop(p.x, p.y, 44, 'JUMP!', '#38bdf8');
-      } else if (!has && p.knockOnCd <= 0) {
-        const l = Math.hypot(mx, my);
-        const dx = l > 0.2 ? mx / l : Math.cos(p.fac);
-        const dy = l > 0.2 ? my / l : Math.sin(p.fac);
-        const burstSpd = C.pl.spd * pSt(p.pac) * 1.38;
-        p.vx = dx * Math.max(Math.hypot(p.vx, p.vy), burstSpd);
-        p.vy = dy * Math.max(Math.hypot(p.vx, p.vy), burstSpd);
-        p.fac = Math.atan2(dy, dx);
-        p.knockOnCd = 0.65;
-        this.burst(p.x, p.y, 3, 6, 80, 42, 0.26, 2.5, 0x38bdf8, 1);
-        this.pop(p.x, p.y, 42, 'BURST!', '#38bdf8');
-        SFX.footstep(true, 1.0);
-      }
-    }
-
     if (inp.bufSk > 0) {
       inp.bufSk = 0;
       if (has && !p.isCh) {
@@ -3159,15 +3470,6 @@ export class ApexPitchEngine {
     if (p.isCh && inp.bufP > 0) {
       inp.bufP = 0; inp.bufS = 0; inp.lsr = inp.sRC;
       this.doFeint(p, mx, my, true);
-      inp.lm = inp.mC;
-      return;
-    }
-
-    // Chip Shot modifier: pressing Chip/Lob while charging shot triggers high backspin Chip Shot!
-    if (beta && p.isCh && inp.bufC > 0 && has) {
-      const pw = Math.max(0.28, p.chT);
-      inp.bufC = 0; inp.bufS = 0; p.isCh = false; p.chT = 0; p.chB = true; inp.lsr = inp.sRC;
-      this.fireShot(p, inp.mx, inp.my, pw, canVol, sl, { chip: true });
       inp.lm = inp.mC;
       return;
     }
@@ -3197,7 +3499,8 @@ export class ApexPitchEngine {
           SFX.bump();
           if (this.pStats[p.id]) this.pStats[p.id].tackles++;
           this.pop(p.x, p.y, 48, 'STEAL!', '#34d399');
-          if (this.M.mode !== 'DEMO') COMMENTATOR.say('steal', { player: p.name });
+          if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'BALL_STOLEN' });
+          if (this.M.mode !== 'DEMO' && this.M.mode !== 'TUTORIAL') COMMENTATOR.say('steal', { player: p.name });
           return;
         } else {
           // Carrier successfully shielded the ball!
@@ -3267,11 +3570,46 @@ export class ApexPitchEngine {
       inp.lsr = inp.sRC;
     }
 
-    if (inp.bufP > 0 && canPassOwned) { inp.bufP = 0; this.firePass(p, mx, my, 'G', sl, null); }
-    if (inp.bufT > 0 && canLobThroughOwned) { inp.bufT = 0; this.firePass(p, mx, my, 'T', sl, null); }
+    if (sl === 0 && this.pendingRadialLob && canLobThroughOwned) {
+      this.pendingRadialLob = false;
+      let lmx = mx;
+      let lmy = my;
+      if (Math.hypot(lmx, lmy) < 0.05 && this.pendingRadialPassAim) {
+        this.mapCam(this.pendingRadialPassAim.x, this.pendingRadialPassAim.y, p.tm);
+        lmx = this.cInX;
+        lmy = this.cInY;
+      }
+      this.pendingRadialPassAim = null;
+      this.firePass(p, lmx, lmy, 'C', sl, null);
+    } else if (inp.bufP > 0 && canPassOwned) {
+      inp.bufP = 0;
+      let pmx = mx;
+      let pmy = my;
+      if (sl === 0 && Math.hypot(pmx, pmy) < 0.05 && this.pendingRadialPassAim) {
+        this.mapCam(this.pendingRadialPassAim.x, this.pendingRadialPassAim.y, p.tm);
+        pmx = this.cInX;
+        pmy = this.cInY;
+      }
+      if (sl === 0) this.pendingRadialPassAim = null;
+      this.firePass(p, pmx, pmy, 'G', sl, null);
+    } else if (inp.bufT > 0 && canLobThroughOwned) {
+      inp.bufT = 0;
+      let tmx = mx;
+      let tmy = my;
+      if (sl === 0 && Math.hypot(tmx, tmy) < 0.05 && this.pendingRadialPassAim) {
+        this.mapCam(this.pendingRadialPassAim.x, this.pendingRadialPassAim.y, p.tm);
+        tmx = this.cInX;
+        tmy = this.cInY;
+      }
+      if (sl === 0) this.pendingRadialPassAim = null;
+      this.firePass(p, tmx, tmy, 'T', sl, null);
+    }
+    if (sl === 0 && this.pendingRadialLob && !canLobThroughOwned && inp.bufP <= 0 && inp.bufT <= 0) {
+      this.pendingRadialLob = false;
+    }
     if (inp.bufC > 0) {
-      if (canLobThroughOwned) { inp.bufC = 0; this.firePass(p, mx, my, 'C', sl, null); }
-      else if (!has && p.tCd <= 0) { inp.bufC = 0; this.slide(p, mx, my, inp.sp && p.st > 14); }
+      inp.bufC = 0;
+      if (!has && p.tCd <= 0) this.slide(p, mx, my, inp.sp && p.st > 14);
     }
     inp.lm = inp.mC;
   }
@@ -3290,7 +3628,7 @@ export class ApexPitchEngine {
     else if (p.st >= 15) p.stExhausted = false;
     let sp = false;
     let tiredSp = false;
-    if (this.M.mode === 'PRACTICE') {
+    if (this.M.mode === 'PRACTICE' || this.M.mode === 'TUTORIAL') {
       p.st = sMax;
       p.stExhausted = false;
       if (wSp && mov) sp = true;
@@ -3364,7 +3702,7 @@ export class ApexPitchEngine {
       p.vx = siSt.vx * SI_PX_PER_M;
       p.vy = siSt.vy * SI_PX_PER_M;
       p.fac = siSt.yaw;
-      p.st = this.M.mode === 'PRACTICE' ? sMax : clamp(siSt.stamina, 0, sMax);
+      p.st = this.M.mode === 'PRACTICE' || this.M.mode === 'TUTORIAL' ? sMax : clamp(siSt.stamina, 0, sMax);
       if (p.st <= 0.25) p.stExhausted = true;
       else if (p.st >= 15) p.stExhausted = false;
       resSpd = Math.hypot(p.vx, p.vy);
@@ -3500,16 +3838,21 @@ export class ApexPitchEngine {
       },
       this._shotAnalysis,
     );
-    const best = analysis.best;
+    const best =
+      sl === 0 && this.pendingShotTypeOverride
+        ? (analysis.candidates.find((cand) => cand.type === this.pendingShotTypeOverride) ?? analysis.best)
+        : analysis.best;
 
     const tY = best.targetY + (Math.random() * 2 - 1) * best.scatterY * 0.42;
     const tH = Math.max(2, best.targetH + (Math.random() * 2 - 1) * best.scatterH * 0.42);
+    const drivenShot = best.type === 'TOE_POKE' || best.type === 'BACKHEEL';
     const sol = solveLaunch(
       this.bl.x, this.bl.y, this.bl.z,
       best.targetX, tY, tH,
       best.force, best.spin, best.dip, best.knk,
       p.vx * C.ct.momInh * 0.45, p.vy * C.ct.momInh * 0.45,
       undefined, ballCfg.ballGravity,
+      { backspin: best.backspin, drivenGround: drivenShot },
     );
 
     this.clrPL();
@@ -3594,7 +3937,7 @@ export class ApexPitchEngine {
     SFX.bumpCrowdExcitement(best.isCross ? 0.36 : 0.5);
     this.lastAirWhooshMs = performance.now();
     this.lastShooter = { x: p.x, y: p.y, fac: p.fac, curved: Math.abs(this.bl.spin) > 0.5 || this.bl.knk > 0 };
-    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE') {
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') {
       COMMENTATOR.say(best.isCross ? 'cross_pass' : (actualMs > 27 || Math.abs(this.bl.spin) > 0.65 ? 'big_shot' : 'shot'), {
         player: p.name, team: this.teamO(p.tm).name,
       });
@@ -3642,10 +3985,10 @@ export class ApexPitchEngine {
     this.bl.realistic = false;
     if (kind === 'C') this.bl.z = launchZ0;
     const isLoftedPass = kind === 'C' || kind === 'TH';
-    // Lob and through passes use exact solved physics velocities verbatim (no mismatched ballSpeedUi scaling!)
-    const passMul = (isLoftedPass || kind === 'T') ? 1.0 : clamp(0.99 + (pBallCfg.ballSpeedUi - 1) * 0.25, 0.94, 1.24);
-    this.bl.vx = plan.vx * passMul;
-    this.bl.vy = plan.vy * passMul;
+    // Keep exact solved physics velocities verbatim for ALL passes (ground, through, and lob)
+    // so SI Beta ballSpeedUi (0.80) never under-hits solved passes by 6%!
+    this.bl.vx = plan.vx;
+    this.bl.vy = plan.vy;
     this.bl.vz = plan.vz;
     if (p.ix === 0 && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics) {
       const distPx = Math.hypot(plan.predX - p.x, plan.predY - p.y);
@@ -3716,7 +4059,10 @@ export class ApexPitchEngine {
     this.lastPasserId = p.id;
     this.lastPasserTm = p.tm;
     this.lastPasserAt = this.M.t;
-    if (this.M.mode !== 'DEMO' && this.M.ph === 'PLAYING' && fixedAng === null) {
+    if (this.M.mode === 'TUTORIAL' && p.tm === 0 && sl >= 0) {
+      this.lastTutorialPassKind = kind;
+    }
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'TUTORIAL' && this.M.ph === 'PLAYING' && fixedAng === null) {
       const receiverName = rId >= 0 ? this.pl[rId]?.name : undefined;
       const passEvent = kind === 'T' ? 'through_pass' : kind === 'C' ? 'cross_pass' : 'pass';
       COMMENTATOR.say(passEvent, {
@@ -3803,6 +4149,92 @@ export class ApexPitchEngine {
   private outAI(p: PlayerEnt, dt: number): void {
     p.aiP = Math.max(0, p.aiP - dt);
     if (p.state !== SN) return;
+    if (this.M.mode === 'TUTORIAL') {
+      const tutStep = getCurrentTutorialStep(this.tutorialState);
+      if (p.tm === 1) {
+        const beh = this.tutorialOppBehaviors[p.id] ?? 'hold';
+        const sp = this.tutorialOppSpawns[p.id] ?? { x: p.x, y: p.y };
+        const hasB = this.bl.ow === p.id;
+        if (beh === 'carry') {
+          if (hasB) {
+            const tx = sp.x + Math.sin(this.M.t * 0.9) * 58;
+            const ty = sp.y + Math.cos(this.M.t * 1.15) * 74;
+            const dx = tx - p.x;
+            const dy = ty - p.y;
+            const dl = Math.hypot(dx, dy);
+            if (dl > 8) this.stepMove(p, (dx / dl) * 0.55, (dy / dl) * 0.55, false, true, dt);
+            else this.stepMove(p, 0, 0, false, true, dt);
+            return;
+          }
+          p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
+          this.stepMove(p, 0, 0, false, false, dt);
+          return;
+        }
+        if (beh === 'approach') {
+          const userP = this.pl[6];
+          const dx = userP.x - p.x;
+          const dy = userP.y - p.y;
+          const dU = Math.hypot(dx, dy);
+          if (dU > 78 && !this.tutorialState.stepCleared) {
+            this.stepMove(p, (dx / dU) * 0.42, (dy / dU) * 0.42, false, false, dt);
+          } else {
+            this.stepMove(p, 0, 0, false, false, dt);
+            p.fac = Math.atan2(dy, dx);
+          }
+          return;
+        }
+        // 'hold' or 'block_lane': stay anchored at spawn facing the ball
+        const dxS = sp.x - p.x;
+        const dyS = sp.y - p.y;
+        const dS = Math.hypot(dxS, dyS);
+        if (dS > 14) {
+          this.stepMove(p, (dxS / dS) * 0.65, (dyS / dS) * 0.65, false, false, dt);
+        } else {
+          this.stepMove(p, 0, 0, false, false, dt);
+          p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
+        }
+        return;
+      } else {
+        // Tutorial teammate (PASS / THROUGH / LOB)
+        const msp = this.tutorialMateSpawns[p.id] ?? { x: p.x, y: p.y };
+        const hasB = this.bl.ow === p.id;
+        if (hasB) {
+          this.stepMove(p, 0, 0, false, true, dt);
+          p.fac = Math.atan2(this.pl[6].y - p.y, this.pl[6].x - p.x);
+          return;
+        }
+        const passInFlight = this.M.pL.a && this.M.pL.tm === 0 && this.bl.ow < 0;
+        if (passInFlight && (this.M.pL.rec === p.id || Math.hypot(this.bl.x - p.x, this.bl.y - p.y) < 280)) {
+          const tx = this.M.pL.tx;
+          const ty = this.M.pL.ty;
+          const dx = tx - p.x;
+          const dy = ty - p.y;
+          const dl = Math.hypot(dx, dy);
+          if (dl > 12) this.stepMove(p, dx / dl, dy / dl, dl > 95, false, dt);
+          else this.stepMove(p, 0, 0, false, false, dt);
+          return;
+        }
+        if (tutStep.id === 'THROUGH' && !this.tutorialState.stepCleared) {
+          const runTx = msp.x + Math.sin(this.M.t * 0.65) * 45 + 65;
+          const dx = runTx - p.x;
+          const dy = msp.y - p.y;
+          const dl = Math.hypot(dx, dy);
+          if (dl > 10) this.stepMove(p, (dx / dl) * 0.45, (dy / dl) * 0.45, false, false, dt);
+          else this.stepMove(p, 0, 0, false, false, dt);
+          return;
+        }
+        const dxM = msp.x - p.x;
+        const dyM = msp.y - p.y;
+        const dM = Math.hypot(dxM, dyM);
+        if (dM > 14) {
+          this.stepMove(p, (dxM / dM) * 0.6, (dyM / dM) * 0.6, false, false, dt);
+        } else {
+          this.stepMove(p, 0, 0, false, false, dt);
+          p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
+        }
+        return;
+      }
+    }
     const isHumTm = this.hasHum(p.tm);
     const dir = this.aDir(p.tm);
     const oGX = FW - this.gXOf(p.tm);
@@ -4235,7 +4667,6 @@ export class ApexPitchEngine {
       p.skillT = Math.max(0, p.skillT - dt);
       if (p.skillT === 0) p.skillType = 'NONE';
     }
-    if (p.knockOnCd > 0) p.knockOnCd = Math.max(0, p.knockOnCd - dt);
     if (p.kA <= 0 && !p.isCh && p.kickStyle !== 'NONE') p.kickStyle = 'NONE';
     if (p.state === SN && p.parT <= 0 && p.gkSaveType !== 'NONE') p.gkSaveType = 'NONE';
     const _skipGkGrav = p.ix === 0 && p.state === SDV && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics && this.gkAnimStates[p.tm].phase !== 'SET';
@@ -4365,6 +4796,7 @@ export class ApexPitchEngine {
                 this.pop(p.x, p.y, 30, 'CLEAN!', '#34d399');
               }
               if (this.pStats[p.id]) this.pStats[p.id].tackles++;
+              if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'BALL_STOLEN' });
               SFX.kick(0.46, false);
               if (colRes.hitOpponent && colRes.opponentId >= 0) {
                 const vc = this.pl[colRes.opponentId];
@@ -4996,6 +5428,10 @@ export class ApexPitchEngine {
       if (p.ix !== 0 && this.M.pL.sl >= 0 && this.M.sHm[this.M.pL.sl] && !this.taken(p.id, this.M.pL.sl)) {
         this.M.act[this.M.pL.sl] = p.id;
       }
+      if (this.M.mode === 'TUTORIAL' && p.tm === 0 && p.id !== this.lastPasserId && this.lastTutorialPassKind) {
+        this.emitTutorialEvent({ type: 'PASS_COMPLETE', kind: this.lastTutorialPassKind });
+        this.lastTutorialPassKind = null;
+      }
     }
     const inSpd = Math.hypot(this.bl.vx, this.bl.vy);
     this.bl.ow = p.id; this.bl.pCd = 0.16; this.bl.ltT = p.tm; this.bl.ltI = p.id;
@@ -5257,6 +5693,7 @@ export class ApexPitchEngine {
             this.bl.pCd = 0.24;
             SFX.bump();
             if (isHumanDef) this.pop(p.x, p.y, 44, 'STEAL!', '#34d399');
+            if (p.tm === 0 && this.M.mode === 'TUTORIAL') this.emitTutorialEvent({ type: 'BALL_STOLEN' });
             return;
           }
         }
@@ -5335,7 +5772,7 @@ export class ApexPitchEngine {
     if (isScoringPlay && this.bl.x > FW + 1.0 && inG && this.bl.z < GH + 1) {
       this.onGoal(this.aDir(0) === 1 ? 0 : 1, false); return;
     }
-    if (this.M.mode === 'DEMO' || this.M.mode === 'PRACTICE') {
+    if (this.M.mode === 'DEMO' || this.M.mode === 'PRACTICE' || this.M.mode === 'TUTORIAL') {
       const inGoalMouth = inG && this.bl.z < GH + 2;
       if (!inGoalMouth) {
         if (this.bl.x < 9) { this.bl.x = 9; this.bl.vx = Math.abs(this.bl.vx) * 0.7; }
@@ -5447,9 +5884,11 @@ export class ApexPitchEngine {
     const spr = (3 + over * over * (60 - shoN * 26)) * (1.25 - shoN * 0.5);
     tY += (Math.random() * 2 - 1) * spr; tH = Math.max(2, tH + (Math.random() * 1.5 - 0.4) * spr);
     this.clrPL(); this.bl.ow = -1;
-    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, force, spin, dip, 0, 0, 0);
+    const penGravScale = normalizeBallConfig(this.cfg).ballGravity;
+    const sol = solveLaunch(this.bl.x, this.bl.y, this.bl.z, gx, tY, tH, force, spin, dip, 0, 0, 0, undefined, penGravScale);
     this.bl.vx = sol.vx; this.bl.vy = sol.vy; this.bl.vz = sol.vz;
     this.bl.spin = spin; this.bl.dip = dip; this.bl.knk = 0;
+    this.bl.backspin = 0; this.bl.drivenGround = false; this.bl.realistic = false; this.bl.airHeadTime = 0;
     this.bl.cvT = spin ? 1 : 0.4; this.bl.cvS = -1; this.bl.pCd = 0.12;
     this.bl.ltT = tk.tm; this.bl.ltI = tk.id; this.bl.hdr = false; this.bl.sX = this.bl.x; this.bl.sh = 1.4; this.bl.beat = -1;
     tk.kA = 0.34; tk.noT = 0.35; tk.fac = Math.atan2(sol.vy, sol.vx);
@@ -5489,6 +5928,7 @@ export class ApexPitchEngine {
         this.bl.vy = launch.vx * s + launch.vy * c;
         this.bl.vz = launch.vz;
         this.bl.spin = launch.spin; this.bl.dip = launch.dip; this.bl.knk = 0;
+        this.bl.backspin = 0; this.bl.drivenGround = false; this.bl.realistic = false; this.bl.airHeadTime = 0;
         this.bl.cvT = 1.15; this.bl.cvS = hs; this.bl.pCd = 0.14; this.bl.ltT = tk.tm; this.bl.ltI = tk.id;
         this.bl.sX = this.bl.x; this.bl.sh = 1.6; this.bl.beat = -1;
         this.bl.trCol = launch.sweetCurve ? 0x22d3ee : Math.abs(launch.spin) > 0.55 ? 0x38bdf8 : 0xfb923c;
@@ -5621,7 +6061,10 @@ export class ApexPitchEngine {
 
     this.M.gb = `GOAL! ${gTeam.code}`;
     this.M.gs = isHeader ? 'BULLET HEADER!' : isLong ? 'SCREAMER!' : C.banners[Math.floor(Math.random() * C.banners.length)];
-    if (this.M.mode !== 'DEMO') {
+    if (this.M.mode === 'TUTORIAL' && st === 0) {
+      this.emitTutorialEvent({ type: 'GOAL_SCORED' });
+    }
+    if (this.M.mode !== 'DEMO' && this.M.mode !== 'TUTORIAL') {
       COMMENTATOR.say(isHeader ? 'goal_header' : isLong ? 'goal_long' : 'goal', {
         player: scorerName,
         team: gTeam.name,
@@ -5635,12 +6078,17 @@ export class ApexPitchEngine {
     }
     this.M.ph = 'GOAL_CELEB';
     this.M.phT = this.M.mode === 'DEMO' ? 1.4 : 1.75;
-    this.M.rpP = this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE';
+    this.M.rpP = this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL';
     this.pushHud();
   }
 
   private kickAfter(): void {
     if (this.M.mode === 'PRACTICE') { this.practiceResetBall(); return; }
+    if (this.M.mode === 'TUTORIAL') {
+      if (!this.tutorialState.completed) this.setupTutorialDrill();
+      else this.M.ph = 'PLAYING';
+      return;
+    }
     const kt = 1 - this.M.gT;
     this.M.ph = this.M.mode === 'DEMO' ? 'PLAYING' : 'KICKOFF';
     this.M.sp = { tp: 'KICKOFF', tm: kt, x: HW, y: HH, tk: -1, tmr: this.M.mode === 'DEMO' ? 0 : 0.9, ang: this.aDir(kt) === 1 ? 0 : Math.PI, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: true, elev: 0.5 };
@@ -5924,7 +6372,6 @@ export class ApexPitchEngine {
       i.wC = m.c[3] | 0; i.sRC = m.c[4] | 0; i.mC = m.c[5] | 0; i.sPC = m.c[6] | 0;
       if (m.c.length > 7) i.sdC = m.c[7] | 0;
       if (m.c.length > 8) i.skC = m.c[8] | 0;
-      if (m.c.length > 9) i.koC = m.c[9] | 0;
     }
     if (m.q) {
       if (m.q[0] > 0) this.netGuestRtt = this.netGuestRtt * 0.8 + clamp(m.q[0], 1, 600) * 0.2;
@@ -6241,9 +6688,8 @@ export class ApexPitchEngine {
     this.localPrevWC = i.wC;
     this.localPrevSdC = i.sdC;
     this.localPrevSkC = i.skC;
-    this.localPrevKoC = i.koC;
 
-    const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC},${i.sdC},${i.skC},${i.koC}`;
+    const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC},${i.sdC},${i.skC}`;
     const btnChanged = btnSig !== this.netLastBtnSig;
     const dirChanged = Math.hypot(this.cInX - this.netLastDirX, this.cInY - this.netLastDirY) > 0.12;
     const isIdle = !this.cInX && !this.cInY && !i.sh && !i.sp;
@@ -6270,7 +6716,7 @@ export class ApexPitchEngine {
         this.cInY,
         i.sh,
         i.sp,
-        [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC, i.sdC, i.skC, i.koC],
+        [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC, i.sdC, i.skC],
         [Math.round(this.net.state.ping || 0), Math.round(this.netJitterMs)],
       );
     }
@@ -6508,15 +6954,11 @@ export class ApexPitchEngine {
         lookY: this.camOp.focusY,
       });
 
-      // Smooth zoom-out fast enough to immediately frame a pass target without edge clipping, and zoom-in gently at Smoothing %
+      // Pure ball-centered camera: smoothly damp toward the user's configured zoom percentage while keeping human operator lag
       if (isSnap) {
         this.camZoomDistM = frame.distM;
       } else {
-        const isPassFlight = this.M.pL.a && this.bl.ow < 0;
-        const distRate = frame.distM > this.camZoomDistM
-          ? (isPassFlight ? Math.max(camNorm.lerpRate * 4.5, 0.44) : Math.max(camNorm.lerpRate * 2.8, 0.28))
-          : camNorm.lerpRate;
-        const distDamp = 1 - Math.exp(-distRate * 60 * dt);
+        const distDamp = 1 - Math.exp(-camNorm.lerpRate * 60 * dt);
         this.camZoomDistM += (frame.distM - this.camZoomDistM) * distDamp;
       }
 
@@ -7623,6 +8065,7 @@ export class ApexPitchEngine {
       const gz = wz(pg.y);
       const gy = Math.max(0.18, wy(pg.z) + 0.14);
       this.targetRing.position.set(gx, 0.08, gz);
+      this.targetRing.scale.set(1, 1, 1);
       (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
       (this.passArcDots.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
       if (this.bounceRing.visible) {
@@ -7693,6 +8136,7 @@ export class ApexPitchEngine {
             stopOnBounce: true,
             minBounceStep: 6,
             gravScale: normalizeBallConfig(this.cfg).ballGravity,
+            backspin: launch.isPass && launch.passKind === 'C' ? 0.55 : 0,
           },
         );
         const spCol = launch.sweetCurve ? 0x22d3ee : 0x34d399;
@@ -7710,6 +8154,7 @@ export class ApexPitchEngine {
         if (!pgShow) {
           const sx = wx(tr.endX); const sz = wz(tr.endY);
           this.targetRing.position.set(sx, 0.08, sz);
+          this.targetRing.scale.set(1, 1, 1);
           (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(spCol);
           this.targetRing.visible = true;
           if (tr.endZ > 6) {
@@ -7800,6 +8245,8 @@ export class ApexPitchEngine {
             stopOnBounce: true,
             minBounceStep: 2,
             gravScale: normalizeBallConfig(this.cfg).ballGravity,
+            backspin: this.bl.backspin,
+            drivenGround: this.bl.drivenGround,
           },
         );
         (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
@@ -7815,6 +8262,7 @@ export class ApexPitchEngine {
         this.spDots.instanceMatrix.needsUpdate = true;
         const sx = wx(tr.endX); const sz = wz(tr.endY);
         this.targetRing.position.set(sx, 0.08, sz);
+        this.targetRing.scale.set(1, 1, 1);
         (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
         this.targetRing.visible = true;
         this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
@@ -7994,7 +8442,7 @@ export class ApexPitchEngine {
       this.radar.draw({
         homeColor: hTeam.primary,
         awayColor: aTeam.primary,
-        sidesSwapped: this.M.swp,
+        sidesSwapped: false,
         ballX: bx,
         ballY: by,
         players: this.radarDots,

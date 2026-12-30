@@ -1,4 +1,4 @@
-import { Dumbbell, Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
+import { Dumbbell, GraduationCap, Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
 import { teamOvrSummary } from '../game/physics';
 import { formatKey, type Difficulty, type GameConfig, type KeyBindings, type TeamDef } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -8,7 +8,9 @@ interface TitleScreenProps {
   teams: TeamDef[];
   p1Keys: KeyBindings;
   isFullscreen: boolean;
+  tutorialDone: boolean;
   onStartSolo: () => void;
+  onStartTutorial: () => void;
   onStartLocal2P: () => void;
   onStartPenalty: () => void;
   onStartPractice: () => void;
@@ -29,7 +31,9 @@ export function TitleScreen({
   teams,
   p1Keys,
   isFullscreen,
+  tutorialDone,
   onStartSolo,
+  onStartTutorial,
   onStartLocal2P,
   onStartPenalty,
   onStartPractice,
@@ -255,19 +259,38 @@ export function TitleScreen({
                 <Dumbbell className="w-4 h-4" />
                 Practice
               </button>
+              {tutorialDone && (
+                <button
+                  type="button"
+                  data-testid="btn-tutorial"
+                  onClick={onStartTutorial}
+                  className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#070d16]/88 hover:bg-amber-500/20 border border-amber-400/50 hover:border-amber-300 px-4 py-2 text-xs font-bold uppercase tracking-wider text-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <GraduationCap className="w-4 h-4" />
+                  Tutorial
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Dominant Primary Action: KICK OFF */}
+          {/* Dominant Primary Action: TUTORIAL (first-time) or KICK OFF (returning) */}
           <button
             type="button"
             data-start="true"
-            onClick={onStartSolo}
-            className="clip-broadcast group w-full lg:w-auto min-h-[54px] flex items-center justify-center gap-3 bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-[#04130d] px-8 sm:px-10 py-3.5 sm:py-4 shadow-[0_12px_34px_rgba(16,185,129,0.42)] transition-all cursor-pointer shrink-0"
+            onClick={tutorialDone ? onStartSolo : onStartTutorial}
+            className={`clip-broadcast group w-full lg:w-auto min-h-[54px] flex items-center justify-center gap-3 active:scale-[0.98] px-8 sm:px-10 py-3.5 sm:py-4 transition-all cursor-pointer shrink-0 ${
+              tutorialDone
+                ? 'bg-emerald-400 hover:bg-emerald-300 text-[#04130d] shadow-[0_12px_34px_rgba(16,185,129,0.42)]'
+                : 'bg-amber-400 hover:bg-amber-300 text-[#181002] shadow-[0_12px_34px_rgba(245,158,11,0.42)]'
+            }`}
           >
-            <Play className="w-6 h-6 fill-current" />
+            {tutorialDone ? (
+              <Play className="w-6 h-6 fill-current" />
+            ) : (
+              <GraduationCap className="w-7 h-7 stroke-[2.2]" />
+            )}
             <span className="font-display italic font-extrabold text-3xl sm:text-4xl tracking-wider leading-none whitespace-nowrap">
-              KICK OFF
+              {tutorialDone ? 'KICK OFF' : 'TUTORIAL'}
             </span>
           </button>
         </div>
@@ -278,11 +301,11 @@ export function TitleScreen({
             {formatKey(p1Keys.up)}{formatKey(p1Keys.left)}{formatKey(p1Keys.down)}{formatKey(p1Keys.right)} Move ·{' '}
             {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through ·{' '}
             {formatKey(p1Keys.shoot)} Shoot/Tackle ({formatKey(p1Keys.shoot)}+{formatKey(p1Keys.pass)} Fake) ·{' '}
-            {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
-            {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.knockon)} Knock-On (KO) · {formatKey(p1Keys.shield)} Shield · {formatKey(p1Keys.reset)} Reset (Practice)
+            {formatKey(p1Keys.chip)} Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+            {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.shield)} Shield · {formatKey(p1Keys.reset)} Reset (Practice)
           </span>
           <span className="sm:hidden text-[10px] leading-snug text-slate-200/92">
-            Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · LOB (Chip/Slide) · RUN (Sprint) · SW (Switch) · SKL (Skill) · KO (Knock-On) · SHD (Shield)
+            Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · SLIDE · RUN (Sprint) · SW (Switch) · SKL (Skill) · SHD (Shield)
           </span>
           <span className="uppercase tracking-[0.18em] text-emerald-300 hidden sm:inline shrink-0">
             Enter / Space to Start

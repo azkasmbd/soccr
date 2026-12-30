@@ -1,10 +1,20 @@
+import {
+  clampRadialOpacity,
+  clampRadialSensitivity,
+  DEFAULT_TOUCH_LAYOUT,
+  normalizeTouchLayout,
+  RADIAL_OPACITY_DEFAULT,
+  RADIAL_SENSITIVITY_DEFAULT,
+  type TouchLayoutConfig,
+} from './radialControls';
+
 export type PlayerRole = 'GK' | 'DEF' | 'MID' | 'FWD';
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
 export type AIAssistLevel = 'Off' | 'Low' | 'Balanced' | 'Pro';
 export type CameraPreset = 'Broadcast' | 'Dynamic Tele' | 'End-to-End' | 'Top-Down Classic';
 export type StadiumMood = 'Night' | 'Dusk' | 'Day';
 export type KitPattern = 'stripe' | 'sash' | 'split' | 'solid';
-export type GameMode = 'DEMO' | 'SOLO' | 'LOCAL2P' | 'CUP' | 'PENALTY' | 'ONLINE' | 'PRACTICE';
+export type GameMode = 'DEMO' | 'SOLO' | 'LOCAL2P' | 'CUP' | 'PENALTY' | 'ONLINE' | 'PRACTICE' | 'TUTORIAL';
 export type GamePhase =
   | 'PLAYING'
   | 'KICKOFF'
@@ -69,7 +79,6 @@ export interface KeyBindings {
   sprint: string;
   sw: string;
   skill: string;
-  knockon: string;
   shield: string;
   reset: string;
 }
@@ -120,6 +129,10 @@ export interface GameConfig {
   ballRatio: number;
   mood: StadiumMood;
   touchControls: 'auto' | 'on' | 'off';
+  betaRadialControls: boolean;
+  radialSensitivity: number;
+  radialOpacity: number;
+  touchLayout?: TouchLayoutConfig;
   betaProPosture: boolean;
   betaRealisticBall: boolean;
   betaRealisticLegs: boolean;
@@ -306,12 +319,12 @@ export const C = {
     p1: {
       up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
       shoot: 'KeyJ', pass: 'KeyM', through: 'KeyI', chip: 'KeyL', sprint: 'KeyP', sw: 'KeyQ',
-      skill: 'KeyE', knockon: 'Space', shield: 'KeyF', reset: 'KeyR',
+      skill: 'KeyE', shield: 'KeyF', reset: 'KeyR',
     } as KeyBindings,
     p2: {
       up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
       shoot: 'Numpad1', pass: 'Numpad2', through: 'Numpad5', chip: 'Numpad3', sprint: 'ShiftRight', sw: 'Enter',
-      skill: 'Numpad4', knockon: 'Numpad0', shield: 'Numpad6', reset: 'Numpad9',
+      skill: 'Numpad4', shield: 'Numpad6', reset: 'Numpad9',
     } as KeyBindings,
   },
   banners: ['WONDERGOAL!', 'TOP BINS!', 'BULLET FINISH!', 'PURE CLASS!', 'WORLDIE!'],
@@ -407,6 +420,10 @@ export const DEFAULT_CONFIG: GameConfig = {
   ballRatio: 1.0,
   mood: 'Night',
   touchControls: 'auto',
+  betaRadialControls: false,
+  radialSensitivity: RADIAL_SENSITIVITY_DEFAULT,
+  radialOpacity: RADIAL_OPACITY_DEFAULT,
+  touchLayout: DEFAULT_TOUCH_LAYOUT,
   betaProPosture: true,
   betaRealisticBall: true,
   betaRealisticLegs: true,
@@ -688,6 +705,25 @@ export function normalizeBetaGfxConfig(cfg: Partial<GameConfig>): Pick<
     betaBloomStrength: clampNum(cfg.betaBloomStrength, 0.15, 0.3, DEFAULT_CONFIG.betaBloomStrength),
     betaAAMode,
     betaAniso: cfg.betaAniso === 8 ? 8 : 16,
+  };
+}
+
+export function normalizeRadialControlsConfig(
+  cfg: Partial<GameConfig>,
+): {
+  betaRadialControls: boolean;
+  radialSensitivity: number;
+  radialOpacity: number;
+  touchLayout: TouchLayoutConfig;
+} {
+  return {
+    betaRadialControls:
+      typeof cfg.betaRadialControls === 'boolean'
+        ? cfg.betaRadialControls
+        : DEFAULT_CONFIG.betaRadialControls,
+    radialSensitivity: clampRadialSensitivity(cfg.radialSensitivity),
+    radialOpacity: clampRadialOpacity(cfg.radialOpacity),
+    touchLayout: normalizeTouchLayout(cfg.touchLayout),
   };
 }
 

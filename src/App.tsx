@@ -6,16 +6,32 @@ import { MatchHud } from './components/MatchHud';
 import { OnlineLobbyModal } from './components/OnlineLobbyModal';
 import { PauseModal } from './components/PauseModal';
 import { PracticeHud, type PracticeSpot } from './components/PracticeHud';
+import { TutorialHud } from './components/TutorialHud';
 import type { PracticeConfig } from './game/skillsAndPractice';
+import {
+  readTutorialDone,
+  writeTutorialDone,
+  type TutorialHudSnapshot,
+} from './game/tutorial';
 import { ResultModal } from './components/ResultModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SquadEditorModal } from './components/SquadEditorModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { RadialWheelOverlay } from './components/RadialWheelOverlay';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SFX } from './game/audio';
 import { COMMENTATOR, type CommentaryPackProgress } from './game/commentary';
 import { ApexPitchEngine } from './game/engine3d';
+import {
+  computeDesktopStepPx,
+  getWheelOptions,
+  stepRadialIndex,
+  type PassVariationId,
+  type RadialWheelType,
+  type ShootVariationId,
+  type SkillVariationId,
+} from './game/radialControls';
 import {
   C,
   cloneTeam,
@@ -23,6 +39,7 @@ import {
   DEFAULT_TEAMS,
   normalizeAudioConfig,
   normalizeCameraConfig,
+  normalizeRadialControlsConfig,
   type CupMatch,
   type CupState,
   type Difficulty,
@@ -86,6 +103,11 @@ function loadSavedState(): {
     mergedCfg.zoom = camNorm.zoomPct;
     mergedCfg.lerp = camNorm.smoothPct;
     mergedCfg.camPctV2 = true;
+    const radNorm = normalizeRadialControlsConfig(mergedCfg);
+    mergedCfg.betaRadialControls = radNorm.betaRadialControls;
+    mergedCfg.radialSensitivity = radNorm.radialSensitivity;
+    mergedCfg.radialOpacity = radNorm.radialOpacity;
+    mergedCfg.touchLayout = radNorm.touchLayout;
     return {
       cfg: mergedCfg,
       teams: mergedTeams,
@@ -169,6 +191,8 @@ export default function App() {
   const [showFullTime, setShowFullTime] = useState(false);
   const [cup, setCup] = useState<CupState | null>(null);
   const [practiceCfg, setPracticeCfg] = useState<PracticeConfig>({ teammates: 0, opponents: 0, useGk: false });
+  const [tutorialDone, setTutorialDone] = useState<boolean>(() => readTutorialDone());
+  const [tutorialSnap, setTutorialSnap] = useState<TutorialHudSnapshot | null>(null);
   const [lastSkillText, setLastSkillText] = useState<string>('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [remapping, setRemapping] = useState<{ player: 'p1' | 'p2'; action: keyof KeyBindings } | null>(null);
@@ -192,11 +216,82 @@ export default function App() {
   const loadingAbortRef = useRef<AbortController | null>(null);
   const loadingActiveRef = useRef<boolean>(false);
 
+  const [escHoldPct, setEscHoldPct] = useState<number>(0);
+  const fsEscLockedRef = useRef<boolean>(false);
+  const fsLockWarnedRef = useRef<boolean>(false);
+
+  const pushToast = useCallback((msg: string, kind: 'info' | 'warn' | 'err' = 'info') => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-2), { id, msg, kind }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2800);
+  }, []);
+
+  const tryLockFullscreenEsc = useCallback(async (): Promise<boolean> => {
+    const navKb = navigator as Navigator & {
+      keyboard?: {
+        lock?: (keyCodes?: string[]) => Promise<void>;
+        unlock?: () => void;
+      };
+    };
+    const isEmbedded = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+    if (!navKb.keyboard?.lock) {
+      fsEscLockedRef.current = false;
+      if (!fsLockWarnedRef.current) {
+        fsLockWarnedRef.current = true;
+        pushToast('Browser tidak mendukung kunci tombol Esc — gunakan tab penuh Chrome/Edge untuk Hold-Esc.', 'warn');
+      }
+      return false;
+    }
+    try {
+      await navKb.keyboard.lock(['Escape']);
+      fsEscLockedRef.current = true;
+      return true;
+    } catch {
+      fsEscLockedRef.current = false;
+      if (!fsLockWarnedRef.current) {
+        fsLockWarnedRef.current = true;
+        pushToast(
+          isEmbedded
+            ? 'Preview/iframe memblokir kunci Esc — buka aplikasi di tab terpisah untuk Hold-Esc.'
+            : 'Browser menolak kunci Esc — Esc tunggal tetap keluar fullscreen.',
+          'warn',
+        );
+      }
+      return false;
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    const navKb = navigator as Navigator & {
+      keyboard?: {
+        lock?: (keyCodes?: string[]) => Promise<void>;
+        unlock?: () => void;
+      };
+    };
     const syncFs = () => {
       const doc = document as Document & { webkitFullscreenElement?: Element | null };
-      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+      const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setIsFullscreen(active);
+      if (active) {
+        void tryLockFullscreenEsc();
+      } else {
+        fsEscLockedRef.current = false;
+        setEscHoldPct(0);
+        try {
+          navKb.keyboard?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
     };
     syncFs();
     document.addEventListener('fullscreenchange', syncFs);
@@ -204,8 +299,98 @@ export default function App() {
     return () => {
       document.removeEventListener('fullscreenchange', syncFs);
       document.removeEventListener('webkitfullscreenchange', syncFs as EventListener);
+      fsEscLockedRef.current = false;
+      try {
+        navKb.keyboard?.unlock?.();
+      } catch {
+        // ignore
+      }
     };
-  }, []);
+  }, [tryLockFullscreenEsc]);
+
+  // Hold Escape for 650ms to exit fullscreen (single press cancels wheel / pauses without leaving fullscreen when supported)
+  useEffect(() => {
+    if (!isFullscreen) {
+      setEscHoldPct(0);
+      return;
+    }
+    const HOLD_EXIT_MS = 650;
+    let holdStart: number | null = null;
+    let tickTimer: number | null = null;
+    let exitTimer: number | null = null;
+    let exited = false;
+
+    const stopHold = () => {
+      holdStart = null;
+      if (tickTimer !== null) {
+        window.clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      if (exitTimer !== null) {
+        window.clearTimeout(exitTimer);
+        exitTimer = null;
+      }
+      setEscHoldPct(0);
+    };
+
+    const exitFsNow = () => {
+      if (exited) return;
+      exited = true;
+      stopHold();
+      fsEscLockedRef.current = false;
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      const navKb = navigator as Navigator & {
+        keyboard?: { unlock?: () => void };
+      };
+      try {
+        navKb.keyboard?.unlock?.();
+      } catch {
+        // ignore
+      }
+      try {
+        if (doc.exitFullscreen) doc.exitFullscreen().catch?.(() => {});
+        else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+      } catch {
+        // ignore
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape') return;
+      if (fsEscLockedRef.current) {
+        e.preventDefault();
+      }
+      if (e.repeat || holdStart !== null) return;
+      exited = false;
+      holdStart = Date.now();
+      tickTimer = window.setInterval(() => {
+        if (holdStart === null || exited) return;
+        const pct = Math.min(100, Math.round(((Date.now() - holdStart) / HOLD_EXIT_MS) * 100));
+        setEscHoldPct(pct);
+      }, 30);
+      exitTimer = window.setTimeout(() => {
+        exitFsNow();
+      }, HOLD_EXIT_MS);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') stopHold();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', stopHold);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', stopHold);
+      stopHold();
+    };
+  }, [isFullscreen]);
 
   const handleToggleFullscreen = useCallback(async () => {
     if (typeof document === 'undefined') return;
@@ -216,13 +401,22 @@ export default function App() {
     const root = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void> | void;
     };
+    const navKb = navigator as Navigator & {
+      keyboard?: {
+        lock?: (keyCodes?: string[]) => Promise<void>;
+        unlock?: () => void;
+      };
+    };
     try {
       if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        fsEscLockedRef.current = false;
+        try { navKb.keyboard?.unlock?.(); } catch { /* ignore */ }
         if (doc.exitFullscreen) await doc.exitFullscreen();
         else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
       } else {
         if (root.requestFullscreen) await root.requestFullscreen();
         else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+        await tryLockFullscreenEsc();
         try {
           const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
           if (orient?.lock && isTouchCapable) await orient.lock('landscape');
@@ -263,13 +457,6 @@ export default function App() {
     };
   }, []);
 
-  const pushToast = useCallback((msg: string, kind: 'info' | 'warn' | 'err' = 'info') => {
-    const id = toastIdRef.current++;
-    setToasts((prev) => [...prev.slice(-2), { id, msg, kind }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2800);
-  }, []);
 
   // Persist user preferences, rosters, kits & key bindings
   useEffect(() => {
@@ -307,6 +494,13 @@ export default function App() {
         },
         onToast: pushToast,
         onSkillUsed: (txt: string) => setLastSkillText(txt),
+        onTutorialUpdate: (snap) => {
+          setTutorialSnap(snap);
+          if (snap?.completed) {
+            writeTutorialDone(true);
+            setTutorialDone(true);
+          }
+        },
         onNetState: (st) => setNet(st),
         onKeybindCaptured: (player, action, code) => {
           setKeys((prev) => ({
@@ -534,6 +728,30 @@ export default function App() {
     document.body.dataset.state = 'playing';
   }, [cfg.hId, cfg.aId, practiceCfg]);
 
+  const handleStartTutorial = useCallback(() => {
+    setModal('none');
+    setShowHalfTime(false);
+    setShowFullTime(false);
+    setLastSkillText('');
+    engineRef.current?.startTutorial(cfg.hId, cfg.aId);
+    document.body.dataset.state = 'playing';
+  }, [cfg.hId, cfg.aId]);
+
+  const handleExitTutorial = useCallback(() => {
+    writeTutorialDone(true);
+    setTutorialDone(true);
+    setTutorialSnap(null);
+    engineRef.current?.toDemo();
+    document.body.dataset.state = 'title';
+  }, []);
+
+  const handleFinishTutorialToMatch = useCallback(() => {
+    writeTutorialDone(true);
+    setTutorialDone(true);
+    setTutorialSnap(null);
+    void launchMatchWithLoading('SOLO', cfg.hId, cfg.aId);
+  }, [launchMatchWithLoading, cfg.hId, cfg.aId]);
+
   // Title screen Enter / Space start handshake
   const isTitle = !hud || hud.mode === 'DEMO';
   useEffect(() => {
@@ -543,12 +761,13 @@ export default function App() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
-        handleStartSolo();
+        if (tutorialDone) handleStartSolo();
+        else handleStartTutorial();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isTitle, modal, loadingJob, handleStartSolo]);
+  }, [isTitle, modal, loadingJob, tutorialDone, handleStartSolo, handleStartTutorial]);
 
   const handleNewCup = useCallback(() => {
     setCup(buildNewCup(cfg.hId, teams));
@@ -673,15 +892,251 @@ export default function App() {
   }, []);
 
   const handleTouchAction = useCallback(
-    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'knockon' | 'shield', down: boolean) => {
+    (action: 'shoot' | 'pass' | 'through' | 'chip' | 'sprint' | 'sw' | 'skill' | 'shield', down: boolean) => {
       engineRef.current?.touchAction(action, down);
     },
     [],
   );
 
+  const handleRadialShoot = useCallback((shotId: ShootVariationId, holdSec: number) => {
+    engineRef.current?.executeRadialShoot(shotId, holdSec);
+  }, []);
+
+  const handleRadialPass = useCallback((passId: PassVariationId) => {
+    engineRef.current?.executeRadialPass(passId);
+  }, []);
+
+  const handleRadialSkill = useCallback((skillId: SkillVariationId) => {
+    engineRef.current?.executeRadialSkill(skillId);
+  }, []);
+
+  const handleCancelRadial = useCallback((wheel: RadialWheelType) => {
+    engineRef.current?.cancelRadialAction(wheel);
+  }, []);
+
   const handleTouchClear = useCallback(() => {
     engineRef.current?.clearTouchInput();
   }, []);
+
+  const handleCapturePassAim = useCallback(() => {
+    engineRef.current?.captureRadialPassAim();
+  }, []);
+
+  // Desktop Beta Radial Wheel Controller (stays hidden & fires AUTO/SMART unless user slides the cursor)
+  const [deskRadial, setDeskRadial] = useState<{ wheel: RadialWheelType; index: number; visible: boolean } | null>(null);
+  const deskRadialRef = useRef<{
+    wheel: RadialWheelType;
+    keyCode: string;
+    index: number;
+    accumPx: number;
+    lastClientX: number | null;
+    visible: boolean;
+    startMs: number;
+  } | null>(null);
+
+  const desktopRadialActive =
+    Boolean(cfg.betaRadialControls) &&
+    !isTitle &&
+    !loadingJob &&
+    Boolean(hud) &&
+    !isPaused &&
+    !showHalfTime &&
+    !showFullTime &&
+    modal === 'none' &&
+    hud?.phase === 'PLAYING' &&
+    hud?.mode !== 'DEMO';
+
+  const desktopStepPx = computeDesktopStepPx(cfg.radialSensitivity);
+  const wheelOpacity = Math.min(1, Math.max(0.25, (cfg.radialOpacity ?? 92) / 100));
+
+  useEffect(() => {
+    const REVEAL_SLIDE_PX = 10;
+
+    const releaseCursorAndLock = () => {
+      document.body.classList.remove('cursor-none');
+      try {
+        if (document.pointerLockElement) {
+          const maybeP = document.exitPointerLock?.() as unknown as Promise<void> | undefined;
+          maybeP?.catch?.(() => {});
+        }
+      } catch {
+        // ignore pointer lock exit restrictions
+      }
+    };
+
+    const revealDesktopWheel = (cur: NonNullable<typeof deskRadialRef.current>) => {
+      cur.visible = true;
+      setDeskRadial({ wheel: cur.wheel, index: cur.index, visible: true });
+      document.body.classList.add('cursor-none');
+      try {
+        const el = mountRef.current as (HTMLDivElement & { requestPointerLock?: () => unknown }) | null;
+        const maybeP = el?.requestPointerLock?.() as Promise<void> | undefined;
+        maybeP?.catch?.(() => {});
+      } catch {
+        // ignore pointer lock rejection (e.g., sandboxed iframe / automated browser)
+      }
+    };
+
+    const cancelDesktopWheel = (notifyEngine = false) => {
+      const cur = deskRadialRef.current;
+      if (cur) {
+        deskRadialRef.current = null;
+        setDeskRadial(null);
+        if (notifyEngine) {
+          engineRef.current?.cancelRadialAction(cur.wheel);
+        }
+      }
+      releaseCursorAndLock();
+    };
+
+    if (!desktopRadialActive) {
+      cancelDesktopWheel(false);
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Cancel active radial wheel on Escape / Backspace before engine pause handler sees Escape
+      if (deskRadialRef.current && (e.code === 'Escape' || e.code === 'Backspace')) {
+        if (deskRadialRef.current.visible || e.code === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelDesktopWheel(true);
+          return;
+        }
+        // If wheel hasn't opened yet, still cancel pending action cleanly on Escape
+        e.preventDefault();
+        e.stopPropagation();
+        cancelDesktopWheel(true);
+        return;
+      }
+      if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (deskRadialRef.current) return;
+
+      let wheel: RadialWheelType | null = null;
+      if (e.code === keys.p1.shoot) wheel = 'shoot';
+      else if (e.code === keys.p1.pass) wheel = 'pass';
+      else if (e.code === keys.p1.skill) wheel = 'skill';
+      if (!wheel) return;
+
+      e.preventDefault();
+      if (wheel === 'pass') {
+        engineRef.current?.captureRadialPassAim();
+      }
+      deskRadialRef.current = {
+        wheel,
+        keyCode: e.code,
+        index: -1,
+        accumPx: 0,
+        lastClientX: null,
+        visible: false,
+        startMs: performance.now(),
+      };
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (deskRadialRef.current && e.button === 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelDesktopWheel(true);
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (deskRadialRef.current?.visible) {
+        e.preventDefault();
+      }
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const cur = deskRadialRef.current;
+      if (!cur) return;
+      let dx = 0;
+      if (document.pointerLockElement) {
+        dx = e.movementX || 0;
+      } else if (cur.lastClientX !== null) {
+        dx = e.clientX - cur.lastClientX;
+      } else {
+        dx = e.movementX || 0;
+      }
+      cur.lastClientX = e.clientX;
+      if (dx === 0) return;
+
+      cur.accumPx += dx;
+      if (!cur.visible) {
+        if (Math.abs(cur.accumPx) < REVEAL_SLIDE_PX) return;
+        revealDesktopWheel(cur);
+      }
+
+      const opts = getWheelOptions(cur.wheel);
+      const stepped = stepRadialIndex(cur.index, cur.accumPx, opts.length, desktopStepPx);
+      cur.accumPx = stepped.residualPx;
+      if (stepped.index !== cur.index) {
+        cur.index = stepped.index;
+        setDeskRadial({ wheel: cur.wheel, index: stepped.index, visible: true });
+        if (cur.wheel === 'shoot') {
+          const shotId = (stepped.index >= 0 ? opts[stepped.index].id : 'AUTO') as ShootVariationId;
+          engineRef.current?.previewRadialShotType(shotId);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const cur = deskRadialRef.current;
+      if (!cur || e.code !== cur.keyCode) return;
+      e.preventDefault();
+
+      const opts = getWheelOptions(cur.wheel);
+      const chosenId = cur.visible && cur.index >= 0 && cur.index < opts.length ? opts[cur.index].id : null;
+      const heldSec = Math.min(1.05, Math.max(0.14, (performance.now() - cur.startMs) / 1000));
+      deskRadialRef.current = null;
+      setDeskRadial(null);
+      releaseCursorAndLock();
+
+      if (cur.wheel === 'shoot') {
+        engineRef.current?.executeRadialShoot((chosenId || 'AUTO') as ShootVariationId, heldSec);
+      } else if (cur.wheel === 'pass') {
+        engineRef.current?.executeRadialPass((chosenId || 'SMART') as PassVariationId);
+      } else {
+        engineRef.current?.executeRadialSkill((chosenId || 'AUTO') as SkillVariationId);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) cancelDesktopWheel(false);
+    };
+
+    const onWindowBlur = () => cancelDesktopWheel(false);
+
+    // Use capture phase so Escape cancels an open radial wheel instead of pausing the match
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      cancelDesktopWheel(false);
+    };
+  }, [desktopRadialActive, desktopStepPx, keys.p1.pass, keys.p1.shoot, keys.p1.skill]);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#070d16]">
@@ -697,7 +1152,9 @@ export default function App() {
           teams={teams}
           p1Keys={keys.p1}
           isFullscreen={isFullscreen}
+          tutorialDone={tutorialDone}
           onStartSolo={handleStartSolo}
+          onStartTutorial={handleStartTutorial}
           onStartLocal2P={handleStartLocal2P}
           onStartPenalty={handleStartPenalty}
           onStartPractice={handleStartPractice}
@@ -736,6 +1193,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           p1Keys={keys.p1}
           showTouch={showTouchInMatch}
+          betaRadialControls={Boolean(cfg.betaRadialControls)}
           onRadarMount={handleRadarMount}
           onCycleCam={() => {
             const p = engineRef.current?.cycleCamera();
@@ -772,6 +1230,18 @@ export default function App() {
         />
       )}
 
+      {!isTitle && !loadingJob && hud?.mode === 'TUTORIAL' && tutorialSnap && !isPaused && modal === 'none' && (
+        <TutorialHud
+          snap={tutorialSnap}
+          showTouch={showTouchInMatch}
+          onResetDrill={() => engineRef.current?.resetTutorialDrill()}
+          onSkipStep={() => engineRef.current?.skipTutorialStep()}
+          onExitToMenu={handleExitTutorial}
+          onReplayTutorial={handleStartTutorial}
+          onPlayMatch={handleFinishTutorialToMatch}
+        />
+      )}
+
       {/* Multi-touch Virtual Gamepad on Mobile / Touch Screens */}
       {!isTitle &&
         hud &&
@@ -782,14 +1252,33 @@ export default function App() {
         modal === 'none' && (
           <TouchControls
             isReplay={hud.isReplay}
+            betaRadialControls={Boolean(cfg.betaRadialControls)}
+            radialSensitivityPct={cfg.radialSensitivity}
+            radialOpacityPct={cfg.radialOpacity}
+            touchLayout={cfg.touchLayout}
             onJoystick={handleTouchJoystick}
             onAction={handleTouchAction}
             onSkillTouch={(phase, ax, ay, drag01) => engineRef.current?.touchSkillAim(phase, ax, ay, drag01)}
+            onRadialShoot={handleRadialShoot}
+            onRadialPass={handleRadialPass}
+            onRadialSkill={handleRadialSkill}
+            onCapturePassAim={handleCapturePassAim}
+            onCancelRadial={handleCancelRadial}
             onCancelShoot={() => engineRef.current?.touchCancelShoot()}
             onCancelSkill={() => engineRef.current?.touchCancelSkill()}
             onClearAll={handleTouchClear}
           />
         )}
+
+      {/* Desktop Beta Radial Wheel (appears only after sliding cursor; otherwise fires AUTO/SMART) */}
+      {desktopRadialActive && deskRadial && deskRadial.visible && (
+        <RadialWheelOverlay
+          wheel={deskRadial.wheel}
+          selectedIndex={deskRadial.index}
+          mode="desktop"
+          opacity={wheelOpacity}
+        />
+      )}
 
       {/* Pause Modal */}
       {isPaused && modal === 'none' && (
@@ -876,6 +1365,7 @@ export default function App() {
           cfg={cfg}
           keys={keys}
           remapping={remapping}
+          isTouchDevice={isTouchCapable}
           onUpdateConfig={updateConfig}
           onStartRemap={handleStartRemap}
           onResetKeys={handleResetKeys}
@@ -896,6 +1386,24 @@ export default function App() {
           onPlayMatch={handlePlayCupMatch}
           onClose={() => setModal('none')}
         />
+      )}
+
+      {/* Hold-Esc Fullscreen Exit Progress Indicator */}
+      {isFullscreen && escHoldPct > 4 && (
+        <div
+          data-testid="hold-esc-indicator"
+          className="pointer-events-none fixed top-5 left-1/2 -translate-x-1/2 z-[60] bg-[#060c15]/92 border border-white/25 px-3.5 py-2 shadow-xl flex flex-col gap-1 min-w-[200px]"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-widest text-white text-center">
+            Hold Esc to Exit Fullscreen
+          </span>
+          <div className="h-1 w-full bg-white/15 overflow-hidden">
+            <div
+              className="h-full bg-amber-400 transition-[width] duration-75"
+              style={{ width: `${escHoldPct}%` }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Minimal Toast Stack */}

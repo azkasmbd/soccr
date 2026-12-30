@@ -4,6 +4,14 @@ import { SFX } from '../game/audio';
 import { COMMENTATOR } from '../game/commentary';
 import { AI_ASSIST_PRESETS } from '../game/physics';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TouchLayoutEditor } from './TouchLayoutEditor';
+import {
+  isRadialKeyDisabledInBeta,
+  RADIAL_OPACITY_MAX,
+  RADIAL_OPACITY_MIN,
+  RADIAL_SENSITIVITY_MAX,
+  RADIAL_SENSITIVITY_MIN,
+} from '../game/radialControls';
 import {
   C,
   formatKey,
@@ -14,6 +22,7 @@ import {
   normalizeCameraConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
+  normalizeRadialControlsConfig,
   normalizeSiAnimConfig,
   normalizeSiPhysicsConfig,
   PRESET_NAMES,
@@ -34,6 +43,7 @@ interface SettingsModalProps {
   cfg: GameConfig;
   keys: { p1: KeyBindings; p2: KeyBindings };
   remapping: { player: 'p1' | 'p2'; action: keyof KeyBindings } | null;
+  isTouchDevice?: boolean;
   onUpdateConfig: (patch: Partial<GameConfig>) => void;
   onStartRemap: (player: 'p1' | 'p2', action: keyof KeyBindings) => void;
   onResetKeys: () => void;
@@ -48,11 +58,10 @@ const KEY_ACTIONS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'pass', label: 'Smart Pass' },
   { key: 'through', label: 'Through' },
   { key: 'shoot', label: 'Shoot / Tackle' },
-  { key: 'chip', label: 'Chip / Lob' },
+  { key: 'chip', label: 'Slide Tackle' },
   { key: 'sprint', label: 'Sprint' },
   { key: 'sw', label: 'Switch' },
   { key: 'skill', label: 'Skill (Tap/Hold)' },
-  { key: 'knockon', label: 'Knock-On / Burst' },
   { key: 'shield', label: 'Shield / Tackle' },
   { key: 'reset', label: 'Reset Ball (Prac)' },
 ];
@@ -61,6 +70,7 @@ export function SettingsModal({
   cfg,
   keys,
   remapping,
+  isTouchDevice = false,
   onUpdateConfig,
   onStartRemap,
   onResetKeys,
@@ -74,6 +84,7 @@ export function SettingsModal({
   const siAnimCfg = normalizeSiAnimConfig(cfg);
   const ballCfg = normalizeBallConfig(cfg);
   const camCfg = normalizeCameraConfig(cfg);
+  const radialCfg = normalizeRadialControlsConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
@@ -1533,11 +1544,109 @@ export function SettingsModal({
             </>
           ) : (
             <div className="flex flex-col gap-4">
+              {/* BETA: Radial Controls (Mobile & Desktop) + Button Position/Size Configurator */}
+              <div className="bg-[#0d1828] border border-amber-400/35 p-3.5 flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display font-bold text-sm uppercase tracking-wider text-amber-300">
+                        Beta Radial Controls
+                      </span>
+                      <span className="text-[9px] font-bold uppercase tracking-widest bg-amber-400/20 border border-amber-400/50 text-amber-200 px-1.5 py-0.5">
+                        Mobile &amp; Desktop
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      Minimal 6-button layout (Shoot, Pass, Shield, Skill, Run, Switch). Hold Shoot/Pass/Skill to open the circular segmented wheel — drag on mobile or slide the hidden cursor on desktop to pick variations.
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      data-testid="toggle-beta-radial"
+                      checked={radialCfg.betaRadialControls}
+                      onChange={(e) =>
+                        onUpdateConfig({ betaRadialControls: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-amber-400 cursor-pointer"
+                    />
+                    <span className="text-xs font-bold uppercase text-white">
+                      {radialCfg.betaRadialControls ? 'ON' : 'OFF'}
+                    </span>
+                  </label>
+                </div>
+
+                {radialCfg.betaRadialControls && (
+                  <div className="flex flex-col gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#08101c] border border-white/10 p-3">
+                      <label className="flex flex-col gap-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-200 font-semibold">Slide Sensitivity</span>
+                          <span className="font-display font-bold text-amber-300 tabular-nums">
+                            {radialCfg.radialSensitivity}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="slider-radial-sensitivity"
+                          aria-label="Radial Slide Sensitivity"
+                          min={RADIAL_SENSITIVITY_MIN}
+                          max={RADIAL_SENSITIVITY_MAX}
+                          step={5}
+                          value={radialCfg.radialSensitivity}
+                          onChange={(e) =>
+                            onUpdateConfig({ radialSensitivity: Number(e.target.value) })
+                          }
+                          className="pitch-slider"
+                        />
+                        <span className="text-[10px] text-slate-400">
+                          Higher % = shorter slide/drag to switch variation.
+                        </span>
+                      </label>
+
+                      <label className="flex flex-col gap-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-200 font-semibold">Wheel Opacity</span>
+                          <span className="font-display font-bold text-amber-300 tabular-nums">
+                            {radialCfg.radialOpacity}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="slider-radial-opacity"
+                          aria-label="Radial Wheel Opacity"
+                          min={RADIAL_OPACITY_MIN}
+                          max={RADIAL_OPACITY_MAX}
+                          step={5}
+                          value={radialCfg.radialOpacity}
+                          onChange={(e) =>
+                            onUpdateConfig({ radialOpacity: Number(e.target.value) })
+                          }
+                          className="pitch-slider"
+                        />
+                        <span className="text-[10px] text-slate-400">
+                          Controls transparency of the circular variation panel.
+                        </span>
+                      </label>
+                    </div>
+
+                    {isTouchDevice && (
+                      <TouchLayoutEditor
+                        layout={radialCfg.touchLayout}
+                        onChange={(nextLayout) => onUpdateConfig({ touchLayout: nextLayout })}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center justify-between">
                 <span className="text-xs text-slate-400">
                   {remapping
                     ? `Press any key for ${remapping.player.toUpperCase()} ${remapping.action}...`
-                    : 'Click a key button to rebind.'}
+                    : radialCfg.betaRadialControls
+                      ? 'Through keybind is auto-disabled while Beta Radial Controls is ON (use Pass Wheel).'
+                      : 'Click a key button to rebind.'}
                 </span>
                 <button
                   type="button"
@@ -1556,19 +1665,33 @@ export function SettingsModal({
                     </div>
                     {KEY_ACTIONS.map((a) => {
                       const listening = remapping?.player === pl && remapping.action === a.key;
+                      const betaDisabled = pl === 'p1' && radialCfg.betaRadialControls && isRadialKeyDisabledInBeta(a.key);
                       return (
-                        <div key={a.key} className="flex items-center justify-between py-0.5 text-xs">
-                          <span className="text-slate-300">{a.label}</span>
+                        <div key={a.key} className={`flex items-center justify-between py-0.5 text-xs ${betaDisabled ? 'opacity-45' : ''}`}>
+                          <span className="text-slate-300 flex items-center gap-1.5">
+                            <span>{a.label}</span>
+                            {betaDisabled && (
+                              <span className="text-[9px] font-bold uppercase tracking-wider px-1 py-0.5 bg-amber-400/15 border border-amber-400/35 text-amber-300">
+                                Wheel
+                              </span>
+                            )}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => onStartRemap(pl, a.key)}
-                            className={`px-2.5 py-1 font-mono font-bold border min-w-[68px] text-center cursor-pointer ${
-                              listening
-                                ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                : 'bg-[#060c15] text-white border-white/20 hover:border-emerald-400'
+                            disabled={betaDisabled}
+                            data-testid={`keybind-${pl}-${a.key}`}
+                            onClick={() => {
+                              if (!betaDisabled) onStartRemap(pl, a.key);
+                            }}
+                            className={`px-2.5 py-1 font-mono font-bold border min-w-[68px] text-center ${
+                              betaDisabled
+                                ? 'bg-[#060c15] text-slate-500 border-white/10 cursor-not-allowed'
+                                : listening
+                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300 cursor-pointer'
+                                  : 'bg-[#060c15] text-white border-white/20 hover:border-emerald-400 cursor-pointer'
                             }`}
                           >
-                            {listening ? '...' : formatKey(keys[pl][a.key])}
+                            {betaDisabled ? 'OFF' : listening ? '...' : formatKey(keys[pl][a.key])}
                           </button>
                         </div>
                       );
@@ -1580,22 +1703,17 @@ export function SettingsModal({
                 <div>
                   <span className="font-bold uppercase tracking-wider text-amber-300">Desktop (Pro &amp; Practice):</span>{' '}
                   <span className="font-mono text-white">E</span> 7 Smart Skills ·{' '}
-                  <span className="font-mono text-white">Space</span> Knock-On (dribble push) ·{' '}
                   <span className="font-mono text-white">F / LShift</span> Shield / Stand Tackle ·{' '}
                   <span className="font-mono text-white">Shoot + Pass</span> Fake Shot ·{' '}
-                  <span className="font-mono text-white">Skill + Pass (M)</span> Cancel Skill ·{' '}
-                  <span className="font-mono text-white">R</span> Reset Ball (Practice)
+                  <span className="font-mono text-white">R</span> Reset Ball (Practice/Tutorial)
                 </div>
                 <div className="border-t border-white/10 pt-1.5">
                   <span className="font-bold uppercase tracking-wider text-emerald-300">Mobile Button Guide:</span>{' '}
-                  <span className="font-mono text-white">SHOT</span> Shoot / Tackle (hold &amp; drag to <span className="text-rose-300 font-bold">✕</span> = Fake/Cancel) ·{' '}
-                  <span className="font-mono text-white">PASS</span> Smart Pass / Skip Replay ·{' '}
-                  <span className="font-mono text-white">THR</span> Through Ball ·{' '}
-                  <span className="font-mono text-white">LOB</span> Chip / Cross / Slide ·{' '}
+                  <span className="font-mono text-white">SHOT</span> Shoot / Tackle (drag wheel in Beta) ·{' '}
+                  <span className="font-mono text-white">PASS</span> Smart / Lob / Through ·{' '}
                   <span className="font-mono text-white">RUN</span> Sprint ·{' '}
                   <span className="font-mono text-white">SW</span> Switch Player ·{' '}
-                  <span className="font-mono text-white">SKL</span> 7 Smart Skills (hold &amp; drag to <span className="text-rose-300 font-bold">✕</span> = Cancel) ·{' '}
-                  <span className="font-mono text-white">KO</span> Knock-On / Dribble Burst ·{' '}
+                  <span className="font-mono text-white">SKL</span> 7 Smart Skills ·{' '}
                   <span className="font-mono text-white">SHD</span> Shield / Stand Tackle
                 </div>
               </div>

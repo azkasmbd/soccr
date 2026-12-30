@@ -7,6 +7,7 @@ interface MatchHudProps {
   isFullscreen: boolean;
   p1Keys: KeyBindings;
   showTouch?: boolean;
+  betaRadialControls?: boolean;
   onRadarMount: (canvas: HTMLCanvasElement | null) => void;
   onCycleCam: () => void;
   onCycleMood: () => void;
@@ -30,6 +31,7 @@ export function MatchHud({
   isFullscreen,
   p1Keys,
   showTouch = false,
+  betaRadialControls = false,
   onRadarMount,
   onCycleCam,
   onCycleMood,
@@ -120,6 +122,10 @@ export function MatchHud({
               ) : hud.mode === 'PRACTICE' ? (
                 <span className="font-display font-bold text-sm sm:text-base tracking-wider text-fuchsia-300 uppercase">
                   PRAC
+                </span>
+              ) : hud.mode === 'TUTORIAL' ? (
+                <span className="font-display font-bold text-sm sm:text-base tracking-wider text-amber-300 uppercase">
+                  TUT
                 </span>
               ) : (
                 <>
@@ -414,9 +420,19 @@ export function MatchHud({
               )}
               {!showTouch && (
                 <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                  {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
-                  {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
-                  {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.knockon)} Knock-On · {formatKey(p1Keys.shield)} Shield
+                  {betaRadialControls ? (
+                    <>
+                      {formatKey(p1Keys.pass)} Pass Wheel · {formatKey(p1Keys.shoot)} Shoot Wheel ·{' '}
+                      {formatKey(p1Keys.skill)} Skill Wheel · {formatKey(p1Keys.chip)} Slide ·{' '}
+                      {formatKey(p1Keys.shield)} Shield · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch
+                    </>
+                  ) : (
+                    <>
+                      {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
+                      {formatKey(p1Keys.chip)} Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+                      {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.shield)} Shield
+                    </>
+                  )}
                 </div>
               )}
             </div>
