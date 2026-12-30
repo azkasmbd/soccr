@@ -99,7 +99,7 @@ export interface CommentaryPackProgress {
 const SAMPLE_RATE = 24000;
 const VAULT_DB_NAME = 'apex_tts_vault_v1';
 const VAULT_STORE_NAME = 'clips';
-const PACK_STYLE_VERSION = 'v4';
+const PACK_STYLE_VERSION = 'v5';
 
 const FEMALE_VOICE_RE =
   /\b(female|woman|girl|zira|samantha|victoria|karen|moira|tessa|susan|hazel|libby|sonia|aria|jenny|ava|emma|allison|kate|serena|anna|fiona|amelia|ellen|nora|heera|kalpana|veena|raveena|tanya|linda|elena|monica|sofia|lucia|paloma|carmen|paulina|alice|milena|laura|sara|claire|chloe|zoey|natasha|michelle|nancy|maya|rachel|elizabeth|kimberly|jessica|hannah|grace|emily|ashley|stephanie|amanda|heather|megan|nicole|kathy|carol|diane|janet|pamela|ruth|shirley|brenda|debra|cynthia|angela|sharon|maria|rosa|patricia|sandra|margaret|dorothy|lisa|helen|betty|barbara)\b/i;
@@ -408,6 +408,12 @@ const PRELOAD_PHRASES = {
     'Ice in his veins! Buries the penalty cool as you like!',
     'The place is going crazy! What a moment right here!',
     'Unbelievable scenes! You could feel that one coming!',
+    'Absolute screamer! The net nearly came off the frame!',
+    'Golazo! Pure poetry in motion—take a bow, son!',
+    'Clinical! Cold-blooded finishing right into the corner!',
+    'What a thunderbolt! Straight past the outstretched glove!',
+    'Scenes in the stadium! They have turned this game upside down!',
+    'Sensational curl! Bent that one around the keeper like magic!',
   ],
   hype: [
     "Oh, he's let fly—what a vicious hit!",
@@ -426,6 +432,14 @@ const PRELOAD_PHRASES = {
     'Oh, straight red! Walking off early, no complaints there!',
     'Whipped right in! Nasty bend on that cross into the box!',
     'Big overlap—driving right down their throats now!',
+    'Take a shot, lad! The goal is opening wide open!',
+    'Lightning counterattack! They are flying down the pitch!',
+    'Oh, silky nutmeg! That man has a family!',
+    'Acrobatic brilliance! What reflexes between the sticks!',
+    'Rattled the post! Heart in mouth for the whole ground!',
+    'Inch-perfect through ball! Putting him straight through on goal!',
+    'Absolute bullet of a strike! Keeper could barely blink!',
+    'Gorgeous switch of play! Carving out acres of space!',
   ],
   dramatic: [
     'Clean tidy ball, keeping the whole move ticking nicely.',
@@ -448,6 +462,10 @@ const PRELOAD_PHRASES = {
     'Crunch time now! One clean look at goal decides the whole thing!',
     'Oh no—skied it! Blasted that penalty straight into row Z!',
     "Late pressure piling on—nobody's blinking out here!",
+    'Brilliantly read! Stepped right in front and nicked it away!',
+    'Textbook sliding challenge—all ball, pure passion!',
+    'Pace, power, precision—this tempo is relentless!',
+    'Fans are roaring! Every single tackle matters right now!',
   ],
 } as const;
 
@@ -469,9 +487,9 @@ export function buildMatchPreloadBatches(
     }
   };
 
-  pushChunked(PRELOAD_PHRASES.goal, 'goal', 'Goals & Big Moments', 10);
-  pushChunked(PRELOAD_PHRASES.hype, 'hype', 'Shots, Skills & Saves', 8);
-  pushChunked(PRELOAD_PHRASES.dramatic, 'dramatic', 'Match Flow & Banter', 10);
+  pushChunked(PRELOAD_PHRASES.goal, 'goal', 'Goals & Big Moments', 12);
+  pushChunked(PRELOAD_PHRASES.hype, 'hype', 'Shots, Skills & Saves', 12);
+  pushChunked(PRELOAD_PHRASES.dramatic, 'dramatic', 'Match Flow & Banter', 12);
 
   // Batch active match player names & team names into crisp exclamatory callouts
   const seen = new Set<string>();
@@ -533,8 +551,8 @@ export function buildCommentarySpec(
     case 'goal': {
       const who = p || 'the striker';
       const lead = P.goal[0];
-      const body = pick([P.goal[1], P.goal[2], P.goal[3], P.goal[4]], variantSeed);
-      const hypeTail = pick([P.goal[8], P.goal[9]], variantSeed + 1);
+      const body = pick([P.goal[1], P.goal[2], P.goal[3], P.goal[4], P.goal[10], P.goal[11], P.goal[12], P.goal[15]], variantSeed);
+      const hypeTail = pick([P.goal[8], P.goal[9], P.goal[14]], variantSeed + 1);
       const seq: CommentaryClipRef[] = [makeClip(lead, 'goal', 16)];
       if (p) seq.push(makeClip(`${p}!`, 'hype', 14, true));
       seq.push(makeClip(body, 'goal', 16));
@@ -554,16 +572,18 @@ export function buildCommentarySpec(
         ],
       );
 
-    case 'goal_long':
+    case 'goal_long': {
+      const longBody = pick([P.goal[6], P.goal[10], P.goal[13]], variantSeed);
       return makeGoalSpec(
         P.goal[0],
-        [p ? `What a laser from ${p}!` : P.goal[6], scoreShort],
+        [p ? `What a laser from ${p}!` : longBody, scoreShort],
         [
           makeClip(P.goal[0], 'goal', 16),
           ...(p ? [makeClip(`${p}!`, 'hype', 14, true)] : []),
-          makeClip(P.goal[6], 'goal'),
+          makeClip(longBody, 'goal'),
         ],
       );
+    }
 
     case 'goal_pen':
       return makeGoalSpec(
@@ -579,51 +599,121 @@ export function buildCommentarySpec(
       );
 
     case 'pass': {
-      const body = pick([P.dramatic[0], P.dramatic[1], P.dramatic[2]], variantSeed);
-      const text = p && rec ? `${p} slips a tidy ball to ${rec}.` : p ? `${p} keeps it moving cleanly.` : body;
-      return makeSpec(text, 42, 1.04, 0.99, 2200, 'dramatic', false, nameSeq(p, 'dramatic', body, rec));
+      const bodyEntry = pick([
+        { text: P.dramatic[0], mood: 'dramatic' as const },
+        { text: P.dramatic[1], mood: 'dramatic' as const },
+        { text: P.dramatic[2], mood: 'dramatic' as const },
+        { text: P.hype[23], mood: 'hype' as const },
+      ], variantSeed);
+      const text = p && rec
+        ? pick([
+            `${p} slips a tidy ball to ${rec}.`,
+            `${p} zips it straight into ${rec}'s feet!`,
+            `Crisp link-up from ${p} to ${rec}!`,
+            `${p} switches the angle to ${rec}!`,
+          ], variantSeed)
+        : p ? pick([`${p} keeps it moving cleanly.`, `${p} sprays it wide!`, `Sharp ball from ${p}!`], variantSeed) : bodyEntry.text;
+      return makeSpec(text, 42, 1.04, 0.99, 2200, bodyEntry.mood, bodyEntry.mood === 'hype', nameSeq(p, bodyEntry.mood, bodyEntry.text, rec));
     }
 
     case 'through_pass': {
-      const body = pick([P.hype[3], P.hype[4]], variantSeed);
-      const text = p && rec ? `${p} threads one straight through to ${rec}!` : p ? `Cheeky through ball by ${p}!` : body;
+      const body = pick([P.hype[3], P.hype[4], P.hype[21]], variantSeed);
+      const text = p && rec
+        ? pick([
+            `${p} threads one straight through to ${rec}!`,
+            `What vision from ${p}! Splits the defence for ${rec}!`,
+            `${p} unlocks the backline for ${rec}!`,
+          ], variantSeed)
+        : p ? pick([`Cheeky through ball by ${p}!`, `${p} slices it right through the gap!`], variantSeed) : body;
       return makeSpec(text, 56, 1.05, 1.02, 1800, 'hype', true, nameSeq(p, 'hype', body, rec));
     }
 
     case 'cross_pass': {
-      const body = pick([P.hype[14], P.hype[15]], variantSeed);
-      const text = p && rec ? `${p} whips a wicked ball toward ${rec}!` : p ? `${p} curls it into the mixer!` : body;
+      const body = pick([P.hype[14], P.hype[15], P.hype[23]], variantSeed);
+      const text = p && rec
+        ? pick([
+            `${p} whips a wicked ball toward ${rec}!`,
+            `${p} floats a beauty onto ${rec}'s run!`,
+            `Delicious delivery from ${p} to ${rec}!`,
+            `${p} swings it in for ${rec}!`,
+          ], variantSeed)
+        : p ? pick([
+            `${p} curls it into the mixer!`,
+            `${p} lifts a lofty ball over the top!`,
+            `Dangerous cross whipped in by ${p}!`,
+            `${p} clips it beautifully into space!`,
+          ], variantSeed) : body;
       return makeSpec(text, 55, 1.05, 1.02, 1800, 'hype', true, nameSeq(p, 'hype', body, rec));
     }
 
     case 'dribble_run': {
-      const body = pick([P.dramatic[3], P.dramatic[4]], variantSeed);
-      return makeSpec(p ? `${p} hits full throttle on the dribble!` : body, 48, 1.04, 1.0, 2700, 'dramatic', false, nameSeq(p, 'dramatic', body));
+      const body = pick([P.dramatic[3], P.dramatic[4], P.dramatic[22]], variantSeed);
+      const text = p ? pick([
+        `${p} hits full throttle on the dribble!`,
+        `${p} leaves defenders trailing in his wake!`,
+        `Electric pace from ${p}!`,
+      ], variantSeed) : body;
+      return makeSpec(text, 48, 1.04, 1.0, 2700, 'dramatic', false, nameSeq(p, 'dramatic', body));
     }
 
     case 'attack_build': {
-      const body = pick([P.hype[7], P.dramatic[19]], variantSeed);
-      return makeSpec(p ? `Watch out! ${p} is charging straight at ${opp}!` : body, 60, 1.05, 1.03, 3200, 'hype', true, nameSeq(p, 'hype', body));
+      const bodyEntry = pick([
+        { text: P.hype[7], mood: 'hype' as const },
+        { text: P.hype[17], mood: 'hype' as const },
+        { text: P.dramatic[19], mood: 'dramatic' as const },
+      ], variantSeed);
+      const text = p ? pick([
+        `Watch out! ${p} is charging straight at ${opp}!`,
+        `Danger brewing as ${p} drives into the final third!`,
+        `${p} smells blood against ${opp}!`,
+      ], variantSeed) : bodyEntry.text;
+      return makeSpec(text, 60, 1.05, 1.03, 3200, bodyEntry.mood, bodyEntry.mood === 'hype', nameSeq(p, bodyEntry.mood, bodyEntry.text));
     }
 
     case 'shot': {
-      const body = pick([P.hype[1], P.hype[2]], variantSeed);
-      return makeSpec(p ? `${p} pulls the trigger!` : body, 72, 1.05, 1.04, 1400, 'hype', true, nameSeq(p, 'hype', body));
+      const body = pick([P.hype[1], P.hype[2], P.hype[16]], variantSeed);
+      const text = p ? pick([
+        `${p} pulls the trigger!`,
+        `${p} lets fly from range!`,
+        `Fierce strike by ${p}!`,
+        `${p} shoots for goal!`,
+        `Here comes ${p}—bang!`,
+        `Sweet connection from ${p}!`,
+      ], variantSeed) : body;
+      return makeSpec(text, 72, 1.05, 1.04, 1400, 'hype', true, nameSeq(p, 'hype', body));
     }
 
     case 'big_shot': {
-      const body = pick([P.hype[0], P.hype[2]], variantSeed);
-      return makeSpec(p ? `Vicious strike from ${p}!` : body, 75, 1.06, 1.05, 1300, 'hype', true, nameSeq(p, 'hype', body));
+      const body = pick([P.hype[0], P.hype[2], P.hype[22]], variantSeed);
+      const text = p ? pick([
+        `Vicious strike from ${p}!`,
+        `What a thunderbolt from ${p}!`,
+        `${p} unleashes a rocket!`,
+        `Absolute cannonball off ${p}'s boot!`,
+      ], variantSeed) : body;
+      return makeSpec(text, 75, 1.06, 1.05, 1300, 'hype', true, nameSeq(p, 'hype', body));
     }
 
     case 'feint': {
-      const body = pick([P.hype[5], P.hype[6]], variantSeed);
-      return makeSpec(p ? `Filthy skill from ${p}! Sent him packing!` : body, 54, 1.05, 1.03, 1700, 'hype', true, nameSeq(p, 'hype', body));
+      const body = pick([P.hype[5], P.hype[6], P.hype[18]], variantSeed);
+      const text = p ? pick([
+        `Filthy skill from ${p}! Sent him packing!`,
+        `Pure magic from ${p}!`,
+        `${p} puts him on skates!`,
+        `Audacious trickery by ${p}!`,
+      ], variantSeed) : body;
+      return makeSpec(text, 54, 1.05, 1.03, 1700, 'hype', true, nameSeq(p, 'hype', body));
     }
 
     case 'steal': {
-      const body = pick([P.dramatic[5], P.dramatic[6]], variantSeed);
-      return makeSpec(p ? `Clean as a whistle from ${p}! Wins it back!` : body, 52, 1.04, 1.0, 2000, 'dramatic', false, nameSeq(p, 'dramatic', body));
+      const body = pick([P.dramatic[5], P.dramatic[6], P.dramatic[20], P.dramatic[21]], variantSeed);
+      const text = p ? pick([
+        `Clean as a whistle from ${p}! Wins it back!`,
+        `Timed to perfection by ${p}!`,
+        `${p} nicks it right off his toes!`,
+        `Superb recovery tackle from ${p}!`,
+      ], variantSeed) : body;
+      return makeSpec(text, 52, 1.04, 1.0, 2000, 'dramatic', false, nameSeq(p, 'dramatic', body));
     }
 
     case 'prediction': {
@@ -659,13 +749,13 @@ export function buildCommentarySpec(
       return makeSpec(P.dramatic[9], 54, 1.03, 1.0, 4000, 'dramatic', false, [makeClip(P.dramatic[9], 'dramatic')]);
 
     case 'post':
-      return makeSpec(P.hype[10], 84, 1.05, 1.06, 1800, 'hype', true, [makeClip(P.hype[10], 'hype')]);
+      return makeSpec(pick([P.hype[10], P.hype[20]], variantSeed), 84, 1.05, 1.06, 1800, 'hype', true, [makeClip(pick([P.hype[10], P.hype[20]], variantSeed), 'hype')]);
 
     case 'crossbar':
       return makeSpec(P.hype[11], 84, 1.05, 1.06, 1800, 'hype', true, [makeClip(P.hype[11], 'hype')]);
 
     case 'save': {
-      const body = pick([P.hype[8], P.hype[9]], variantSeed);
+      const body = pick([P.hype[8], P.hype[9], P.hype[19]], variantSeed);
       return makeSpec(gk ? `Unreal stop by ${gk}!` : body, 82, 1.05, 1.05, 1500, 'hype', true, nameSeq(gk, 'hype', body));
     }
 
@@ -848,6 +938,8 @@ class CommentatorEngine {
   private abortCtrl: AbortController | null = null;
   private serverUnavailableUntil = 0;
   private streamPlaying = false;
+  private mobileUnlocked = false;
+  private synthPrimed = false;
 
   private clipKey(_lang: CommentaryLang, mood: CommentaryMood, text: string): string {
     return `${PACK_STYLE_VERSION}|en|${getVoiceStyle('en', mood)}|${text}`;
@@ -923,12 +1015,35 @@ class CommentatorEngine {
   }
 
   public unlock(): void {
-    this.getAudioCtx();
+    const ctx = this.getAudioCtx();
+    if (ctx && !this.mobileUnlocked) {
+      try {
+        // Play a 1-sample silent buffer synchronously inside the user gesture to unlock iOS Safari & Android Chrome Web Audio
+        const silentBuf = ctx.createBuffer(1, 1, SAMPLE_RATE);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        this.mobileUnlocked = true;
+      } catch {
+        // ignore
+      }
+    }
     const synth = this.getSynth();
     if (synth) {
       try {
         this.resolveVoice();
         if (synth.paused) synth.resume();
+        // Prime mobile speechSynthesis silently once inside a gesture so future match calls work on iOS/Android
+        if (!this.synthPrimed && typeof SpeechSynthesisUtterance !== 'undefined') {
+          const primer = new SpeechSynthesisUtterance('');
+          primer.volume = 0;
+          synth.speak(primer);
+          this.synthPrimed = true;
+        }
       } catch {
         // ignore
       }
@@ -1064,6 +1179,14 @@ class CommentatorEngine {
               return;
             }
             continue;
+          }
+
+          const ct = resp.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) {
+            // Static host SPA fallback returned HTML instead of API JSON
+            this.serverUnavailableUntil = Date.now() + 60_000;
+            stopAll = true;
+            return;
           }
 
           const data = (await resp.json()) as {
@@ -1267,6 +1390,11 @@ class CommentatorEngine {
         if (resp.status === 429 || resp.status === 404 || resp.status === 503 || resp.status === 403) {
           this.serverUnavailableUntil = Date.now() + 60_000;
         }
+        return false;
+      }
+      const ct = resp.headers.get('content-type') || '';
+      if (ct.includes('text/html') || ct.includes('application/json')) {
+        this.serverUnavailableUntil = Date.now() + 60_000;
         return false;
       }
 

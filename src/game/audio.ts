@@ -573,6 +573,32 @@ class SoundEngine {
     src.start(t); src.stop(t + 0.32);
   }
 
+  /** Continuous velocity-scaled turf shearing / wet hydroplane scrape during Active Slide. */
+  slideScrape(speedNorm = 0.7, surface: 'dry_grass' | 'wet_grass' | 'muddy_grass' = 'dry_grass'): void {
+    if (!this.warmAirBuf || !this.ctx) return;
+    const sp = Math.max(0.08, Math.min(1.15, speedNorm));
+    const isWet = surface === 'wet_grass';
+    const isMud = surface === 'muddy_grass';
+    const lvl = (isMud ? 0.14 : isWet ? 0.16 : 0.12) * sp;
+    const g = this.gain(lvl);
+    if (!g) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.warmAirBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    const baseFreq = isWet ? 1050 : isMud ? 410 : 680;
+    bp.frequency.setValueAtTime(baseFreq * (0.72 + sp * 0.55), t);
+    bp.frequency.exponentialRampToValueAtTime(baseFreq * 0.55, t + 0.11);
+    bp.Q.value = isWet ? 0.72 : 1.05;
+    src.connect(bp);
+    bp.connect(g);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(lvl * this.volume, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    src.start(t, Math.random() * 0.6, 0.13);
+  }
+
   roar(dur = 2.4): void {
     if (!this.crowdStereoBuf || !this.ctx) return;
     const g = this.crowdOneShotGain(0.42);

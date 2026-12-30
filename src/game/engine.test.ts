@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createSlideTackleState,
+  evaluateSlideTacklePose,
+  getSlideFrictionMu,
+  getSlideSkidLifetimeS,
+  resolveSlideTackleSubstepCollisions,
+  SLIDE_HIP_DROP_Y_M,
+  SLIDE_HIP_STAND_Y_M,
+  SLIDE_POST_CONTACT_COOLDOWN_S,
+  SLIDE_STAMINA_BURST,
+  startSlideTackle,
+  stepSlideTacklePhysics,
+} from './slideTackle';
+import {
   adjustSetPieceAim,
   AI_ASSIST_PRESETS,
   ballPhys,
@@ -32,6 +45,7 @@ import {
   SHOT_SWEET_MIN,
   simToLine,
   solveLaunch,
+  solveLobBallisticLaunch,
   stepWeightedVelocity,
   teamOvrSummary,
   traceBallArc,
@@ -84,7 +98,69 @@ import {
   normalizeAudioConfig,
   normalizeBetaPosture,
   normalizeGraphicsConfig,
+  normalizeSiAnimConfig,
+  SI_BETA_AUTO_BALL_GRAVITY,
+  SI_BETA_AUTO_BALL_SPEED_UI,
 } from './types';
+import {
+  BACKWARD_FAST_THRESHOLD,
+  BACKWARD_SLOW_THRESHOLD,
+  createSILocomotionState,
+  FOOT_BLEND_OUT_S,
+  FOOT_DRAG_RELEASE_DIST_M,
+  halflifeBlend,
+  MAX_STEP_DURATION_S,
+  MIN_STEP_DURATION_S,
+  SOFT_IK_MAX_RATIO,
+  SOFT_IK_START_RATIO,
+  solveSoftLegExtension,
+  solveStanceFootLockAngles,
+  stepCriticallyDampedSpring,
+  stepSILocomotion,
+} from './siLocomotion';
+import {
+  CHOREO_SKILL_SPECS,
+  computeBallContactPoint,
+  createVisualDribbleState,
+  DRIBBLE_SKILL_BASELINE_CONFIG,
+  evaluateSkillChoreography,
+  mapSkillMoveIdToChoreo,
+  sampleFlickDebugArc,
+  selectDribbleContactMode,
+  stepCriticallyDampedAngle,
+  stepVisualDribble,
+  updateBackwardBlend,
+  type ChoreoSkillId,
+} from './dribbleChoreography';
+import {
+  BALL_MASS_KG,
+  buildPlayerIdleFootLegCapsules,
+  CHASE_RELEASE_DIST_M,
+  computeAdaptiveDynamicShoeTarget,
+  computeBallSurfaceContactPoint,
+  computeComfortPocketDistM,
+  computePassTrapCushion,
+  CONTACT_COOLDOWN_SPRINT_S,
+  distPointToSegment3D,
+  canPlayerKickOwnedBall,
+  IDLE_BALL_FRONT_M,
+  interpolateOwnedBallPolar,
+  orbitBallAroundPlayerToFront,
+  PURSUIT_START_DIST_M,
+  resolveBallCapsulesCollision3D,
+  runZeroLagFootBallTick,
+  sampleSmoothTouchNoise,
+  selectDribbleFootCadence,
+  SHOE_SEGMENTS,
+  shouldAllowPassiveDispossess,
+  solveTwoBoneFootIK,
+  sweptShoeBallContactCheck,
+  ZERO_LAG_MAX_MICRO_CORR_M,
+  ZERO_LAG_TARGET_GAP_M,
+} from './footBallSync';
+import { createFC26AnimState, evaluateFC26Anim, resetFC26AnimState } from './fc26Anim';
+import { applyRealisticKickPose, createKickRigPoseTarget } from './skillsAndPractice';
+import { createGKAnimState, evaluateGKAnim, startGKDivePhysics, stepGKSavePhysics } from './gkAnim';
 
 function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
   return {
@@ -1320,7 +1396,7 @@ test('computeRealisticLocomotionPose blends forward, jockey, backpedal and cycle
 });
 
 
-import { clampGKOutfieldAngle, clampGKOutfieldDir } from './realisticShooting';
+import { clampGKOutfieldAngle, clampGKOutfieldDir, createRealisticLocomotionPose } from './realisticShooting';
 import { normalizeBallConfig } from './types';
 
 test('GK clamps never aim backward toward own goal and allow wide forward fan', () => {
@@ -1605,5 +1681,2520 @@ test('SI Beta locks effective player weight to Auto Light (0.85x) without overwr
   assert.equal(resolveEffectiveWeight({ betaSiPhysics: false, weight: 1.0 }), 1.0);
 });
 
+test('SI Beta locks Ball Speed : Gravity ratio to 0.80 : 0.76 and restores manual config when disabled', () => {
+  assert.equal(SI_BETA_AUTO_BALL_SPEED_UI, 0.80);
+  assert.equal(SI_BETA_AUTO_BALL_GRAVITY, 0.76);
+
+  const locked = normalizeBallConfig({
+    betaSiPhysics: true,
+    ballPhysMode: 'manual',
+    ballSpeed: 1.35,
+    ballRatio: 1.25,
+  });
+  assert.equal(locked.ballSpeedUi, 0.80);
+  assert.equal(locked.ballGravity, 0.76);
+  assert.equal(locked.ballPhysMode, 'auto');
+
+  const manual = normalizeBallConfig({
+    betaSiPhysics: false,
+    ballPhysMode: 'manual',
+    ballSpeed: 1.35,
+    ballRatio: 1.25,
+  });
+  assert.equal(manual.ballSpeedUi, 1.35);
+  assert.equal(manual.ballGravity, Math.round(1.35 * 1.25 * 1.18 * 100) / 100);
+  assert.equal(manual.ballPhysMode, 'manual');
+});
+
+test('Touch-Roll-Touch visual dribble decouples possession, syncs gait taps, bounds lead distances, and selects multi-side IK', () => {
+  const vd = createVisualDribbleState();
+  const [walkMin, walkMax] = DRIBBLE_SKILL_BASELINE_CONFIG.visual_dribble.walk_touch_dist_m;
+  const [jogMin, jogMax] = DRIBBLE_SKILL_BASELINE_CONFIG.visual_dribble.jog_touch_dist_m;
+  const [sprMin, sprMax] = DRIBBLE_SKILL_BASELINE_CONFIG.visual_dribble.sprint_touch_dist_m;
+
+  // Walk dribble stays in walk range & keeps logicalPossession true
+  for (let i = 0; i < 60; i++) {
+    stepVisualDribble(vd, 2.1, 0, i * 0.14, false, false, 1 / 60, 1, 0.095);
+    assert.equal(vd.logicalPossession, true);
+    assert.ok(vd.ballFwdM >= walkMin - 0.05 && vd.ballFwdM <= walkMax + 0.05, `Walk lead ${vd.ballFwdM} out of bounds`);
+  }
+  assert.ok(vd.tapCount >= 2, 'Expected rhythmic gait-synced micro-taps during walk');
+  const rollAfterWalk = vd.rollAngleRad;
+  assert.ok(rollAfterWalk > 1, 'Expected ball rolling angular spin omega = v / r');
+
+  // Jog dribble advances lead distance and taps again
+  const tapsBeforeJog = vd.tapCount;
+  for (let i = 0; i < 60; i++) {
+    stepVisualDribble(vd, 4.8, 0, 10 + i * 0.22, false, false, 1 / 60, 1, 0.095);
+    assert.equal(vd.logicalPossession, true);
+    assert.ok(vd.ballFwdM >= jogMin - 0.25 && vd.ballFwdM <= jogMax + 0.05, `Jog lead ${vd.ballFwdM} out of bounds`);
+  }
+  assert.ok(vd.tapCount > tapsBeforeJog);
+
+  // Sprint knock-on dribble pushes farther ahead
+  for (let i = 0; i < 90; i++) {
+    stepVisualDribble(vd, 8.2, 0, 25 + i * 0.34, true, false, 1 / 60, 1, 0.095);
+    assert.equal(vd.logicalPossession, true);
+    assert.ok(vd.ballFwdM <= sprMax + 0.05, `Sprint lead ${vd.ballFwdM} exceeded max ${sprMax}`);
+  }
+  assert.ok(vd.ballFwdM >= sprMin * 0.75, `Sprint lead ${vd.ballFwdM} should stay well ahead`);
+  assert.ok(vd.rollAngleRad > rollAfterWalk + 15);
+
+  // Multi-side contact IK mode selection
+  assert.equal(selectDribbleContactMode(0, 7.6, false, 1), 'instep');
+  assert.equal(selectDribbleContactMode(0, 4.2, false, 1), 'inside');
+  assert.equal(selectDribbleContactMode(0.7, 5.0, false, 1), 'outside');
+  assert.equal(selectDribbleContactMode(-0.7, 5.0, false, 1), 'inside');
+  assert.equal(selectDribbleContactMode(0, 0.8, true, 1), 'sole');
+
+  // Exact surface contact point offset sits on ball surface (never inside center)
+  const center = { x: 0.5, y: 0.0, z: 0.11 };
+  const contact = computeBallContactPoint(center, 'heel', 1, 0.11);
+  const distFromCenter = Math.hypot(
+    contact.contactPoint.x - center.x,
+    contact.contactPoint.y - center.y,
+    contact.contactPoint.z - center.z,
+  );
+  assert.ok(distFromCenter >= 0.08, `Expected surface contact point away from ball center, got ${distFromCenter}`);
+});
+
+test('All 6 choreographed skill moves progress through exact durations, phases, aerial apex heights, and debug arcs', () => {
+  const skills: ChoreoSkillId[] = [
+    'elastico',
+    'hocus_pocus',
+    'akka_3000',
+    'rainbow_flick',
+    'neymar_flick',
+    'bolasie_flick',
+  ];
+
+  // Confirm SkillMoveId mapping covers all 6 choreography moves
+  assert.equal(mapSkillMoveIdToChoreo('ELASTICO'), 'elastico');
+  assert.equal(mapSkillMoveIdToChoreo('HOCUS_POCUS'), 'hocus_pocus');
+  assert.equal(mapSkillMoveIdToChoreo('AKKA_3000'), 'akka_3000');
+  assert.equal(mapSkillMoveIdToChoreo('RAINBOW_FLICK'), 'rainbow_flick');
+  assert.equal(mapSkillMoveIdToChoreo('NEYMAR_FLICK'), 'neymar_flick');
+  assert.equal(mapSkillMoveIdToChoreo('BOLASIE_FLICK'), 'bolasie_flick');
+  assert.equal(mapSkillMoveIdToChoreo('MARSEILLE_ROULETTE'), null);
+
+  for (const id of skills) {
+    const spec = CHOREO_SKILL_SPECS[id];
+    const baseCfg = DRIBBLE_SKILL_BASELINE_CONFIG.skill_moves[id];
+    assert.equal(spec.duration_s, baseCfg.duration_s);
+    assert.equal(spec.apex_height_m, baseCfg.apex_height_m);
+
+    const seenPhases = new Set<string>();
+    let maxZ = 0;
+    let maxArm = 0;
+    let sawTouch = false;
+    for (let i = 0; i <= 40; i++) {
+      const p = evaluateSkillChoreography(id, i / 40, 1);
+      seenPhases.add(p.phaseLabel);
+      maxZ = Math.max(maxZ, p.ballZM);
+      maxArm = Math.max(maxArm, p.armSpreadL, p.armSpreadR);
+      if (p.isTouchingBall) sawTouch = true;
+    }
+    assert.ok(seenPhases.size >= 3, `Expected >= 3 phases for ${id}, got ${seenPhases.size}`);
+    assert.ok(sawTouch, `Expected ball contact moment during ${id}`);
+    assert.ok(maxArm >= 0.35 && maxArm <= 0.72, `Expected balanced arm spread for ${id}, got ${maxArm}`);
+    if (spec.isAerial) {
+      assert.ok(Math.abs(maxZ - baseCfg.apex_height_m) < 0.25, `Expected aerial apex ~${baseCfg.apex_height_m}m for ${id}, got ${maxZ.toFixed(2)}m`);
+      const arc = sampleFlickDebugArc(id, 1, 18);
+      assert.equal(arc.length, 18);
+      const peakArcZ = Math.max(...arc.map((pt) => pt.z));
+      assert.ok(peakArcZ >= baseCfg.apex_height_m * 0.9, `Debug arc peak ${peakArcZ} too low for ${id}`);
+    } else {
+      assert.ok(maxZ <= 0.2, `Expected ground skill ${id} to stay low, got ${maxZ}m`);
+    }
+  }
+});
+
+test('World-space Touch-Roll-Touch avoids rigid orbiting on turns, spins unit quaternion without slip, and supports follow-through', () => {
+  const vd = createVisualDribbleState();
+  // Dribble forward along +X for 20 frames
+  for (let i = 0; i < 20; i++) {
+    stepVisualDribble(vd, 5.2, 0, i * 0.25, false, false, 1 / 60, 1, 0.095, {
+      playerXM: i * 0.085,
+      playerYM: 0,
+      playerFacRad: 0,
+      playerVxMs: 5.2,
+      playerVyMs: 0,
+      ballControl01: 0.85,
+      ballRadiusM: 0.155,
+    });
+  }
+  const beforeTurnX = vd.worldXM;
+  const beforeTurnY = vd.worldYM;
+
+  // Suddenly snap player facing 90 deg (+PI/2) — world ball must NOT teleport sideways to match facing!
+  stepVisualDribble(vd, 5.2, Math.PI / 2, 5.2, false, false, 1 / 60, 1, 0.095, {
+    playerXM: 20 * 0.085,
+    playerYM: 0,
+    playerFacRad: Math.PI / 2,
+    playerVxMs: 5.2,
+    playerVyMs: 0,
+    ballControl01: 0.85,
+    ballRadiusM: 0.155,
+  });
+  const jumpDist = Math.hypot(vd.worldXM - beforeTurnX, vd.worldYM - beforeTurnY);
+  assert.ok(jumpDist < 0.25, `Ball should roll smoothly in world space on turn instead of orbiting/snapping (moved ${jumpDist.toFixed(3)}m)`);
+
+  // Unit quaternion stays normalized & rotated away from identity
+  const qLen = Math.hypot(vd.rollQuat.x, vd.rollQuat.y, vd.rollQuat.z, vd.rollQuat.w);
+  assert.ok(Math.abs(qLen - 1.0) < 1e-4, `Roll quaternion must stay unit length, got ${qLen}`);
+  assert.ok(Math.abs(vd.rollQuat.w) < 0.999, 'Roll quaternion must visibly spin during dribble');
+  assert.ok(vd.followThroughDur >= 0.059 && vd.followThroughDur <= 0.101, 'Follow-through duration must sit in 0.06–0.10s');
+
+  // Stationary player gets active subtle footwork (idle bounce / toe-tap)
+  const idle = createVisualDribbleState();
+  stepVisualDribble(idle, 0.0, 0, 0, false, true, 1 / 60, 1, 0.095, {
+    playerXM: 0, playerYM: 0, playerFacRad: 0, playerVxMs: 0, playerVyMs: 0, animT: 0.35,
+  });
+  assert.ok(idle.footwork.idleBounceY > 0 || idle.footwork.toeTapOffsetL > 0 || idle.footwork.toeTapOffsetR > 0);
+});
+
+test('Blended backward locomotion hysteresis and critically damped hip->torso->head springs prevent jitter', () => {
+  const vd = createVisualDribbleState();
+  // Low backward speed stays in backpedal_sole_drag
+  assert.equal(updateBackwardBlend(vd, 0.35, true, false, 0.1), 'backpedal_sole_drag');
+  // Hysteresis band (0.50) stays in backpedal_sole_drag briefly
+  assert.equal(updateBackwardBlend(vd, 0.50, true, false, 0.1), 'backpedal_sole_drag');
+  // Crossing > 0.62 enters turn_and_run
+  assert.equal(updateBackwardBlend(vd, 0.72, true, false, 0.1), 'turn_and_run');
+  // Inside hysteresis band (0.50) stays in turn_and_run without jittering back!
+  assert.equal(updateBackwardBlend(vd, 0.50, true, false, 0.1), 'turn_and_run');
+  // Dropping < 0.42 returns cleanly to backpedal_sole_drag with brake step
+  assert.equal(updateBackwardBlend(vd, 0.35, true, false, 0.1), 'backpedal_sole_drag');
+  assert.ok(vd.brakeStepT > 0, 'Expected braking step timer when exiting turn_and_run');
+
+  // Critically damped spring approaches target smoothly with zero overshoot
+  let ang = 0;
+  let vel = 0;
+  for (let i = 0; i < 60; i++) {
+    const res = stepCriticallyDampedAngle(ang, vel, Math.PI * 0.9, 0.12, 1 / 60);
+    ang = res.value;
+    vel = res.vel;
+    assert.ok(ang <= Math.PI * 0.9 + 0.02, `Spring overshot target: ${ang}`);
+  }
+  assert.ok(Math.abs(ang - Math.PI * 0.9) < 0.04, `Spring should settle at target, got ${ang}`);
+});
+
+test('SI Beta ball follows natural rolling friction deceleration without backward pull or ping-pong bounce', () => {
+  const vd = createVisualDribbleState();
+  // First step: moving forward at 5.0 m/s triggers an initial boot–ball collision impulse
+  let collidedAt = -1;
+  let px = 0;
+  for (let i = 0; i < 20; i++) {
+    px += 5.0 / 60;
+    stepVisualDribble(vd, 5.0, 0, i * 0.18, false, false, 1 / 60, 1, 0.095, {
+      playerXM: px,
+      playerYM: 0,
+      playerFacRad: 0,
+      playerVxMs: 5.0,
+      playerVyMs: 0,
+      ballControl01: 0.85,
+      ballRadiusM: 0.22,
+    });
+    if (vd.justCollided && collidedAt < 0) {
+      collidedAt = i;
+      break;
+    }
+  }
+  assert.ok(collidedAt >= 0, 'Expected initial foot–ball collision impulse');
+  assert.ok(vd.rollSpeedMs > 5.0, `Boot collision should propel ball faster than player (${vd.rollSpeedMs.toFixed(2)} m/s)`);
+  assert.ok(vd.contactFlashT > 0, 'Expected contactFlashT set on collision');
+  assert.ok(Math.hypot(vd.worldXM - px, vd.worldYM) >= 0.22 + 0.085, 'Expected clear boot–ball separation on contact');
+
+  // Player stops abruptly — ball must roll forward along momentum and decelerate monotonically to rest
+  let prevSpd = vd.rollSpeedMs;
+  let prevX = vd.worldXM;
+  for (let i = 0; i < 120; i++) {
+    stepVisualDribble(vd, 0, 0, 0, false, true, 1 / 60, 1, 0.095, {
+      playerXM: px,
+      playerYM: 0,
+      playerFacRad: 0,
+      playerVxMs: 0,
+      playerVyMs: 0,
+      ballControl01: 0.85,
+      ballRadiusM: 0.22,
+    });
+    assert.ok(vd.worldXM >= prevX - 1e-6, `Ball should roll forward, never snap/pull backward (prev=${prevX.toFixed(3)}, cur=${vd.worldXM.toFixed(3)})`);
+    assert.ok(vd.rollSpeedMs <= prevSpd + 1e-5, `Ball speed must monotonically decrease via friction (prev=${prevSpd.toFixed(3)}, cur=${vd.rollSpeedMs.toFixed(3)})`);
+    assert.ok(!vd.justCollided, 'Ball should not re-collide while player stands still');
+    prevX = vd.worldXM;
+    prevSpd = vd.rollSpeedMs;
+  }
+  assert.ok(vd.rollSpeedMs < 0.05, `Expected ball to coast to a stop via grass friction, got ${vd.rollSpeedMs.toFixed(3)} m/s`);
+});
+
+test('SI Beta lateral cuts impart spaced collision impulses with zero left-right ping-pong oscillation', () => {
+  const vd = createVisualDribbleState();
+  let sawSweep = false;
+  let sawKneeLift = false;
+  let lastCollisionFrame = -100;
+  let collisionCount = 0;
+  let latSignChanges = 0;
+  let prevLatSign = 0;
+
+  // Simulate moving steadily forward while alternating gentle right/left facing cuts
+  let px = 0;
+  for (let i = 0; i < 75; i++) {
+    px += 5.0 / 60;
+    const turn = i % 40 < 20 ? 0.55 : -0.55;
+    stepVisualDribble(vd, 5.0, turn, i * 0.22, false, false, 1 / 60, 1, 0.095, {
+      playerXM: px,
+      playerYM: 0,
+      playerFacRad: turn * 0.5,
+      playerVxMs: 5.0,
+      playerVyMs: 0,
+      ballControl01: 0.85,
+      ballRadiusM: 0.22,
+    });
+    if (vd.justCollided) {
+      collisionCount++;
+      assert.ok(i - lastCollisionFrame >= 10, `Collisions must respect cooldown spacing (gap=${i - lastCollisionFrame} frames)`);
+      lastCollisionFrame = i;
+    }
+    if (Math.abs(vd.velYM) > 0.35) {
+      const sign = Math.sign(vd.velYM);
+      if (prevLatSign !== 0 && sign !== prevLatSign) latSignChanges++;
+      prevLatSign = sign;
+    }
+    if (Math.abs(vd.footwork.lateralTouchSweepL) > 0.04 || Math.abs(vd.footwork.lateralTouchSweepR) > 0.04) sawSweep = true;
+    if (vd.footwork.lateralKneeLiftL > 0.04 || vd.footwork.lateralKneeLiftR > 0.04) sawKneeLift = true;
+  }
+
+  assert.ok(collisionCount >= 3 && collisionCount <= 8, `Expected realistic spaced boot collisions, got ${collisionCount}`);
+  assert.ok(latSignChanges <= 1, `Ball must not ping-pong left and right (sign flips=${latSignChanges})`);
+  assert.ok(sawSweep && sawKneeLift, 'Expected visible follow-through sweep & knee-lift footwork on collision');
+});
+
+test('SI Beta ball position integrates smoothly with zero per-frame teleports or hard circle snaps', () => {
+  const vd = createVisualDribbleState();
+  const dt = 1 / 60;
+  let px = 0;
+  let py = 0;
+  let prevX = 0;
+  let prevY = 0;
+  for (let i = 0; i < 90; i++) {
+    const ang = i < 45 ? 0 : (i - 45) * 0.04;
+    const vx = Math.cos(ang) * 5.8;
+    const vy = Math.sin(ang) * 5.8;
+    px += vx * dt;
+    py += vy * dt;
+    stepVisualDribble(vd, 5.8, ang, i * 0.24, false, false, dt, 1, 0.095, {
+      playerXM: px,
+      playerYM: py,
+      playerFacRad: ang,
+      playerVxMs: vx,
+      playerVyMs: vy,
+      ballControl01: 0.85,
+      ballRadiusM: 0.22,
+    });
+    if (i > 0) {
+      const stepDist = Math.hypot(vd.worldXM - prevX, vd.worldYM - prevY);
+      const expectedDist = vd.rollSpeedMs * dt;
+      assert.ok(
+        Math.abs(stepDist - expectedDist) < 1e-4,
+        `Ball teleported on frame ${i}: step=${stepDist.toFixed(5)} vs v*dt=${expectedDist.toFixed(5)}`,
+      );
+      assert.ok(stepDist < 0.16, `Frame displacement too large (${stepDist.toFixed(4)}m)`);
+    }
+    prevX = vd.worldXM;
+    prevY = vd.worldYM;
+  }
+  assert.ok(true);
+});
+
+test('Zero-lag foot-ball sync enforces strict 6-stage pipeline, instant spin/impulse, and 1-tick bright-green flag', () => {
+  const rollQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const dt = 1 / 60;
+  let bx = 0.42;
+  let by = 0.08;
+  let bvx = 2.0;
+  let bvy = 0;
+  let prevShoe = null;
+  let prevIkW = 0;
+  let contactCd = 0;
+  let px = 0;
+  let greenTicks = 0;
+  let hitTick = -1;
+
+  for (let tick = 0; tick < 30; tick++) {
+    px += 5.5 * dt;
+    const out = runZeroLagFootBallTick({
+      dt,
+      playerX: px,
+      playerY: 0,
+      playerVx: 5.5,
+      playerVy: 0,
+      playerFacRad: 0,
+      stridePhase: 0.9 + tick * 0.28,
+      moveAngRad: 0,
+      playerSpeedMs: 5.5,
+      ballX: bx,
+      ballY: by,
+      ballZ: 0,
+      ballVx: bvx,
+      ballVy: bvy,
+      ballRadiusM: 0.22,
+      rollingFrictionMu: 0.095,
+      rollAheadFactor: 1.09,
+      activeFoot: Math.sin(0.9 + tick * 0.28) >= 0 ? -1 : 1,
+      preferredSurface: 'instep',
+      slowingOrStopping: false,
+      prevShoeWorld: prevShoe,
+      prevIkWeight: prevIkW,
+      contactCd,
+      rollQuat,
+    });
+
+    assert.deepEqual(
+      out.stagesExecuted,
+      ['a_root', 'b_pred_ball', 'c_ik', 'd_swept_check', 'e_impulse_spin', 'f_sync_render'],
+      'Pipeline stages must execute strictly in exact order (a)->(f) inside 1 tick',
+    );
+
+    if (out.contactEventThisTick) {
+      if (hitTick < 0) hitTick = tick;
+      greenTicks++;
+      assert.equal(out.contactTickGreen, true, 'Debug indicator must turn bright green strictly on contact tick');
+      assert.ok(out.ballVx > 5.5, `Ball velocity impulse must fire on exact contact tick (${out.ballVx.toFixed(2)} m/s)`);
+      assert.ok(out.contactSpinImpulseRadS > 15, 'Instantaneous spin impulse must trigger on same tick');
+      assert.ok(out.contactMicroShakeM >= 0.008, 'Contact micro-shake must trigger on same tick');
+      assert.ok(out.debugDeltaM <= ZERO_LAG_TARGET_GAP_M, `Contact gap delta must be <= 0.015 m, got ${out.debugDeltaM.toFixed(4)}m`);
+      assert.ok(out.ik.microCorrectionM <= ZERO_LAG_MAX_MICRO_CORR_M + 1e-6, 'Micro-correction must stay <= 0.025 m');
+    } else {
+      assert.equal(out.contactTickGreen, false, 'Bright green debug flag must NOT linger past the single contact tick');
+    }
+
+    bx = out.ballX;
+    by = out.ballY;
+    bvx = out.ballVx;
+    bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld;
+    prevIkW = out.nextIkWeight;
+    contactCd = out.nextContactCd;
+  }
+
+  assert.ok(hitTick >= 0, 'Expected swept foot-ball contact to fire');
+  assert.ok(greenTicks >= 1, 'Expected at least one 1-tick bright-green contact flash');
+});
+
+test('Two-Bone Foot IK disables smoothing in < 0.04m contact window and eases smoothly outside', () => {
+  const ballPos = { x: 0.42, y: 0.1, z: 0 };
+  const hipWorld = { x: 0, y: 0.105, z: 0.92 };
+  // Close shoe inside < 0.04m contact window (ballR=0.22 + shoeR~0.048 => gap < 0.04)
+  const nearRes = solveTwoBoneFootIK({
+    hipWorld,
+    playerFacRad: 0,
+    ballPos,
+    ballRadiusM: 0.22,
+    foot: 1,
+    surface: 'instep',
+    rawShoeWorld: { x: 0.16, y: 0.1, z: 0.12 },
+    prevIkWeight: 0.1,
+    dt: 1 / 60,
+  });
+  assert.equal(nearRes.inContactWindow, true, 'Expected shoe inside < 0.04 m contact window');
+  assert.equal(nearRes.ikWeight, 1.0, 'Smoothing must be completely disabled (weight=1.0) in contact window');
+  assert.ok(nearRes.kneeZ <= -0.05, 'Two-Bone IK knee must bend anatomically backward');
+  assert.ok(nearRes.microCorrectionM <= ZERO_LAG_MAX_MICRO_CORR_M + 1e-6);
+
+  // Far shoe outside contact window smoothly eases out toward 0 instead of snapping
+  const farRes = solveTwoBoneFootIK({
+    hipWorld,
+    playerFacRad: 0,
+    ballPos,
+    ballRadiusM: 0.22,
+    foot: 1,
+    surface: 'instep',
+    rawShoeWorld: { x: -0.25, y: 0.1, z: 0.12 },
+    prevIkWeight: 1.0,
+    dt: 1 / 60,
+  });
+  assert.equal(farRes.inContactWindow, false);
+  assert.ok(farRes.ikWeight > 0 && farRes.ikWeight < 1.0, `Expected smooth easing outside contact window, got ${farRes.ikWeight}`);
+
+  // Verify exact surface contact point formula
+  const cp = computeBallSurfaceContactPoint(ballPos, { x: 0, y: 0.1, z: 0 }, 0.22);
+  assert.ok(Math.abs(Math.hypot(cp.point.x - ballPos.x, cp.point.y - ballPos.y) - 0.22) < 1e-5);
+});
+
+test('Substep swept capsule check catches high-speed mid-frame contacts across all 6 shoe surfaces', () => {
+  assert.equal(SHOE_SEGMENTS.length, 6, 'Expected all 6 boot contact segments (toe/instep/inside/outside/sole/heel)');
+  // Fast foot sweeps straight through the ball between start (x=-0.35) and end (x=+0.55) in one tick
+  const res = sweptShoeBallContactCheck({
+    shoeStart: { x: -0.35, y: 0, z: 0.11 },
+    shoeEnd: { x: 0.55, y: 0, z: 0.11 },
+    ballStart: { x: 0.12, y: 0, z: 0 },
+    ballEnd: { x: 0.12, y: 0, z: 0 },
+    ballRadiusM: 0.22,
+    playerFacRad: 0,
+    foot: 1,
+    preferredSurface: 'toe',
+    substeps: 6,
+  });
+  assert.equal(res.hit, true, 'Swept capsule check must catch fast mid-frame crossing (anti-miss)');
+  assert.ok(res.toi > 0 && res.toi < 1, `Expected mid-frame time-of-impact in (0, 1), got ${res.toi}`);
+  assert.equal(res.substepsRun, 6);
+});
+
+test('Stationary ball never spins in place when linear velocity is zero (no tether / no ghost rotation)', () => {
+  const rollQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const out = runZeroLagFootBallTick({
+    dt: 1 / 60,
+    simTime: 0.5,
+    playerX: 0,
+    playerY: 0,
+    playerVx: 0,
+    playerVy: 0,
+    playerFacRad: 0,
+    stridePhase: 0,
+    inputDirX: 0,
+    inputDirY: 0,
+    moveAngRad: 0,
+    playerSpeedMs: 0,
+    ballX: 0.65,
+    ballY: 0,
+    ballZ: 0,
+    ballVx: 0,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    rollingFrictionMu: 0.095,
+    activeFoot: 1,
+    preferredSurface: 'instep',
+    slowingOrStopping: true,
+    prevShoeWorld: null,
+    prevIkWeight: 0,
+    contactCd: 0,
+    rollQuat,
+  });
+
+  assert.equal(out.contactEventThisTick, false);
+  assert.equal(out.ballX, 0.65);
+  assert.equal(out.ballY, 0);
+  assert.equal(out.ballVx, 0);
+  assert.equal(out.ballVy, 0);
+  assert.deepEqual(rollQuat, { x: 0, y: 0, z: 0, w: 1 }, 'Stationary ball quaternion must remain completely unchanged');
+});
+
+test('Free-body 1-second dribble wave shows touch impulses, grass deceleration, cooldown spacing, and zero teleport', () => {
+  const rollQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const dt = 1 / 60;
+  let px = 0;
+  let bx = 0.48;
+  let by = 0.04;
+  let bvx = 4.0;
+  let bvy = 0;
+  let prevShoe = null;
+  let prevIkW = 0;
+  let minIkWAfterFirstTouch = 1;
+  let maxIkW = 0;
+  let contactCd = 0;
+  const playerSpeed = 8.0; // Typical normal running speed in this game (~8 m/s)
+
+  const contactTimes: number[] = [];
+  let sawDecelerationBetweenTouches = false;
+  let prevSpd = Math.hypot(bvx, bvy);
+  let sawActiveChaseLine = false;
+
+  for (let tick = 0; tick < 60; tick++) {
+    const simTime = tick * dt;
+    px += playerSpeed * dt;
+    const prevBx = bx;
+    const prevBy = by;
+
+    const out = runZeroLagFootBallTick({
+      dt,
+      simTime,
+      playerX: px,
+      playerY: 0,
+      playerVx: playerSpeed,
+      playerVy: 0,
+      playerFacRad: 0,
+      stridePhase: 0.4 + tick * 0.34,
+      inputDirX: 1,
+      inputDirY: 0,
+      moveAngRad: 0,
+      playerSpeedMs: playerSpeed,
+      ballX: bx,
+      ballY: by,
+      ballZ: 0,
+      ballVx: bvx,
+      ballVy: bvy,
+      ballRadiusM: 0.22,
+      ballMassKg: BALL_MASS_KG,
+      rollingFrictionMu: 0.095,
+      rollAheadFactor: 1.03,
+      activeFoot: Math.sin(0.4 + tick * 0.34) >= 0 ? -1 : 1,
+      preferredSurface: 'instep',
+      slowingOrStopping: false,
+      prevShoeWorld: prevShoe,
+      prevIkWeight: prevIkW,
+      contactCd,
+      rollQuat,
+    });
+
+    if (out.contactEventThisTick) {
+      contactTimes.push(simTime);
+      assert.ok(out.lastImpulseNs > 0, 'Contact tick must report positive momentum impulse (N*s)');
+      assert.ok(
+        out.lastImpulseNs <= Math.max(4.2, BALL_MASS_KG * Math.max(playerSpeed * 1.55, 9.5)) + 1e-4,
+        `Impulse must stay clamped (${out.lastImpulseNs.toFixed(3)} Ns)`,
+      );
+    } else {
+      const spdNow = Math.hypot(out.ballVx, out.ballVy);
+      if (prevSpd > 0.2 && spdNow < prevSpd) {
+        sawDecelerationBetweenTouches = true;
+      }
+      if (out.shoeToPredLine.active) {
+        sawActiveChaseLine = true;
+      }
+    }
+
+    // Verify linear integration never teleports (> max speed * dt + 1cm slack) and stays tightly in pocket
+    const stepMove = Math.hypot(out.ballX - prevBx, out.ballY - prevBy);
+    assert.ok(stepMove < 0.35, `Free-body displacement per tick must never teleport (got ${stepMove.toFixed(3)} m)`);
+    assert.ok(out.distPlayerToBallM < 1.25, `Ball must stay controlled in pocket (<1.25m), got ${out.distPlayerToBallM.toFixed(2)}m`);
+    assert.equal(out.debugSample.t, simTime);
+
+    maxIkW = Math.max(maxIkW, out.nextIkWeight);
+    if (contactTimes.length > 0 && !out.contactEventThisTick) {
+      minIkWAfterFirstTouch = Math.min(minIkWAfterFirstTouch, out.nextIkWeight);
+    }
+
+    bx = out.ballX;
+    by = out.ballY;
+    bvx = out.ballVx;
+    bvy = out.ballVy;
+    prevSpd = Math.hypot(bvx, bvy);
+    prevShoe = out.nextShoeWorld;
+    prevIkW = out.nextIkWeight;
+    contactCd = out.nextContactCd;
+  }
+
+  assert.ok(contactTimes.length >= 2, `Expected >= 2 adaptive touches in 1s dribble, got ${contactTimes.length}`);
+  assert.ok(maxIkW >= 0.95, `Expected IK weight to peak near 1.0 on touch, got ${maxIkW.toFixed(3)}`);
+  assert.ok(minIkWAfterFirstTouch < 0.55, `Expected IK weight to release (< 0.55) between touches so legs run freely, got ${minIkWAfterFirstTouch.toFixed(3)}`);
+  for (let i = 1; i < contactTimes.length; i++) {
+    const gap = contactTimes[i] - contactTimes[i - 1];
+    assert.ok(
+      gap >= CONTACT_COOLDOWN_SPRINT_S - 1e-4,
+      `Touches must respect contact cooldown (>= ${CONTACT_COOLDOWN_SPRINT_S}s), got ${gap.toFixed(3)}s`,
+    );
+  }
+  assert.equal(sawDecelerationBetweenTouches, true, 'Ball must smoothly decelerate via grass friction between touches');
+  assert.equal(sawActiveChaseLine, true, 'Expected active shoe->predicted_ball_pos pursuit line between touches');
+  assert.ok(Math.abs(rollQuat.w) < 0.999, 'Rolling ball must rotate quaternion naturally from linear motion');
+});
+
+test('Ball rolling 1.25m..3.60m enters chasing pursuit WITHOUT losing possession, while >3.60m releases cleanly without teleport', () => {
+  const rollQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const midChaseBx = PURSUIT_START_DIST_M + 0.55; // ~1.80 m ahead: looks loose ("seolah loss") yet player auto-collects
+  const midOut = runZeroLagFootBallTick({
+    dt: 1 / 60,
+    simTime: 0.2,
+    playerX: 0,
+    playerY: 0,
+    playerVx: 8.5,
+    playerVy: 0,
+    playerFacRad: 0,
+    stridePhase: 1.0,
+    inputDirX: 1,
+    inputDirY: 0,
+    moveAngRad: 0,
+    playerSpeedMs: 8.5,
+    ballX: midChaseBx,
+    ballY: 0,
+    ballZ: 0,
+    ballVx: 3.0,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    rollingFrictionMu: 0.095,
+    activeFoot: 1,
+    preferredSurface: 'instep',
+    slowingOrStopping: false,
+    prevShoeWorld: null,
+    prevIkWeight: 0,
+    contactCd: 0,
+    rollQuat,
+  });
+
+  assert.equal(midOut.controlMode, 'chasing');
+  assert.equal(midOut.releasedToChase, false, 'Within 3.60m pursuit envelope possession must NOT drop');
+  assert.ok(midOut.ballX > midChaseBx, 'Ball keeps rolling freely without any backward teleport');
+
+  const farBx = CHASE_RELEASE_DIST_M + 0.55;
+  const farOut = runZeroLagFootBallTick({
+    dt: 1 / 60,
+    simTime: 0.2,
+    playerX: 0,
+    playerY: 0,
+    playerVx: 8.5,
+    playerVy: 0,
+    playerFacRad: 0,
+    stridePhase: 1.0,
+    inputDirX: 1,
+    inputDirY: 0,
+    moveAngRad: 0,
+    playerSpeedMs: 8.5,
+    ballX: farBx,
+    ballY: 0,
+    ballZ: 0,
+    ballVx: 3.0,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    rollingFrictionMu: 0.095,
+    activeFoot: 1,
+    preferredSurface: 'instep',
+    slowingOrStopping: false,
+    prevShoeWorld: null,
+    prevIkWeight: 0,
+    contactCd: 0,
+    rollQuat,
+  });
+
+  assert.equal(farOut.releasedToChase, true, 'Ball beyond 3.60 m must release cleanly without teleport');
+  assert.equal(farOut.controlMode, 'chasing');
+  assert.equal(farOut.contactEventThisTick, false);
+  assert.ok(farOut.ballX > farBx && farOut.ballX < farBx + 3.0 * (1 / 60) + 1e-4);
+});
+
+test('Adaptive foot controller uses all 6 surfaces (toe, instep, inside, outside, sole, heel) and Two-Bone IK hipX bends toward ball', () => {
+  // Check hipX sign: ball to the RIGHT (+Y when fac=0, +Z in Three.js rig) => hipX must be NEGATIVE to swing leg right!
+  const rightIk = solveTwoBoneFootIK({
+    hipWorld: { x: 0, y: 0.105, z: 0.92 },
+    playerFacRad: 0,
+    ballPos: { x: 0.45, y: 0.35, z: 0 },
+    ballRadiusM: 0.22,
+    foot: 1,
+    surface: 'outside',
+    rawShoeWorld: { x: 0.24, y: 0.32, z: 0.12 },
+    prevIkWeight: 1.0,
+    dt: 1 / 60,
+  });
+  assert.ok(rightIk.hipX < -0.1, `Expected negative hipX when ball is to player right (+lat), got ${rightIk.hipX}`);
+
+  const cut = computeAdaptiveDynamicShoeTarget({
+    playerX: 0,
+    playerY: 0,
+    playerFacRad: 0,
+    stridePhase: 0.5,
+    inputDirX: 1,
+    inputDirY: 0,
+    playerSpeedMs: 6.5,
+    predBallPos: { x: 0.45, y: 0.35, z: 0 },
+    ballVx: 5.0,
+    ballVy: 1.0,
+    ballRadiusM: 0.22,
+    reachRadiusM: 1.05,
+    foot: -1,
+    contactCd: 0,
+    slowingOrStopping: false,
+    preferredSurface: 'instep',
+  });
+  assert.equal(cut.controlMode, 'lateral_cut');
+  assert.ok(cut.chosenSurface === 'inside' || cut.chosenSurface === 'outside');
+  assert.ok(cut.adaptiveLateralReachM > 0.2);
+
+  const cushion = computeAdaptiveDynamicShoeTarget({
+    playerX: 0,
+    playerY: 0,
+    playerFacRad: 0,
+    stridePhase: 0.5,
+    inputDirX: 1,
+    inputDirY: 0,
+    playerSpeedMs: 4.5,
+    predBallPos: { x: 0.92, y: 0, z: 0 },
+    ballVx: 6.2,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    reachRadiusM: 1.05,
+    foot: 1,
+    contactCd: 0,
+    slowingOrStopping: false,
+    preferredSurface: 'instep',
+  });
+  assert.equal(cushion.controlMode, 'cushion');
+  assert.equal(cushion.chosenSurface, 'toe');
+  assert.ok(cushion.cadenceBoost > 1.15);
+
+  const heelFlick = computeAdaptiveDynamicShoeTarget({
+    playerX: 0,
+    playerY: 0,
+    playerFacRad: 0,
+    stridePhase: 0.5,
+    inputDirX: 1,
+    inputDirY: 0,
+    playerSpeedMs: 4.5,
+    predBallPos: { x: -0.22, y: 0.04, z: 0 },
+    ballVx: 1.0,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    reachRadiusM: 1.05,
+    foot: 1,
+    contactCd: 0,
+    slowingOrStopping: false,
+    preferredSurface: 'instep',
+  });
+  assert.equal(heelFlick.chosenSurface, 'heel');
+
+  const soleDrag = computeAdaptiveDynamicShoeTarget({
+    playerX: 0,
+    playerY: 0,
+    playerFacRad: 0,
+    stridePhase: 0.5,
+    inputDirX: -1,
+    inputDirY: 0,
+    playerSpeedMs: 2.5,
+    predBallPos: { x: 0.45, y: 0, z: 0 },
+    ballVx: 0.5,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    reachRadiusM: 1.05,
+    foot: 1,
+    contactCd: 0,
+    slowingOrStopping: false,
+    preferredSurface: 'instep',
+  });
+  assert.equal(soleDrag.controlMode, 'sole_drag');
+  assert.equal(soleDrag.chosenSurface, 'sole');
+});
+
+test('siLocomotion halflifeBlend is frame-rate independent and critically damped spring has zero overshoot', () => {
+  const b60 = halflifeBlend(1 / 60, 0.08);
+  const b120 = halflifeBlend(1 / 120, 0.08);
+  assert.ok(Math.abs((1 - b120) ** 2 - (1 - b60)) < 1e-12, 'Exponential smoothing must be strictly dt-invariant');
+
+  let pos = 0;
+  let vel = 0;
+  for (let i = 0; i < 60; i++) {
+    const step = stepCriticallyDampedSpring(pos, vel, 1.0, 0.08, 1 / 60);
+    pos = step.value;
+    vel = step.vel;
+    assert.ok(pos <= 1.0 + 1e-9, `Critically damped spring must never overshoot target (pos=${pos})`);
+  }
+  assert.ok(pos > 0.99, `Spring should converge cleanly to target within 1s, got ${pos}`);
+});
+
+test('siLocomotion maintains continuous gait phase, stance/flight gating, world foot-lock, and soft IK caps', () => {
+  const loco = createSILocomotionState(0, 0, 0);
+  let prevPhase = loco.gaitPhase;
+  let sawFlightInSprint = false;
+  for (let i = 0; i < 50; i++) {
+    // Flip input direction 180 deg midway — gaitPhase must keep advancing smoothly without resetting to 0
+    const dirX = i < 25 ? 1 : -1;
+    const out = stepSILocomotion(loco, {
+      playerX: i * 0.14,
+      playerY: 0,
+      playerZ: 0,
+      vx: dirX * 8.2,
+      vy: 0,
+      inputDirX: dirX,
+      inputDirY: 0,
+      hasInput: true,
+      sprint: true,
+      closeControl: false,
+      maxSpeedMs: 9.2,
+      lookTargetYawRad: dirX > 0 ? 0 : Math.PI,
+      dt: 1 / 60,
+    });
+    assert.ok(out.gaitPhase > prevPhase, `gaitPhase must remain strictly continuous across reversal (${out.gaitPhase} vs ${prevPhase})`);
+    assert.ok(out.stepDurationS >= MIN_STEP_DURATION_S && out.stepDurationS <= MAX_STEP_DURATION_S);
+    if (out.inFlight) sawFlightInSprint = true;
+    prevPhase = out.gaitPhase;
+  }
+  assert.equal(sawFlightInSprint, true, 'High-speed sprint must include brief ballistic flight phase');
+
+  // Verify stanceGrounded: false preserves momentum ballistically in stepSICharacter
+  const c = SI_BASELINE_CONFIG.character;
+  const p = buildSICharacterParams(c.id, c.height_m, c.mass_kg, c.collider_radius_m, c.attributes);
+  const stFlight = createSICharacterState(0, 0, 0);
+  stFlight.vx = 7.5;
+  stFlight.vy = 0;
+  stepSICharacter(stFlight, p, 0, 1, true, false, false, 1 / 60, 'dry_grass', { stanceGrounded: false });
+  assert.ok(Math.abs(stFlight.vx - 7.5) < 0.05 && Math.abs(stFlight.vy) < 0.05, 'Airborne flight must preserve horizontal momentum ballistically');
+
+  // Soft Two-Bone IK: linear <= 90% and strictly capped < 97% of (thigh + shin)
+  const totalLen = 0.86;
+  assert.equal(solveSoftLegExtension(0.70, 0.43, 0.43), 0.70);
+  const over = solveSoftLegExtension(1.40, 0.43, 0.43);
+  assert.ok(over > SOFT_IK_START_RATIO * totalLen && over < SOFT_IK_MAX_RATIO * totalLen, `Soft IK capped at 90%-97% (${over})`);
+
+  // World foot-lock release when dragged beyond 0.075 m
+  const dragLoco = createSILocomotionState(0, 0, 0);
+  const initOut = stepSILocomotion(dragLoco, {
+    playerX: 0, playerY: 0, playerZ: 0, vx: 1.0, vy: 0, inputDirX: 1, inputDirY: 0,
+    hasInput: true, sprint: false, closeControl: false, maxSpeedMs: 8.5, lookTargetYawRad: 0, dt: 1 / 60,
+  });
+  const lockedAx = initOut.footAnchorL.x;
+  const dragOut = stepSILocomotion(dragLoco, {
+    playerX: lockedAx + 0.90 + FOOT_DRAG_RELEASE_DIST_M, playerY: 0, playerZ: 0,
+    vx: 1.0, vy: 0, inputDirX: 1, inputDirY: 0,
+    hasInput: true, sprint: false, closeControl: false, maxSpeedMs: 8.5, lookTargetYawRad: 0, dt: 1 / 60,
+  });
+  assert.ok(dragOut.footLockWeightL < 1.0 && dragOut.footLockWeightL >= 0, `Over-dragged foot must smoothly blend out (${FOOT_BLEND_OUT_S}s)`);
+
+  const lockIK = solveStanceFootLockAngles({
+    hipWorld: { x: 0, y: -0.105, z: 0.90 },
+    anchorWorld: { x: 0.15, y: -0.105, z: 0.06 },
+    facingRad: 0,
+  });
+  assert.ok(lockIK.kneeZ <= -0.04, 'Locked stance leg must keep anatomical knee flex');
+});
+
+test('siLocomotion backward 42%-62% hysteresis + 0.08m dribble comfort deadzone work smoothly', () => {
+  const loco = createSILocomotionState(0, 0, 0);
+  // Start forward briefly so lockedFacingRad = 0
+  stepSILocomotion(loco, {
+    playerX: 0, playerY: 0, playerZ: 0, vx: 2.0, vy: 0, inputDirX: 1, inputDirY: 0,
+    hasInput: true, sprint: false, closeControl: false, maxSpeedMs: 10, lookTargetYawRad: 0, dt: 1 / 60,
+  });
+
+  // Slow backward (30% < 42%) -> backpedal_sole_drag with locked facing + ~0.06m CoM drop
+  let slowOut = null;
+  for (let i = 0; i < 20; i++) {
+    slowOut = stepSILocomotion(loco, {
+      playerX: 0, playerY: 0, playerZ: 0, vx: -3.0, vy: 0, inputDirX: -1, inputDirY: 0,
+      hasInput: true, sprint: false, closeControl: false, maxSpeedMs: 10, lookTargetYawRad: 0, dt: 1 / 60,
+    });
+  }
+  assert.equal(slowOut?.backwardMode, 'backpedal_sole_drag');
+  assert.equal(slowOut?.facingLocked, true);
+  assert.ok((slowOut?.comDropM ?? 0) > 0.03, 'Slow backpedal must drop CoM smoothly');
+
+  // Hysteresis band (50% between 42% and 62%) must NOT flip to turn_and_run
+  const midHold = stepSILocomotion(loco, {
+    playerX: 0, playerY: 0, playerZ: 0,
+    vx: -((BACKWARD_SLOW_THRESHOLD + BACKWARD_FAST_THRESHOLD) * 0.5) * 10, vy: 0,
+    inputDirX: -1, inputDirY: 0, hasInput: true, sprint: false, closeControl: false, maxSpeedMs: 10, lookTargetYawRad: 0, dt: 1 / 60,
+  });
+  assert.equal(midHold.backwardMode, 'backpedal_sole_drag');
+
+  // Fast backward (80% > 62%) -> transitions cleanly to turn_and_run
+  let fastOut = midHold;
+  for (let i = 0; i < 20; i++) {
+    fastOut = stepSILocomotion(loco, {
+      playerX: 0, playerY: 0, playerZ: 0, vx: -8.0, vy: 0, inputDirX: -1, inputDirY: 0,
+      hasInput: true, sprint: true, closeControl: false, maxSpeedMs: 10, lookTargetYawRad: 0, dt: 1 / 60,
+    });
+  }
+  assert.equal(fastOut.backwardMode, 'turn_and_run');
+  assert.equal(fastOut.facingLocked, false);
+
+  // 0.06m comfort deadzone in jog (0.56m ahead, clear of cleats + 0.21m ball) skips forced correction touch
+  const dzTarget = computeAdaptiveDynamicShoeTarget({
+    playerX: 0,
+    playerY: 0,
+    playerFacRad: 0,
+    stridePhase: 0.4,
+    inputDirX: 1,
+    inputDirY: 0,
+    playerSpeedMs: 4.0,
+    predBallPos: { x: 0.56, y: 0.02, z: 0 },
+    ballVx: 4.0,
+    ballVy: 0,
+    ballRadiusM: 0.22,
+    reachRadiusM: 1.08,
+    foot: 1,
+    contactCd: 0,
+    slowingOrStopping: false,
+    preferredSurface: 'instep',
+  });
+  assert.equal(dzTarget.inDeadzone, true, 'Ball comfortably in 0.56m ± 0.06m jog pocket should rest in deadzone');
+  assert.equal(dzTarget.pursuingBall, false);
+});
+
+test('backwardSoleDrag pulls ball smoothly backward at backpedal pace instead of freezing at 0', () => {
+  let bx = 0.72;
+  let by = 0;
+  let bvx = 0;
+  let bvy = 0;
+  let px = 0;
+  let cd = 0;
+  let ft = 0;
+  let prevShoe: { x: number; y: number; z: number } | null = null;
+  let prevW = 0;
+  let seed = 1337;
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+  let hits = 0;
+  for (let i = 0; i < 45; i++) {
+    const out = runZeroLagFootBallTick({
+      dt: 1 / 60,
+      simTime: i / 60,
+      playerX: px,
+      playerY: 0,
+      playerVx: -1.4,
+      playerVy: 0,
+      playerFacRad: 0,
+      stridePhase: 0.5 + i * 0.14,
+      inputDirX: -1,
+      inputDirY: 0,
+      moveAngRad: Math.PI,
+      playerSpeedMs: 1.4,
+      ballX: bx,
+      ballY: by,
+      ballZ: 0,
+      ballVx: bvx,
+      ballVy: bvy,
+      ballRadiusM: 0.13,
+      rollingFrictionMu: 0.065,
+      activeFoot: 1,
+      preferredSurface: 'sole',
+      slowingOrStopping: false,
+      backwardSoleDrag: true,
+      followThroughT: ft,
+      touchSeed: seed,
+      prevShoeWorld: prevShoe,
+      prevIkWeight: prevW,
+      contactCd: cd,
+      rollQuat: rollQ,
+    });
+    bx = out.ballX;
+    by = out.ballY;
+    bvx = out.ballVx;
+    bvy = out.ballVy;
+    px -= 1.4 / 60;
+    cd = out.nextContactCd;
+    ft = out.nextFollowThroughT;
+    prevShoe = out.nextShoeWorld;
+    prevW = out.nextIkWeight;
+    seed = out.nextTouchSeed;
+    if (out.contactEventThisTick) hits++;
+  }
+  assert.ok(hits >= 1, `Expected at least 1 sole-drag contact touch, got ${hits}`);
+  assert.ok(bvx < -0.5, `Sole-drag must pull ball backward (bvx=${bvx})`);
+  assert.ok(bx < 0.72, `Ball X must move backward with player (${bx})`);
+});
+
+test('sampleSmoothTouchNoise is deterministic and continuous without frame-to-frame spikes', () => {
+  const a = sampleSmoothTouchNoise(1337, 2.15);
+  const b = sampleSmoothTouchNoise(1337, 2.15);
+  assert.equal(a, b);
+  let maxStepDelta = 0;
+  let prev = sampleSmoothTouchNoise(1337, 0);
+  for (let i = 1; i <= 120; i++) {
+    const cur = sampleSmoothTouchNoise(1337, i * 0.05);
+    assert.ok(cur >= -1.0 && cur <= 1.0, `Noise must stay bounded [-1, 1], got ${cur}`);
+    maxStepDelta = Math.max(maxStepDelta, Math.abs(cur - prev));
+    prev = cur;
+  }
+  assert.ok(maxStepDelta <= 0.16, `Smooth Hermite noise step delta should stay gentle, got ${maxStepDelta}`);
+});
+
+test('Touch-Roll-Touch pockets, dominant/weak foot adaptation, and BallControl scaling work naturally', () => {
+  // Walk / Jog / Sprint comfort pockets stay tight yet clear of the rendered cleats + 0.21m ball
+  for (const n of [-1, 0, 1]) {
+    const walk = computeComfortPocketDistM(1.4, n, 0.5);
+    const jog = computeComfortPocketDistM(4.0, n, 0.5);
+    const sprint = computeComfortPocketDistM(7.2, n, 0.5);
+    assert.ok(walk >= 0.44 && walk <= 0.56, `Walk pocket out of range: ${walk}`);
+    assert.ok(jog >= 0.48 && jog <= 0.66, `Jog pocket out of range: ${jog}`);
+    assert.ok(sprint >= 0.58 && sprint <= 0.80, `Sprint pocket out of range: ${sprint}`);
+  }
+
+  // Straight run with dominantFoot=1 uses dominant foot ~75-85%+ and switches to weak foot when ball drifts left
+  let domCount = 0;
+  for (let i = 0; i < 60; i++) {
+    const res = computeAdaptiveDynamicShoeTarget({
+      playerX: 0, playerY: 0, playerFacRad: 0, stridePhase: i * 0.25,
+      inputDirX: 1, inputDirY: 0, playerSpeedMs: 4.2,
+      predBallPos: { x: 0.55, y: 0.01, z: 0 },
+      ballVx: 4.2, ballVy: 0, ballRadiusM: 0.21, reachRadiusM: 1.08,
+      foot: i % 2 === 0 ? 1 : -1, dominantFoot: 1,
+      contactCd: 0, slowingOrStopping: false, preferredSurface: 'instep',
+      footBiasNoiseVal: -0.7 + (i % 10) * 0.15,
+    });
+    if (res.chosenFoot === 1) domCount++;
+  }
+  assert.ok(domCount >= 42 && domCount <= 58, `Expected ~75-85% dominant foot bias, got ${domCount}/60`);
+
+  const weakSwitch = computeAdaptiveDynamicShoeTarget({
+    playerX: 0, playerY: 0, playerFacRad: 0, stridePhase: 0.4,
+    inputDirX: 1, inputDirY: 0, playerSpeedMs: 4.2,
+    predBallPos: { x: 0.55, y: -0.14, z: 0 },
+    ballVx: 4.2, ballVy: -0.5, ballRadiusM: 0.21, reachRadiusM: 1.08,
+    foot: 1, dominantFoot: 1, contactCd: 0, slowingOrStopping: false, preferredSurface: 'instep',
+  });
+  assert.equal(weakSwitch.chosenFoot, -1, 'Ball drifting to weak side must switch to left foot');
+
+  // Higher BallControl yields tighter micro-variation envelope than low BallControl
+  let lowSum = 0;
+  let highSum = 0;
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+  for (let i = 0; i < 12; i++) {
+    const lowOut = runZeroLagFootBallTick({
+      dt: 1 / 60, simTime: i * 0.25, playerX: 0, playerY: 0, playerVx: 4.0, playerVy: 0,
+      playerFacRad: 0, stridePhase: 0.8, inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 4.0,
+      ballX: 0.30, ballY: 0, ballZ: 0, ballVx: 1.5, ballVy: 0, ballRadiusM: 0.21,
+      rollingFrictionMu: 0.065, activeFoot: 1, dominantFoot: 1, preferredSurface: 'instep',
+      slowingOrStopping: false, dribblingSkill01: 0.1, touchSeed: 900 + i * 7,
+      prevShoeWorld: { x: 0.05, y: 0.1, z: 0.12 }, prevIkWeight: 0.4, contactCd: 0, rollQuat: { ...rollQ },
+    });
+    const highOut = runZeroLagFootBallTick({
+      dt: 1 / 60, simTime: i * 0.25, playerX: 0, playerY: 0, playerVx: 4.0, playerVy: 0,
+      playerFacRad: 0, stridePhase: 0.8, inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 4.0,
+      ballX: 0.30, ballY: 0, ballZ: 0, ballVx: 1.5, ballVy: 0, ballRadiusM: 0.21,
+      rollingFrictionMu: 0.065, activeFoot: 1, dominantFoot: 1, preferredSurface: 'instep',
+      slowingOrStopping: false, dribblingSkill01: 0.98, touchSeed: 900 + i * 7,
+      prevShoeWorld: { x: 0.05, y: 0.1, z: 0.12 }, prevIkWeight: 0.4, contactCd: 0, rollQuat: { ...rollQ },
+    });
+    lowSum += Math.abs(lowOut.ballVy);
+    highSum += Math.abs(highOut.ballVy);
+  }
+  assert.ok(highSum <= lowSum + 1e-6, `High BallControl should have tighter lateral deviation (${highSum} vs ${lowSum})`);
+});
+
+test('Pass-trap cushion absorbs fast pass into pocket and passive dispossession respects carrier protection', () => {
+  const trapRes = computePassTrapCushion({
+    playerX: 10, playerY: 10, playerVx: 2.0, playerVy: 0, playerFacRad: 0,
+    desiredDirX: 1, desiredDirY: 0, ballX: 10.4, ballY: 10, ballVx: -11.0, ballVy: 2.5,
+    dribblingSkill01: 0.85, trapT: 0.20,
+  });
+  assert.ok(Math.hypot(trapRes.cushionedVx, trapRes.cushionedVy) < 5.0, `Expected pass speed damped smoothly, got (${trapRes.cushionedVx}, ${trapRes.cushionedVy})`);
+  assert.ok(trapRes.pocketDistM >= 0.46 && trapRes.pocketDistM <= 0.64);
+
+  // Stationary receiver absorbs diagonal pass straight toward 0 without creating tangential orbit
+  const statTrap = computePassTrapCushion({
+    playerX: 10, playerY: 10, playerVx: 0, playerVy: 0, playerFacRad: 0,
+    desiredDirX: 1, desiredDirY: 0, ballX: 10.35, ballY: 10.25, ballVx: -8.0, ballVy: -4.0,
+    dribblingSkill01: 0.80, trapT: 0.20,
+  });
+  assert.ok(Math.hypot(statTrap.cushionedVx, statTrap.cushionedVy) <= 0.86, `Stationary pass trap must settle near 0, got (${statTrap.cushionedVx}, ${statTrap.cushionedVy})`);
+  // Velocity vector stays aligned with incoming ball direction (zero orbital deflection)
+  const dotSameDir = statTrap.cushionedVx * -8.0 + statTrap.cushionedVy * -4.0;
+  assert.ok(dotSameDir >= 0, 'Stationary trap must damp along incoming trajectory without orbital deflection');
+
+  // During trapT, shielding, or behind-the-back approach, passive brush steal is blocked
+  assert.equal(shouldAllowPassiveDispossess({
+    carrierShielding: false, carrierTrapT: 0.15, carrierFeintT: 0, carrierDri: 80,
+    defenderDef: 85, isHumanDef: false, ballToDefM: 0.5, carrierToDefM: 0.7,
+    carrierFacingRad: 0, ballX: 10.4, ballY: 10, defX: 10.8, defY: 10, roll01: 0.001,
+  }), false);
+  assert.equal(shouldAllowPassiveDispossess({
+    carrierShielding: true, carrierTrapT: 0, carrierFeintT: 0, carrierDri: 80,
+    defenderDef: 85, isHumanDef: false, ballToDefM: 0.5, carrierToDefM: 0.7,
+    carrierFacingRad: 0, ballX: 10.4, ballY: 10, defX: 10.8, defY: 10, roll01: 0.001,
+  }), false);
+  assert.equal(shouldAllowPassiveDispossess({
+    carrierShielding: false, carrierTrapT: 0, carrierFeintT: 0, carrierDri: 80,
+    defenderDef: 85, isHumanDef: false, ballToDefM: 0.5, carrierToDefM: 0.85,
+    carrierFacingRad: 0, ballX: 10.4, ballY: 10, defX: 9.5, defY: 10, roll01: 0.001,
+  }), false);
+  // Human carrier is never passively stripped by AI grazing even from the front
+  assert.equal(shouldAllowPassiveDispossess({
+    carrierShielding: false, carrierTrapT: 0, carrierFeintT: 0, carrierDri: 65,
+    defenderDef: 92, isHumanDef: false, carrierIsHuman: true, ballToDefM: 0.45, carrierToDefM: 0.65,
+    carrierFacingRad: 0, ballX: 10.4, ballY: 10, defX: 10.8, defY: 10, roll01: 0.0001,
+  }), false);
+});
+
+test('Zero-delay SI character input responds on tick 0 when inputDelayScale is 0', () => {
+  const c = SI_BASELINE_CONFIG.character;
+  const p = buildSICharacterParams(c.id, c.height_m, c.mass_kg, c.collider_radius_m, c.attributes);
+  const st = createSICharacterState(0, 0, 0);
+  stepSICharacter(st, p, 1, 0, true, false, false, 1 / 60, 'dry_grass', { inputDelayScale: 0 });
+  assert.ok(st.vx > 0.10, `Zero-delay input must accelerate immediately on tick 0 (vx=${st.vx})`);
+});
+
+test('Ring containment keeps ball inside player circle during sprint, 180-degree turns, and stopping without loss', () => {
+  const dt = 1 / 60;
+  let px = 0;
+  let py = 0;
+  let pvx = 7.0;
+  let pvy = 0;
+  let fac = 0;
+  let stride = 0;
+  let bx = 0.62;
+  let by = 0;
+  let bvx = 7.3;
+  let bvy = 0;
+  let prevShoe = { x: 0.25, y: 0.1, z: 0.1 };
+  let prevIkW = 0.6;
+  let cd = 0.04;
+  let ft = 0;
+  const rollQuat = { x: 0, y: 0, z: 0, w: 1 };
+
+  let maxDistSprint = 0;
+  let maxDistTurn = 0;
+  // Phase 1: Sprint straight (45 frames = 0.75 s)
+  for (let i = 0; i < 45; i++) {
+    px += pvx * dt;
+    stride += dt * 11;
+    const out = runZeroLagFootBallTick({
+      dt, simTime: i * dt,
+      playerX: px, playerY: py, playerVx: pvx, playerVy: pvy,
+      playerFacRad: fac, stridePhase: stride,
+      inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 7.0,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+      activeFoot: Math.sin(stride) >= 0 ? -1 : 1, dominantFoot: 1,
+      preferredSurface: 'instep', slowingOrStopping: false,
+      dribblingSkill01: 0.75, ringContainmentM: 0.96,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat,
+    });
+    assert.equal(out.releasedToChase, false);
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+    maxDistSprint = Math.max(maxDistSprint, out.distPlayerToBallM);
+  }
+  assert.ok(maxDistSprint <= 1.05, `Sprint ball distance drifted outside ring area: ${maxDistSprint}`);
+
+  // Phase 2: Sharp 180-degree reversal + sprint left (60 frames = 1.0 s)
+  for (let i = 0; i < 60; i++) {
+    const tBlend = Math.min(1, i / 14);
+    pvx = 7.0 * (1 - 2 * tBlend);
+    fac = tBlend > 0.5 ? Math.PI : 0;
+    px += pvx * dt;
+    stride += dt * 10;
+    const pSpd = Math.abs(pvx);
+    const out = runZeroLagFootBallTick({
+      dt, simTime: (45 + i) * dt,
+      playerX: px, playerY: py, playerVx: pvx, playerVy: pvy,
+      playerFacRad: fac, stridePhase: stride,
+      inputDirX: -1, inputDirY: 0, moveAngRad: pvx < 0 ? Math.PI : 0, playerSpeedMs: pSpd,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+      activeFoot: Math.sin(stride) >= 0 ? -1 : 1, dominantFoot: 1,
+      preferredSurface: pSpd >= 3.2 ? 'instep' : 'inside', slowingOrStopping: false,
+      dribblingSkill01: 0.75, ringContainmentM: pSpd >= 5.8 ? 0.96 : 0.86,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat,
+    });
+    assert.equal(out.releasedToChase, false);
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+    maxDistTurn = Math.max(maxDistTurn, out.distPlayerToBallM);
+  }
+  assert.ok(maxDistTurn <= 1.08, `Turn reversal ball distance drifted too far: ${maxDistTurn}`);
+
+  // Phase 3: Abrupt stop (40 frames = 0.67 s) — ball stays cushioned inside circle
+  pvx = 0; pvy = 0;
+  for (let i = 0; i < 40; i++) {
+    const out = runZeroLagFootBallTick({
+      dt, simTime: (105 + i) * dt,
+      playerX: px, playerY: py, playerVx: 0, playerVy: 0,
+      playerFacRad: Math.PI, stridePhase: stride,
+      inputDirX: undefined, inputDirY: undefined, moveAngRad: Math.PI, playerSpeedMs: 0,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+      activeFoot: 1, dominantFoot: 1,
+      preferredSurface: 'sole', slowingOrStopping: true,
+      dribblingSkill01: 0.75, ringContainmentM: 0.86,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat,
+    });
+    assert.equal(out.releasedToChase, false);
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+  }
+  const endDist = Math.hypot(bx - px, by - py);
+  const endSpd = Math.hypot(bvx, bvy);
+  assert.ok(endDist <= 0.96, `Stopped ball must stay inside/near ring, got ${endDist}`);
+  assert.ok(endSpd < 2.2, `Stopped ball must cushion down instead of rolling away, got speed ${endSpd}`);
+});
+
+test('Idle law: player stands completely still while ball sits cleanly in front of toes with zero foot penetration', () => {
+  const dt = 1 / 60;
+  const q = { x: 0, y: 0, z: 0, w: 1 };
+  // Case 1: Ball settled directly in front of toes -> player stands completely still (ikWeight = 0), zero overlap, zero motion
+  const onBall = runZeroLagFootBallTick({
+    dt, simTime: 1.0,
+    playerX: 5, playerY: 5, playerVx: 0, playerVy: 0,
+    playerFacRad: 0, stridePhase: 0,
+    inputDirX: undefined, inputDirY: undefined, moveAngRad: 0, playerSpeedMs: 0,
+    ballX: 5 + IDLE_BALL_FRONT_M, ballY: 5.0, ballZ: 0, ballVx: 0, ballVy: 0,
+    ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+    activeFoot: 1, dominantFoot: 1, preferredSurface: 'sole',
+    slowingOrStopping: true, dribblingSkill01: 0.8,
+    prevShoeWorld: { x: 5.04, y: 5.1, z: 0.074 }, prevIkWeight: 0, contactCd: 0, rollQuat: { ...q },
+  });
+  assert.equal(onBall.contactEventThisTick, false);
+  assert.equal(onBall.ballX, 5 + IDLE_BALL_FRONT_M);
+  assert.equal(onBall.ballY, 5.0);
+  assert.equal(onBall.ballVx, 0);
+  assert.equal(onBall.ballVy, 0);
+  assert.equal(onBall.footPoseForRig.ikWeight, 0);
+  const idleCaps = buildPlayerIdleFootLegCapsules(5, 5, 0);
+  for (const cap of idleCaps) {
+    const d = distPointToSegment3D({ x: onBall.ballX, y: onBall.ballY, z: 0.21 }, cap.a, cap.b).dist;
+    assert.ok(d >= 0.21 + cap.radiusM - 1e-4, `Idle ball overlapped ${cap.part}: dist=${d}, min=${0.21 + cap.radiusM}`);
+  }
+
+  // Case 2: Ball off to the side at idle -> both feet stand completely still (ikWeight = 0) and ball does not move
+  const standStill = runZeroLagFootBallTick({
+    dt, simTime: 1.0,
+    playerX: 5, playerY: 5, playerVx: 0, playerVy: 0,
+    playerFacRad: 0, stridePhase: 0,
+    inputDirX: undefined, inputDirY: undefined, moveAngRad: 0, playerSpeedMs: 0,
+    ballX: 5.0, ballY: 5.60, ballZ: 0, ballVx: 0, ballVy: 0,
+    ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+    activeFoot: 1, dominantFoot: 1, preferredSurface: 'sole',
+    slowingOrStopping: true, dribblingSkill01: 0.8,
+    prevShoeWorld: { x: 5.04, y: 5.1, z: 0.074 }, prevIkWeight: 0, contactCd: 0, rollQuat: { ...q },
+  });
+  assert.equal(standStill.contactEventThisTick, false);
+  assert.equal(standStill.ballX, 5.0);
+  assert.equal(standStill.ballY, 5.60);
+  assert.equal(standStill.footPoseForRig.ikWeight, 0);
+
+  // Case 3: Distant rolling ball without foot contact receives ZERO phantom pull or velocity boost
+  const noPhantom = runZeroLagFootBallTick({
+    dt, simTime: 1.0,
+    playerX: 0, playerY: 0, playerVx: 4.0, playerVy: 0,
+    playerFacRad: 0, stridePhase: 0.2,
+    inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 4.0,
+    ballX: 1.80, ballY: 0.60, ballZ: 0, ballVx: 2.0, ballVy: 1.0,
+    ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+    activeFoot: 1, dominantFoot: 1, preferredSurface: 'instep',
+    slowingOrStopping: false, dribblingSkill01: 0.8, ringContainmentM: 0.70,
+    prevShoeWorld: { x: 0.1, y: 0.1, z: 0.1 }, prevIkWeight: 0, contactCd: 0, rollQuat: { ...q },
+  });
+  assert.equal(noPhantom.contactEventThisTick, false);
+  assert.ok(noPhantom.ballVx <= 2.0 && noPhantom.ballVy <= 1.0, 'Without foot contact, ball must only decelerate under grass friction (no phantom pull)');
+});
+
+test('Pass reception traps with left/right foot first before Touch-Roll-Touch dribbling keeps varied surfaces and near-zero loss', async () => {
+  const { canShootBallFromPosition } = await import('./footBallSync');
+  const dt = 1 / 60;
+  // Pass arrives from the left-front while player is stationary -> traps with left foot first before moving
+  let px = 0;
+  let py = 0;
+  let bx = 0.44;
+  let by = -0.22;
+  let bvx = -6.0;
+  let bvy = 1.5;
+  let prevShoe: { x: number; y: number; z: number } | null = null;
+  let prevIkW = 0;
+  let cd = 0;
+  let ft = 0;
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+  const trapRes = runZeroLagFootBallTick({
+    dt, simTime: 0,
+    playerX: px, playerY: py, playerVx: 0, playerVy: 0,
+    playerFacRad: 0, stridePhase: 0.3,
+    inputDirX: 0, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 0,
+    ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+    ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+    activeFoot: -1, dominantFoot: 1, preferredSurface: 'inside',
+    slowingOrStopping: false, trapT: 0.22,
+    dribblingSkill01: 0.8, ringContainmentM: 0.72,
+    followThroughT: ft, touchSeed: 1337,
+    prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+  });
+  assert.equal(trapRes.footPoseForRig.isTrapping, true);
+  assert.equal(trapRes.chosenFoot, -1, 'Pass arriving on left side should be controlled with left foot first');
+  assert.ok(Math.hypot(trapRes.ballVx, trapRes.ballVy) <= 1.2, `Trap must damp incoming speed first (${Math.hypot(trapRes.ballVx, trapRes.ballVy)})`);
+
+  // Dribble with diagonal cuts & turns while ringContainmentM is active -> varied surfaces & near-zero loss
+  bx = trapRes.ballX; by = trapRes.ballY; bvx = trapRes.ballVx; bvy = trapRes.ballVy;
+  prevShoe = trapRes.nextShoeWorld; prevIkW = trapRes.nextIkWeight; cd = trapRes.nextContactCd; ft = trapRes.nextFollowThroughT;
+  const seenSurfaces = new Set<string>();
+  let maxDist = 0;
+  for (let i = 1; i <= 90; i++) {
+    const ang = i < 35 ? 0 : i < 65 ? Math.PI * 0.48 : Math.PI * 0.95;
+    const dirX = Math.cos(ang);
+    const dirY = Math.sin(ang);
+    const pSpd = 5.2;
+    const pvx = dirX * pSpd;
+    const pvy = dirY * pSpd;
+    px += pvx * dt;
+    py += pvy * dt;
+    const out = runZeroLagFootBallTick({
+      dt, simTime: i * dt,
+      playerX: px, playerY: py, playerVx: pvx, playerVy: pvy,
+      playerFacRad: ang, stridePhase: i * 0.18,
+      inputDirX: dirX, inputDirY: dirY, moveAngRad: ang, playerSpeedMs: pSpd,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+      activeFoot: Math.sin(i * 0.18) >= 0 ? -1 : 1, dominantFoot: 1,
+      preferredSurface: 'instep', slowingOrStopping: false,
+      dribblingSkill01: 0.82, ringContainmentM: 0.96,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+    });
+    assert.equal(out.releasedToChase, false);
+    seenSurfaces.add(out.chosenSurface);
+    maxDist = Math.max(maxDist, out.distPlayerToBallM);
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+  }
+  assert.ok(seenSurfaces.size >= 2, `Expected multiple foot surfaces during dribble & cuts, got ${Array.from(seenSurfaces).join(',')}`);
+  assert.ok(maxDist <= 1.04, `Ball must stay tightly controlled inside circle across diagonal cuts, maxDist=${maxDist}`);
+
+  // Shooting-behind-player guard: blocks shots when ball is behind player, allows when in front
+  assert.equal(canShootBallFromPosition({
+    playerX: 100, playerY: 100, playerFacRad: 0, ballX: 78, ballY: 100, hasBall: true, maxReachPx: 50,
+  }), false);
+  assert.equal(canShootBallFromPosition({
+    playerX: 100, playerY: 100, playerFacRad: 0, ballX: 90, ballY: 100, hasBall: false, maxReachPx: 60,
+  }), false);
+  assert.equal(canShootBallFromPosition({
+    playerX: 100, playerY: 100, playerFacRad: 0, ballX: 118, ballY: 103, hasBall: true, maxReachPx: 50,
+  }), true);
+});
+
+test('Touch-Roll-Touch settings toggle, 3 dribble foot cadences (alternating primary), and smooth per-leg blend', () => {
+  // 1) Settings normalization
+  assert.equal(normalizeSiAnimConfig({}).betaSiTouchRollTouch, true);
+  assert.equal(normalizeSiAnimConfig({ betaSiTouchRollTouch: false }).betaSiTouchRollTouch, false);
+
+  // 2) Cadence variation distribution: alternating most frequent, plus right_only and left_only
+  const counts = { alternating: 0, right_only: 0, left_only: 0 };
+  for (let i = 0; i < 120; i++) {
+    const mode = selectDribbleFootCadence(1337 + (i % 7) * 97, i * 1.8, 1);
+    counts[mode]++;
+  }
+  assert.ok(counts.alternating > counts.right_only && counts.alternating > counts.left_only, `Alternating must be most frequent: ${JSON.stringify(counts)}`);
+  assert.ok(counts.right_only >= 8 && counts.left_only >= 8, `Both single-foot modes must appear: ${JSON.stringify(counts)}`);
+
+  // 3) Alternating vs single-foot modes inside runZeroLagFootBallTick
+  const runCadence = (mode: 'alternating' | 'right_only' | 'left_only') => {
+    let px = 0;
+    let bx = 0.34;
+    let bvx = 3.2;
+    let lastTouchFoot: 1 | -1 = 1;
+    let prevShoe: { x: number; y: number; z: number } | null = null;
+    let prevIkW = 0;
+    let cd = 0;
+    let ft = 0;
+    const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+    const touchFeet: number[] = [];
+    for (let i = 0; i < 90; i++) {
+      const dt = 1 / 60;
+      px += 4.6 * dt;
+      const out = runZeroLagFootBallTick({
+        dt, simTime: i * dt,
+        playerX: px, playerY: 0, playerVx: 4.6, playerVy: 0,
+        playerFacRad: 0, stridePhase: i * 0.22,
+        inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 4.6,
+        ballX: bx, ballY: 0, ballZ: 0, ballVx: bvx, ballVy: 0,
+        ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+        activeFoot: Math.sin(i * 0.22) >= 0 ? -1 : 1,
+        dominantFoot: 1,
+        dribbleCadenceMode: mode,
+        lastTouchFoot,
+        preferredSurface: 'instep', slowingOrStopping: false,
+        dribblingSkill01: 0.85, ringContainmentM: 0.82,
+        followThroughT: ft, touchSeed: 1337,
+        prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+      });
+      if (out.contactEventThisTick) touchFeet.push(out.chosenFoot);
+      lastTouchFoot = out.nextLastTouchFoot;
+      bx = out.ballX; bvx = out.ballVx;
+      prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+    }
+    return touchFeet;
+  };
+
+  const altTouches = runCadence('alternating');
+  const rightTouches = runCadence('right_only');
+  const leftTouches = runCadence('left_only');
+  assert.ok(altTouches.includes(1) && altTouches.includes(-1), `Alternating dribble must use both feet: ${altTouches.join(',')}`);
+  assert.ok(rightTouches.length >= 2 && rightTouches.every((f) => f === 1), `Right-only dribble must keep right foot: ${rightTouches.join(',')}`);
+  assert.ok(leftTouches.length >= 2 && leftTouches.every((f) => f === -1), `Left-only dribble must keep left foot: ${leftTouches.join(',')}`);
+
+  // 4) Smooth per-leg blend in evaluateFC26Anim (no 1-frame snap when switching from right to left foot)
+  const animSt = createFC26AnimState();
+  resetFC26AnimState(animSt, 0, 0, 0);
+  const outPose = createRealisticLocomotionPose();
+  const inpBase = {
+    idx: 0, posX: 0, posY: 500, vx: 4.5 / 0.04, vy: 0, facAng: 0, str: 0,
+    isGk: false, hasBall: true, state: 0, kA: 0, isCh: false, chargeT: 0,
+    bicT: 0, feintT: 0, celT: 0, parT: 0, shielding: false,
+    hp: 0, hr: 0, hdP: 0, hdR: 0, animT: 0, rsStyle: 'NONE' as const,
+    rsKickSide: 1, rsPlantOffM: 0.24, gkD: 0, kdT: 0,
+    ballX: 10, ballY: 500, ballZ: 0, goalX: 800, targetLookX: null, targetLookY: null,
+  };
+  for (let i = 0; i < 6; i++) {
+    evaluateFC26Anim(inpBase, animSt, i * 0.07, 0, 0, 1 / 60, true, true, true, false, outPose, {
+      trapT: 0, isSkill: false, isPushed: false, ballLocalX: 0.4, ballLocalY: 0, ballLocalZ: 0.08,
+      dribbleFoot: 1, dribbleIkWeight: 0.85, dribbleSurface: 'instep',
+      dribbleFootLocalX: 0.34, dribbleFootLocalY: 0.14, dribbleFootLocalZ: 0.10,
+    });
+  }
+  assert.ok(animSt.dribbleFootBlend[1] > 0.35, `Right leg blend should smoothly ramp up, got ${animSt.dribbleFootBlend[1]}`);
+  // Switch to left leg: right leg must ease out gradually rather than snapping to 0 in 1 tick
+  evaluateFC26Anim(inpBase, animSt, 0.45, 0, 0, 1 / 60, true, true, true, false, outPose, {
+    trapT: 0, isSkill: false, isPushed: false, ballLocalX: 0.4, ballLocalY: 0, ballLocalZ: -0.08,
+    dribbleFoot: -1, dribbleIkWeight: 0.85, dribbleSurface: 'inside',
+    dribbleFootLocalX: 0.34, dribbleFootLocalY: 0.14, dribbleFootLocalZ: -0.10,
+  });
+  assert.ok(animSt.dribbleFootBlend[1] > 0.20, `Previous foot must ease out smoothly over time instead of snapping to 0, got ${animSt.dribbleFootBlend[1]}`);
+  assert.ok(animSt.dribbleFootBlend[0] > 0.05 && animSt.dribbleFootBlend[0] < 0.50, `New foot must ramp in smoothly instead of snapping, got ${animSt.dribbleFootBlend[0]}`);
+});
+
+test('Accurate 3D foot/leg capsule collision prevents ball clipping from all angles without disturbing clear balls', () => {
+  const ballR = 0.21;
+  const idleCapsZ = buildPlayerIdleFootLegCapsules(2.0, 3.0, 0.35);
+
+  // Overlapping probes around feet, ankles, shins, thighs, front, back, left, right
+  const probes: Array<{ x: number; y: number; z: number; label: string }> = [
+    { x: 2.0, y: 3.0, z: ballR, label: 'between feet center' },
+    { x: 2.15, y: 3.05, z: ballR, label: 'right toe overlap' },
+    { x: 2.18, y: 2.95, z: ballR, label: 'left toe overlap' },
+    { x: 1.92, y: 2.98, z: ballR, label: 'heel overlap' },
+    { x: 2.02, y: 3.12, z: ballR, label: 'right shin overlap' },
+    { x: 2.02, y: 2.88, z: ballR, label: 'left shin overlap' },
+    { x: 2.05, y: 3.0, z: 0.55, label: 'thigh height overlap' },
+  ];
+  for (const probe of probes) {
+    const res = resolveBallCapsulesCollision3D(probe, ballR, idleCapsZ, {
+      upAxis: 'z',
+      fallbackDir: { u: Math.cos(0.35), v: Math.sin(0.35) },
+      iterations: 4,
+      minUpCenter: ballR,
+    });
+    assert.equal(res.hit, true, `Expected collision for ${probe.label}`);
+    assert.ok(res.center.z >= ballR - 1e-6, `Ball must never sink underground for ${probe.label}`);
+    for (const cap of idleCapsZ) {
+      const d = distPointToSegment3D(res.center, cap.a, cap.b).dist;
+      assert.ok(d >= ballR + cap.radiusM - 1e-3, `Residual overlap on ${cap.part} for ${probe.label}: dist=${d}, min=${ballR + cap.radiusM}`);
+    }
+  }
+
+  // Non-overlapping ball directly in front stays completely untouched
+  const clearFront = { x: 2.0 + Math.cos(0.35) * 0.52, y: 3.0 + Math.sin(0.35) * 0.52, z: ballR };
+  const clearRes = resolveBallCapsulesCollision3D(clearFront, ballR, idleCapsZ, { upAxis: 'z', minUpCenter: ballR });
+  assert.equal(clearRes.hit, false);
+  assert.equal(clearRes.center.x, clearFront.x);
+  assert.equal(clearRes.center.y, clearFront.y);
+
+  // Three.js Y-up coordinate space check (boot capsule along X/Z pitch plane)
+  const capsY = [
+    { part: 'boot' as const, a: { x: -0.065, y: 0.03, z: 0.105 }, b: { x: 0.195, y: 0.03, z: 0.105 }, radiusM: 0.052 },
+    { part: 'boot' as const, a: { x: -0.065, y: 0.03, z: -0.105 }, b: { x: 0.195, y: 0.03, z: -0.105 }, radiusM: 0.052 },
+  ];
+  const resY = resolveBallCapsulesCollision3D({ x: 0.18, y: ballR, z: 0.06 }, ballR, capsY, {
+    upAxis: 'y',
+    fallbackDir: { u: 1, v: 0 },
+    iterations: 4,
+    minUpCenter: ballR,
+  });
+  assert.equal(resY.hit, true);
+  assert.ok(resY.center.y >= ballR - 1e-6);
+  for (const cap of capsY) {
+    const d = distPointToSegment3D(resY.center, cap.a, cap.b).dist;
+    assert.ok(d >= ballR + cap.radiusM - 1e-3, `Y-up boot penetration remained: dist=${d}, min=${ballR + cap.radiusM}`);
+  }
+});
+
+test('Rotating player keeps ball smoothly in front along a polar arc with zero backward push, leg pass-through, or flicker', () => {
+  const dt = 1 / 60;
+  const ballR = 0.21;
+
+  // 1) Pure polar-arc 180° orbit never cuts through (0, 0) / player legs
+  let ox = 0.50;
+  let oy = 0.02;
+  let minOrbitR = Infinity;
+  for (let i = 0; i < 30; i++) {
+    const orb = orbitBallAroundPlayerToFront({
+      playerX: 0, playerY: 0, ballX: ox, ballY: oy,
+      targetAngleRad: Math.PI, targetRadiusM: 0.50, minRadiusM: IDLE_BALL_FRONT_M, dt,
+    });
+    const r = Math.hypot(orb.x, orb.y);
+    minOrbitR = Math.min(minOrbitR, r);
+    ox = orb.x;
+    oy = orb.y;
+  }
+  assert.ok(minOrbitR >= IDLE_BALL_FRONT_M - 1e-5, `Orbit arc dipped inside cleat radius: minR=${minOrbitR}`);
+  assert.ok(ox < -0.45, `After 180° orbit, ball must sit cleanly in front of new facing (-X), got x=${ox}`);
+
+  // 2) Full 360° continuous rotation while dribbling keeps ball strictly in front & clip-free (zero flicker!)
+  let px = 0;
+  let py = 0;
+  let bx = 0.54;
+  let by = 0;
+  let bvx = 3.2;
+  let bvy = 0;
+  let fac = 0;
+  let prevShoe: { x: number; y: number; z: number } | null = null;
+  let prevIkW = 0;
+  let cd = 0;
+  let ft = 0;
+  let lastTouchFoot: 1 | -1 = 1;
+  let prevSign = 0;
+  let signFlips = 0;
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+  for (let i = 0; i < 120; i++) {
+    const omega = 3.4; // brisk realistic turning rate (~195 deg/s)
+    fac += omega * dt;
+    const pSpd = 3.6;
+    const pvx = Math.cos(fac) * pSpd;
+    const pvy = Math.sin(fac) * pSpd;
+    px += pvx * dt;
+    py += pvy * dt;
+    const out = runZeroLagFootBallTick({
+      dt, simTime: i * dt,
+      playerX: px, playerY: py, playerVx: pvx, playerVy: pvy,
+      playerFacRad: fac, stridePhase: i * 0.2,
+      inputDirX: Math.cos(fac), inputDirY: Math.sin(fac), moveAngRad: fac, playerSpeedMs: pSpd,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: ballR, rollingFrictionMu: 0.065,
+      activeFoot: Math.sin(i * 0.2) >= 0 ? -1 : 1, dominantFoot: 1, lastTouchFoot,
+      preferredSurface: 'instep', slowingOrStopping: false,
+      dribblingSkill01: 0.85, ringContainmentM: 0.86,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+    });
+    const relX = out.ballX - px;
+    const relY = out.ballY - py;
+    const fwd = relX * Math.cos(fac) + relY * Math.sin(fac);
+    const lat = -relX * Math.sin(fac) + relY * Math.cos(fac);
+    assert.ok(fwd >= 0.28, `Ball fell behind/beside rotating player on tick ${i}: fwd=${fwd.toFixed(3)}`);
+    const curSign = Math.abs(lat) > 0.08 ? (lat > 0 ? 1 : -1) : 0;
+    if (curSign !== 0 && prevSign !== 0 && curSign !== prevSign) signFlips++;
+    if (curSign !== 0) prevSign = curSign;
+
+    const caps = buildPlayerIdleFootLegCapsules(px, py, fac);
+    for (const cap of caps) {
+      const d = distPointToSegment3D({ x: out.ballX, y: out.ballY, z: ballR }, cap.a, cap.b).dist;
+      assert.ok(d >= ballR + cap.radiusM - 1e-3, `Capsule overlap during rotation on tick ${i}: ${cap.part} d=${d}`);
+    }
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+    lastTouchFoot = out.nextLastTouchFoot;
+  }
+  assert.ok(signFlips <= 2, `Detected lateral flicker during 360° turn: signFlips=${signFlips}`);
+
+  // 3) Carrier collision keepInFrontDir never pushes ball backward behind the player's heel
+  const heelCaps = buildPlayerIdleFootLegCapsules(0, 0, 0);
+  const heelRes = resolveBallCapsulesCollision3D({ x: -0.09, y: 0.0, z: ballR }, ballR, heelCaps, {
+    upAxis: 'z',
+    keepInFrontDir: { u: 1, v: 0 },
+    iterations: 4,
+    minUpCenter: ballR,
+  });
+  assert.equal(heelRes.hit, true);
+  assert.ok(heelRes.center.x > 0, `Carrier heel collision must push forward, not behind back (x=${heelRes.center.x})`);
+
+  // 4) Idle 180° rotation orbits ball cleanly to the new front toes without foot lifting
+  let ix = 0.48;
+  let iy = 0.0;
+  let ivx = 0;
+  let ivy = 0;
+  for (let i = 0; i < 30; i++) {
+    const out = runZeroLagFootBallTick({
+      dt, simTime: i * dt,
+      playerX: 0, playerY: 0, playerVx: 0, playerVy: 0,
+      playerFacRad: Math.PI, stridePhase: 0,
+      inputDirX: 0, inputDirY: 0, moveAngRad: Math.PI, playerSpeedMs: 0,
+      ballX: ix, ballY: iy, ballZ: 0, ballVx: ivx, ballVy: ivy,
+      ballRadiusM: ballR, rollingFrictionMu: 0.065,
+      activeFoot: 1, dominantFoot: 1, preferredSurface: 'sole',
+      slowingOrStopping: true, dribblingSkill01: 0.85, ringContainmentM: 0.86,
+      prevShoeWorld: { x: 0, y: 0.1, z: 0.074 }, prevIkWeight: 0, contactCd: 0, rollQuat: rollQ,
+    });
+    assert.ok(Math.hypot(out.ballX, out.ballY) >= IDLE_BALL_FRONT_M - 1e-4, 'Idle rotation cut through player center');
+    assert.equal(out.footPoseForRig.ikWeight, 0);
+    ix = out.ballX; iy = out.ballY; ivx = out.ballVx; ivy = out.ballVy;
+  }
+  assert.ok(ix <= -IDLE_BALL_FRONT_M + 0.04 && Math.abs(iy) <= 0.10, `Idle rotated ball should rest directly in front of toes (-X), got (${ix}, ${iy})`);
+});
+
+test('Smart pass decisively avoids blocked lanes, closing defenders, and heavily marked receivers while rotation stays smooth', () => {
+  // 1) Aiming straight at a teammate whose lane has an opponent dead-center must switch to the open teammate
+  const passer = makeActor({ id: 4, tm: 0, ix: 4, x: 500, y: 500, fac: 0, pas: 86 });
+  const blockedMate = makeActor({ id: 5, tm: 0, ix: 5, x: 860, y: 500, fac: 0 });
+  const openMate = makeActor({ id: 6, tm: 0, ix: 6, x: 780, y: 310, fac: 0 });
+  const blocker = makeActor({ id: 10, tm: 1, ix: 2, x: 680, y: 502, fac: Math.PI });
+  const planAvoid = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, blockedMate, openMate, blocker], null, 0);
+  assert.equal(planAvoid.targetId, openMate.id, `Expected pass to skip blocked mate (${blockedMate.id}) and hit open mate (${openMate.id}), got ${planAvoid.targetId}`);
+  assert.ok(planAvoid.laneClearance > 60, `Chosen lane should stay clear of blocker, got ${planAvoid.laneClearance.toFixed(1)}`);
+
+  // 2) Moving defender sprinting across the lane triggers dynamic interception avoidance
+  const closingOpp = makeActor({ id: 11, tm: 1, ix: 3, x: 680, y: 585, vx: 0, vy: -210, pac: 86, fac: -Math.PI / 2 });
+  const planMovingAvoid = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, blockedMate, openMate, closingOpp], null, 0);
+  assert.equal(planMovingAvoid.targetId, openMate.id, `Expected pass to avoid closing moving defender, got ${planMovingAvoid.targetId}`);
+
+  // 3) Heavily marked receiver loses to wide-open teammate even when stick points at marked player
+  const markedMate = makeActor({ id: 7, tm: 0, ix: 5, x: 840, y: 500, fac: 0 });
+  const marker = makeActor({ id: 12, tm: 1, ix: 4, x: 848, y: 514, fac: Math.PI });
+  const planOpen = planSmartPass(passer, passer.x, passer.y, 1, 0, 'G', 1, [passer, markedMate, openMate, marker], null, 0);
+  assert.equal(planOpen.targetId, openMate.id, `Expected pass to avoid tightly marked mate, got ${planOpen.targetId}`);
+
+  // 4) Pure orbit smoothing keeps single-frame angular step gentle (no sudden snap on 180° reversal)
+  const dt = 1 / 60;
+  let ox = 0.50;
+  let oy = 0.01;
+  let prevAng = Math.atan2(oy, ox);
+  let maxStep = 0;
+  for (let i = 0; i < 40; i++) {
+    const orb = orbitBallAroundPlayerToFront({
+      playerX: 0, playerY: 0, ballX: ox, ballY: oy,
+      targetAngleRad: Math.PI, targetRadiusM: 0.50, minRadiusM: IDLE_BALL_FRONT_M, dt,
+    });
+    const curAng = Math.atan2(orb.y, orb.x);
+    let dAng = curAng - prevAng;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    maxStep = Math.max(maxStep, Math.abs(dAng));
+    prevAng = curAng;
+    ox = orb.x;
+    oy = orb.y;
+  }
+  assert.ok(maxStep <= 0.37, `Orbit per-tick step should stay silky smooth (<= 0.37 rad), got ${maxStep.toFixed(3)}`);
+  assert.ok(ox <= -0.46, `Orbit should still complete smoothly in front of toes, got x=${ox.toFixed(3)}`);
+});
+
+test('Shooting wind-up keeps kicking leg backswing compact and natural at full charge', () => {
+  // 1) applyRealisticKickPose across power, finesse, and trivela
+  for (const style of ['INSTEP_KICK', 'INSIDE_FOOT', 'OUTSIDE_FOOT', 'POWER']) {
+    const kp = createKickRigPoseTarget();
+    const hit = applyRealisticKickPose(kp, style, true, 1.0, 0, 0.94);
+    assert.equal(hit, true);
+    assert.ok(kp.hipRZ >= -0.60, `Expected natural wind-up hipRZ for ${style}, got ${kp.hipRZ.toFixed(3)}`);
+    assert.ok(kp.kneeRZ >= -1.06, `Expected natural wind-up kneeRZ for ${style}, got ${kp.kneeRZ.toFixed(3)}`);
+  }
+
+  // 2) evaluateFC26Anim shooting charge state
+  const st = createFC26AnimState();
+  resetFC26AnimState(st, 0, 0, 0);
+  const pose = createRealisticLocomotionPose();
+  const inp = {
+    idx: 0, posX: 0, posY: 500, vx: 0, vy: 0, facAng: 0, str: 0,
+    isGk: false, hasBall: true, state: 0, kA: 0, isCh: true, chargeT: 1.0,
+    bicT: 0, feintT: 0, celT: 0, parT: 0, shielding: false,
+    hp: 0, hr: 0, hdP: 0, hdR: 0, animT: 0, rsStyle: 'INSTEP_KICK' as const,
+    rsKickSide: 1, rsPlantOffM: 0.24, gkD: 0, kdT: 0,
+    ballX: 12, ballY: 500, ballZ: 0, goalX: 800, targetLookX: null, targetLookY: null,
+  };
+  for (let i = 0; i < 45; i++) {
+    evaluateFC26Anim(inp, st, i / 60, 0, 0, 1 / 60, true, true, true, false, pose);
+  }
+  assert.ok(st.kick.hipRZVal >= -0.62, `FC26 kick wind-up hipRZVal too far back: ${st.kick.hipRZVal.toFixed(3)}`);
+  assert.ok(st.kick.kneeRZVal >= -1.02, `FC26 kick wind-up kneeRZVal too folded: ${st.kick.kneeRZVal.toFixed(3)}`);
+});
+
+test('Lob pass lands accurately in both SI Beta and Classic modes and avoids crowded landing zones', () => {
+  const mkActor = (id: number, tm: 0 | 1, ix: number, x: number, y: number, vx = 0, vy = 0, fac = 0): SimpleActor => ({
+    id, tm, ix, x, y, vx, vy, fac, pas: 80, sho: 75, dri: 78, pac: 78, def: 72, off: false,
+  });
+
+  // 1) Exact ballistic + air-drag + backspin touchdown accuracy across 200 / 380 / 600 px
+  //    in both SI Beta (gravScale 0.76, backspin 0.55) and Classic (gravScale 1.0, backspin 0.55),
+  //    including a passer sprinting sideways.
+  const configs = [
+    { name: 'SI Beta', gravScale: 0.76, backspin: 0.55 },
+    { name: 'Classic', gravScale: 1.0, backspin: 0.55 },
+  ];
+  for (const cfg of configs) {
+    for (const dist of [200, 380, 600]) {
+      const startX = 240;
+      const startY = 380;
+      const passer = mkActor(1, 0, 2, startX, startY, 160, -180, -0.4);
+      const mate = mkActor(2, 0, 3, startX + dist, startY, 0, 0, 0);
+      const actors = [passer, mate];
+
+      const plan = planSmartPass(passer, startX, startY, 1, 0, 'C', 1, actors, null, 0, {
+        gravScale: cfg.gravScale,
+        backspin: cfg.backspin,
+      });
+      assert.equal(plan.targetId, 2, `${cfg.name} d=${dist} should target forward mate`);
+
+      const ball = {
+        x: startX,
+        y: startY,
+        z: 1,
+        vx: plan.vx,
+        vy: plan.vy,
+        vz: plan.vz,
+        spin: plan.spin,
+        backspin: cfg.backspin,
+        dip: 0,
+        knk: 0,
+        kt: 0,
+        r: 9,
+      };
+      const dt = 1 / 60;
+      let ticks = 0;
+      while (ticks < 240) {
+        ballPhys(ball, dt, cfg.gravScale);
+        ticks++;
+        if (ball.z <= 0) break;
+      }
+      assert.ok(ticks < 240, `${cfg.name} d=${dist} lob must land within 4s (ticks=${ticks}, z=${ball.z.toFixed(2)}, vz=${ball.vz.toFixed(2)})`);
+      const err = Math.hypot(ball.x - plan.predX, ball.y - plan.predY);
+      assert.ok(
+        err <= 22,
+        `${cfg.name} d=${dist} lob touchdown error too large: ${err.toFixed(2)}px (land=${ball.x.toFixed(1)},${ball.y.toFixed(1)} target=${plan.predX.toFixed(1)},${plan.predY.toFixed(1)})`,
+      );
+    }
+  }
+
+  // 2) Space analysis: prefers open landing-zone teammate over closely guarded forward teammate
+  {
+    const passer = mkActor(1, 0, 2, 260, 400, 0, 0, 0);
+    const crowdedMate = mkActor(2, 0, 3, 620, 390, 0, 0, 0);
+    const tightMarker = mkActor(9, 1, 3, 628, 396, 0, 0, Math.PI);
+    const openMate = mkActor(3, 0, 4, 600, 260, 0, 0, 0);
+    const plan = planSmartPass(passer, 260, 400, 1, 0, 'C', 1, [passer, crowdedMate, tightMarker, openMate], null, 0, {
+      gravScale: 0.76,
+      backspin: 0.55,
+    });
+    assert.equal(plan.targetId, 3, 'Lob pass should choose the teammate with an open landing zone over a tightly marked one');
+  }
+
+  // 3) GK claim avoidance: avoids lobbing into opponent GK claim zone near goal mouth
+  {
+    const passer = mkActor(1, 0, 2, 700, 400, 0, 0, 0);
+    const gkZoneMate = mkActor(2, 0, 3, 1140, 400, 0, 0, 0);
+    const oppGk = mkActor(9, 1, 0, 1165, 400, 0, 0, Math.PI);
+    const farPostMate = mkActor(3, 0, 4, 1020, 240, 0, 0, 0);
+    const plan = planSmartPass(passer, 700, 400, 1, 0, 'C', 1, [passer, gkZoneMate, oppGk, farPostMate], null, 0, {
+      gravScale: 0.76,
+      backspin: 0.55,
+    });
+    assert.equal(plan.targetId, 3, 'Lob pass should avoid opponent GK claim zone and pick the open teammate');
+  }
+
+  // 4) Shadowing defender shift: nudges touchdown spot gently away from a close defender (< 115px)
+  {
+    const passer = mkActor(1, 0, 2, 260, 400, 0, 0, 0);
+    const soleMate = mkActor(2, 0, 3, 620, 400, 0, 0, 0);
+    const shadowDef = mkActor(9, 1, 3, 620, 470, 0, 0, Math.PI); // 70px south of mate
+    const plan = planSmartPass(passer, 260, 400, 1, 0, 'C', 1, [passer, soleMate, shadowDef], null, 0, {
+      gravScale: 0.76,
+      backspin: 0.55,
+    });
+    assert.equal(plan.targetId, 2);
+    assert.ok(plan.predY < soleMate.y - 5, `Expected lob landing spot shifted north away from shadowing defender, got predY=${plan.predY.toFixed(1)} vs mate.y=${soleMate.y}`);
+  }
+});
+
+test('Kick ownership gate, pinpoint lob/through pass accuracy across gravity modes, and flicker-free polar ball rotation', () => {
+  // 1) Strict kick ownership gate: players may ONLY kick when genuinely owning/dribbling within reach
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: -1, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 215, ballY: 200, maxReachPx: 50,
+  }), false, 'Loose ball must NOT be kickable by an unowned player');
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: 9, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 215, ballY: 200, maxReachPx: 50,
+  }), false, 'Opponent-owned ball must NOT be kickable/stolen via shot or pass button');
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: 2, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 265, ballY: 200, maxReachPx: 50,
+  }), false, 'Ball outside reach must NOT be kickable');
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: 2, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 180, ballY: 200, maxReachPx: 50, requireInFront: true,
+  }), false, 'Ball behind player must NOT allow a forward shot');
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: 2, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 218, ballY: 202, maxReachPx: 50, requireInFront: true,
+  }), true, 'Owned ball in front within reach MUST be kickable');
+  assert.equal(canPlayerKickOwnedBall({
+    ownerId: -1, playerId: 2, playerX: 200, playerY: 200, playerFacRad: 0,
+    ballX: 200, ballY: 200, maxReachPx: 50, isSetPiece: true,
+  }), true, 'Set-piece taker MUST be allowed to execute dead-ball restarts');
+
+  // 2) Exact discrete lob ballistic solver lands within <= 5 px across SI Beta (0.76x), Classic (1.0x), and Auto Normal (1.18x)
+  for (const gravScale of [0.76, 1.0, 1.18]) {
+    for (const dist of [180, 340, 520, 680]) {
+      const z0 = 2.2;
+      const sol = solveLobBallisticLaunch(dist, 'C', 999, gravScale, 0.55, z0);
+      const b: BallPhysicsState = {
+        x: 100, y: 400, z: z0, vx: sol.flatSpd, vy: 0, vz: sol.vz,
+        spin: 0, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+      };
+      let ticks = 0;
+      while (ticks < 240) {
+        ballPhys(b, 1 / 60, gravScale);
+        ticks++;
+        if (b.z <= 0) break;
+      }
+      const err = Math.abs((b.x - 100) - dist);
+      assert.ok(
+        err <= 5.0,
+        `Exact lob solver g=${gravScale} d=${dist} error too big: ${err.toFixed(2)}px (landed ${(b.x - 100).toFixed(2)}px)`,
+      );
+    }
+  }
+
+  // 3) Lob pass moving-receiver accuracy in SI Beta (0.76x)
+  {
+    const passer = makeActor({ id: 1, tm: 0, ix: 2, x: 260, y: 400, fac: 0, pas: 86 });
+    const sprintingMate = makeActor({ id: 2, tm: 0, ix: 3, x: 560, y: 310, vx: 170, vy: 0, fac: 0 });
+    const plan = planSmartPass(passer, 260, 400, 1, -0.25, 'C', 1, [passer, sprintingMate], null, 0, {
+      gravScale: 0.76, backspin: 0.55, z0: 2.2,
+    });
+    const b: BallPhysicsState = {
+      x: 260, y: 400, z: 2.2, vx: plan.vx, vy: plan.vy, vz: plan.vz,
+      spin: plan.spin, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+    };
+    let ticks = 0;
+    while (ticks < 240) {
+      ballPhys(b, 1 / 60, 0.76);
+      ticks++;
+      if (b.z <= 0) break;
+    }
+    const tFlight = ticks / 60;
+    const landErr = Math.hypot(b.x - plan.predX, b.y - plan.predY);
+    const runnerX = sprintingMate.x + sprintingMate.vx * tFlight;
+    const distToRunner = Math.hypot(b.x - runnerX, b.y - sprintingMate.y);
+    assert.ok(landErr <= 6.0, `Moving-runner lob touchdown error too high: ${landErr.toFixed(2)}px`);
+    assert.ok(distToRunner <= 32, `Moving-runner lob missed runner stride by ${distToRunner.toFixed(1)}px`);
+  }
+
+  // 4) Through pass accuracy: stationary mate doesn't get blasted +112px away; moving mate arrives cleanly on ground friction
+  {
+    const passer = makeActor({ id: 1, tm: 0, ix: 2, x: 320, y: 400, fac: 0, pas: 84 });
+    const staticMate = makeActor({ id: 2, tm: 0, ix: 3, x: 640, y: 380, vx: 0, vy: 0, fac: 0 });
+    const statPlan = planSmartPass(passer, 320, 400, 1, 0, 'T', 1, [passer, staticMate], null, 0);
+    const staticLead = Math.hypot(statPlan.predX - staticMate.x, statPlan.predY - staticMate.y);
+    assert.ok(staticLead <= 52, `Through pass to stationary teammate should stay tight (<= 52px lead), got ${staticLead.toFixed(1)}px`);
+
+    const runner = makeActor({ id: 3, tm: 0, ix: 4, x: 600, y: 390, vx: 195, vy: 0, fac: 0 });
+    const runPlan = planSmartPass(passer, 320, 400, 1, 0, 'T', 1, [passer, runner], null, 0);
+    assert.equal(runPlan.spin, 0, 'Through pass must have zero curve spin so arrival timing stays exact');
+    const b: BallPhysicsState = {
+      x: 320, y: 400, z: 0, vx: runPlan.vx, vy: runPlan.vy, vz: runPlan.vz,
+      spin: runPlan.spin, backspin: 0, dip: 0, knk: 0, kt: 0,
+    };
+    let minGapToSpot = 999;
+    let arrivalT = 0;
+    for (let i = 0; i < 120; i++) {
+      ballPhys(b, 1 / 60, 0.76);
+      const d = Math.hypot(b.x - runPlan.predX, b.y - runPlan.predY);
+      if (d < minGapToSpot) { minGapToSpot = d; arrivalT = (i + 1) / 60; }
+    }
+    assert.ok(minGapToSpot <= 8, `Through pass must travel accurately through target spot, minGap=${minGapToSpot.toFixed(2)}px`);
+    const runnerAtArrX = runner.x + runner.vx * arrivalT;
+    assert.ok(
+      runnerAtArrX <= runPlan.predX + 35 && runPlan.predX >= runnerAtArrX - 10,
+      `Through pass should lead runner stride cleanly (spotX=${runPlan.predX.toFixed(1)}, runnerAtArrX=${runnerAtArrX.toFixed(1)})`,
+    );
+
+    // Through pass avoids opponent GK claim zone near goal mouth
+    const nearPasser = makeActor({ id: 1, tm: 0, ix: 2, x: 820, y: 400, fac: 0, pas: 84 });
+    const gkTrapMate = makeActor({ id: 2, tm: 0, ix: 3, x: 1120, y: 400, vx: 120, vy: 0, fac: 0 });
+    const oppGk = makeActor({ id: 9, tm: 1, ix: 0, x: 1165, y: 400, fac: Math.PI });
+    const wideOpenMate = makeActor({ id: 4, tm: 0, ix: 5, x: 1020, y: 250, vx: 100, vy: 0, fac: 0 });
+    const avoidGkPlan = planSmartPass(nearPasser, 820, 400, 1, 0, 'T', 1, [nearPasser, gkTrapMate, oppGk, wideOpenMate], null, 0);
+    assert.equal(avoidGkPlan.targetId, wideOpenMate.id, 'Through pass should avoid opponent GK claim zone');
+  }
+
+  // 5) Polar interpolation keeps rotating owned ball on constant radius arc (zero ankle chord cut / zero flicker)
+  {
+    const mid = interpolateOwnedBallPolar({
+      ownerPrevX: 0, ownerPrevY: 0, ownerCurX: 0, ownerCurY: 0,
+      ballPrevX: 0.50, ballPrevY: 0, ballCurX: -0.50, ballCurY: 0.02,
+      alpha: 0.5,
+    });
+    const midR = Math.hypot(mid.x, mid.y);
+    assert.ok(midR >= 0.49 && midR <= 0.51, `Polar interpolation must preserve ball radius around turning player, got r=${midR.toFixed(3)}`);
+  }
+
+  // 6) Dead-center collision hysteresis never flips ball left↔right across tiny lateral sign changes
+  {
+    const caps = buildPlayerIdleFootLegCapsules(0, 0, 0);
+    const pos = resolveBallCapsulesCollision3D({ x: -0.04, y: 0.001, z: 0.11 }, 0.11, caps, {
+      upAxis: 'z', keepInFrontDir: { u: 1, v: 0 }, minUpCenter: 0.11,
+    });
+    const neg = resolveBallCapsulesCollision3D({ x: -0.04, y: -0.001, z: 0.11 }, 0.11, caps, {
+      upAxis: 'z', keepInFrontDir: { u: 1, v: 0 }, minUpCenter: 0.11,
+    });
+    assert.ok(Math.abs(pos.center.y - neg.center.y) < 0.02, `Tiny lateral jitter near dead-center must NOT flip ball left↔right (pos.y=${pos.center.y.toFixed(3)}, neg.y=${neg.center.y.toFixed(3)})`);
+  }
+});
+
+test('r14: higher accurate lob arc, faster top sprint (unchanged accel), and dynamic GK motion matching/warping/foot locking', () => {
+  // 1) Lob pass (kind='C') flies slightly higher while preserving < 5 px accuracy across gravity scales
+  for (const gravScale of [0.76, 1.0, 1.18]) {
+    const dist = 420;
+    const sol = solveLobBallisticLaunch(dist, 'C', 999, gravScale, 0.55, 2.2);
+    const b: BallPhysicsState = {
+      x: 300, y: 500, z: 2.2, vx: sol.flatSpd, vy: 0, vz: sol.vz,
+      spin: 0, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+    };
+    let maxZ = 0;
+    for (let i = 0; i < 200; i++) {
+      ballPhys(b, 1 / 60, gravScale);
+      if (b.z > maxZ) maxZ = b.z;
+      if (b.z <= 0 && i > 4) break;
+    }
+    const err = Math.abs(b.x - (300 + dist));
+    assert.ok(maxZ > 52, `Expected elevated lob arc apex > 52px at gravScale=${gravScale}, got ${maxZ.toFixed(1)}px`);
+    assert.ok(err < 5, `Expected pinpoint lob landing (<5px) at gravScale=${gravScale}, got ${err.toFixed(2)}px`);
+  }
+
+  // 2) Sprint top speed raised while acceleration constant stays untouched
+  assert.ok(C.pl.sprint >= 1.64 && C.pl.sprint <= 1.70, `Classic sprint multiplier should be bumped (~1.66), got ${C.pl.sprint}`);
+  assert.equal(C.pl.acc, 1280, 'Classic acceleration constant must remain unchanged');
+  const siParams = buildSICharacterParams('sprinter', 1.82, 76, 0.32, { SprintSpeed: 88, Acceleration: 88 });
+  const siMatch = createSICharacterState(0, 0, 0);
+  for (let i = 0; i < 180; i++) {
+    stepSICharacter(siMatch, siParams, 1, 0, true, false, false, 1 / 60, 'dry_grass', {
+      paceMult: 1.14, cleatGripMult: 1.42, inputDelayScale: 0, matchSprintFeel: true,
+    });
+  }
+  const siTopMs = Math.hypot(siMatch.vx, siMatch.vy);
+  assert.ok(siTopMs > siParams.sprint_speed_ms * 1.14 * 1.18, `SI match top sprint should exceed old 1.10x cap, got ${siTopMs.toFixed(2)} m/s`);
+
+  // 3) Dynamic GK fluidity with motionMatching, motionWarping, and footLocking
+  const makeFakeNode = () => {
+    const node = {
+      position: { x: 0, y: 0, z: 0, set(x: number, y: number, z: number) { node.position.x = x; node.position.y = y; node.position.z = z; } },
+      rotation: { x: 0, y: 0, z: 0, set(x: number, y: number, z: number) { node.rotation.x = x; node.rotation.y = y; node.rotation.z = z; } },
+    };
+    return node;
+  };
+  const fakeRig = {
+    hipPivot: makeFakeNode(), pelvisGroup: makeFakeNode(), torsoPivot: makeFakeNode(), neckPivot: makeFakeNode(),
+    hipL: makeFakeNode(), kneeL: makeFakeNode(), bootL: makeFakeNode(),
+    hipR: makeFakeNode(), kneeR: makeFakeNode(), bootR: makeFakeNode(),
+    shoulderL: makeFakeNode(), elbowL: makeFakeNode(),
+    shoulderR: makeFakeNode(), elbowR: makeFakeNode(),
+  } as unknown as Parameters<typeof evaluateGKAnim>[0];
+
+  const gkSt = createGKAnimState();
+  // Ready stance with asymmetric fluid arms & humeral Y rotation
+  for (let i = 0; i < 30; i++) {
+    evaluateGKAnim(fakeRig, gkSt, {
+      dt: 1 / 60, animT: i * 0.08, vx: 0, vy: 0, facAng: 0, hasBall: false,
+      ballX: 700, ballY: 500, ballZ: 0, posX: 40, posY: 500, posZ: 0, state: 0,
+      motionMatching: true, motionWarping: true, footLocking: true,
+    });
+  }
+  assert.equal(gkSt.gkMotionState, 'READY');
+  assert.equal(gkSt.footLockedCount, 2, 'Both feet should lock when standing ready with footLocking enabled');
+  assert.ok(Math.abs(gkSt.shLY) > 0.10 && Math.abs(gkSt.shRY) > 0.10, 'Shoulders must apply natural humeral Y rotation');
+  assert.ok(Math.abs(gkSt.elbL - gkSt.elbR) > 0.02 || Math.abs(gkSt.shLZ - gkSt.shRZ) > 0.02, 'Ready arms should have relaxed subtle asymmetry');
+
+  // Lateral shuffle triggers SHUFFLE motion state & wide dynamic arms
+  for (let i = 0; i < 20; i++) {
+    evaluateGKAnim(fakeRig, gkSt, {
+      dt: 1 / 60, animT: 2.5 + i / 60, vx: 0, vy: 65, facAng: 0, hasBall: false,
+      ballX: 380, ballY: 580, ballZ: 0, posX: 40, posY: 500, posZ: 0, state: 0,
+      motionMatching: true, motionWarping: true, footLocking: true,
+    });
+  }
+  assert.equal(gkSt.gkMotionState, 'SHUFFLE');
+
+  // Forward rush triggers RUSH state; footLocking false disables world pinning
+  evaluateGKAnim(fakeRig, gkSt, {
+    dt: 1 / 60, animT: 3.0, vx: 70, vy: 0, facAng: 0, hasBall: false,
+    ballX: 250, ballY: 500, ballZ: 0, posX: 80, posY: 500, posZ: 0, state: 0,
+    motionMatching: true, motionWarping: true, footLocking: false,
+  });
+  assert.equal(gkSt.gkMotionState, 'RUSH');
+  assert.equal(gkSt.footLockedCount, 0, 'Disabling footLocking must release world foot pins');
+
+  // Dive flight activates motion warping when motionWarping=true
+  const ent = { x: 40, y: 500, z: 0, vx: 0, vy: 0, vz: 0, state: 3 };
+  startGKDivePhysics(gkSt, 40, 500, 0, 1, 'LOW_DIVE', 55, 570, 18, 520);
+  for (let i = 0; i < 10; i++) stepGKSavePhysics(ent, gkSt, 1 / 60);
+  assert.equal(gkSt.phase, 'FLIGHT');
+  evaluateGKAnim(fakeRig, gkSt, {
+    dt: 1 / 60, animT: 3.5, vx: ent.vx, vy: ent.vy, facAng: 0, hasBall: false,
+    ballX: 60, ballY: 585, ballZ: 24, posX: ent.x, posY: ent.y, posZ: ent.z, state: 3,
+    motionMatching: true, motionWarping: true, footLocking: true,
+  });
+  assert.equal(gkSt.gkMotionState, 'DIVE');
+  assert.ok(gkSt.motionWarpBlend > 0.3, `Expected active dive motion warp blend, got ${gkSt.motionWarpBlend}`);
+});
+
+test('r15: smooth stutter-free dribbling eliminates sawtooth ring snap and keeps zero leg overlap', () => {
+  const dt = 1 / 60;
+  const ballR = 0.21;
+
+  // 1) Straight-line walk / jog / sprint: zero high-frequency sawtooth yank or >1.5cm frame jump
+  for (const cfg of [
+    { pSpd: 2.5, ring: 0.92, maxDrCap: 0.014, maxFlips: 4 },
+    { pSpd: 4.2, ring: 0.92, maxDrCap: 0.014, maxFlips: 8 },
+    { pSpd: 6.2, ring: 1.02, maxDrCap: 0.016, maxFlips: 6 },
+  ]) {
+    let px = 0;
+    let bx = 0.52;
+    let by = 0;
+    let bvx = cfg.pSpd;
+    let bvy = 0;
+    let prevShoe: { x: number; y: number; z: number } | null = null;
+    let prevIkW = 0;
+    let cd = 0;
+    let ft = 0;
+    let lastTouchFoot: 1 | -1 = 1;
+    let prevRel = bx - px;
+    let prevSign = 0;
+    let signFlips = 0;
+    let maxDr = 0;
+    const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+
+    for (let i = 0; i < 180; i++) {
+      px += cfg.pSpd * dt;
+      const out = runZeroLagFootBallTick({
+        dt, simTime: i * dt,
+        playerX: px, playerY: 0, playerVx: cfg.pSpd, playerVy: 0,
+        playerFacRad: 0, stridePhase: i * 0.22,
+        inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: cfg.pSpd,
+        ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+        ballRadiusM: ballR, rollingFrictionMu: 0.065,
+        activeFoot: Math.sin(i * 0.22) >= 0 ? -1 : 1,
+        dominantFoot: 1, lastTouchFoot,
+        preferredSurface: cfg.pSpd >= 3.2 ? 'instep' : 'inside',
+        slowingOrStopping: false,
+        dribblingSkill01: 0.72, ringContainmentM: cfg.ring,
+        followThroughT: ft, touchSeed: 1337,
+        prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+      });
+
+      const rel = out.ballX - px;
+      const dr = rel - prevRel;
+      if (i > 20) {
+        maxDr = Math.max(maxDr, Math.abs(dr));
+        const sgn = Math.abs(dr) > 0.004 ? (dr > 0 ? 1 : -1) : 0;
+        if (sgn !== 0 && prevSign !== 0 && sgn !== prevSign) signFlips++;
+        if (sgn !== 0) prevSign = sgn;
+      }
+
+      const caps = buildPlayerIdleFootLegCapsules(px, 0, 0);
+      for (const cap of caps) {
+        const d = distPointToSegment3D({ x: out.ballX, y: out.ballY, z: ballR }, cap.a, cap.b).dist;
+        assert.ok(d >= ballR + cap.radiusM - 1e-3, `Leg overlap at speed=${cfg.pSpd} tick=${i}: ${cap.part}`);
+      }
+
+      prevRel = rel;
+      bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+      prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+      lastTouchFoot = out.nextLastTouchFoot;
+    }
+
+    assert.ok(
+      maxDr <= cfg.maxDrCap,
+      `Expected smooth frame-to-frame radial delta <= ${cfg.maxDrCap}m at ${cfg.pSpd}m/s, got ${maxDr.toFixed(4)}m`,
+    );
+    assert.ok(
+      signFlips <= cfg.maxFlips,
+      `Detected dribble sawtooth stutter at ${cfg.pSpd}m/s: signFlips=${signFlips}`,
+    );
+  }
+
+  // 2) Continuous weave -> 90° turn -> 180° reversal stays silky-smooth with zero backward teleport
+  let px = 0;
+  let py = 0;
+  let bx = 0.56;
+  let by = 0;
+  let bvx = 4.8;
+  let bvy = 0;
+  let fac = 0;
+  let prevShoe: { x: number; y: number; z: number } | null = null;
+  let prevIkW = 0;
+  let cd = 0;
+  let ft = 0;
+  let lastTouchFoot: 1 | -1 = 1;
+  let prevRel = 0.56;
+  let maxTurnDr = 0;
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+
+  for (let i = 0; i < 240; i++) {
+    const t = i * dt;
+    const targetFac = t < 1.5 ? Math.sin(t * 3.2) * 0.45 : t < 2.5 ? Math.PI / 2 : Math.PI;
+    let df = targetFac - fac;
+    while (df > Math.PI) df -= Math.PI * 2;
+    while (df < -Math.PI) df += Math.PI * 2;
+    fac += Math.sign(df) * Math.min(Math.abs(df), 5.5 * dt);
+    const pSpd = 5.2;
+    px += Math.cos(fac) * pSpd * dt;
+    py += Math.sin(fac) * pSpd * dt;
+
+    const out = runZeroLagFootBallTick({
+      dt, simTime: t,
+      playerX: px, playerY: py,
+      playerVx: Math.cos(fac) * pSpd, playerVy: Math.sin(fac) * pSpd,
+      playerFacRad: fac, stridePhase: i * 0.24,
+      inputDirX: Math.cos(fac), inputDirY: Math.sin(fac), moveAngRad: fac, playerSpeedMs: pSpd,
+      ballX: bx, ballY: by, ballZ: 0, ballVx: bvx, ballVy: bvy,
+      ballRadiusM: ballR, rollingFrictionMu: 0.065,
+      activeFoot: Math.sin(i * 0.24) >= 0 ? -1 : 1,
+      dominantFoot: 1, lastTouchFoot,
+      preferredSurface: 'instep', slowingOrStopping: false,
+      dribblingSkill01: 0.72, ringContainmentM: 0.92,
+      followThroughT: ft, touchSeed: 1337,
+      prevShoeWorld: prevShoe, prevIkWeight: prevIkW, contactCd: cd, rollQuat: rollQ,
+    });
+    const rel = Math.hypot(out.ballX - px, out.ballY - py);
+    if (i > 1) maxTurnDr = Math.max(maxTurnDr, Math.abs(rel - prevRel));
+    prevRel = rel;
+    bx = out.ballX; by = out.ballY; bvx = out.ballVx; bvy = out.ballVy;
+    prevShoe = out.nextShoeWorld; prevIkW = out.nextIkWeight; cd = out.nextContactCd; ft = out.nextFollowThroughT;
+    lastTouchFoot = out.nextLastTouchFoot;
+  }
+  assert.ok(maxTurnDr <= 0.022, `Expected smooth weave/turn radial delta <= 0.022m, got ${maxTurnDr.toFixed(4)}m`);
+});
+
+test('r16: 4-phase SI slide tackle physics, friction surfaces, biomechanics, and swept-capsule clean/foul', () => {
+  const dt = 1 / 60;
+
+  // 1) Friction coefficients & skid lifetimes
+  assert.equal(getSlideFrictionMu('dry_grass'), 0.52);
+  assert.equal(getSlideFrictionMu('wet_grass'), 0.36);
+  assert.equal(getSlideFrictionMu('muddy_grass'), 0.28);
+  assert.ok(getSlideSkidLifetimeS('dry_grass') >= 10 && getSlideSkidLifetimeS('dry_grass') <= 15);
+  assert.ok(getSlideSkidLifetimeS('wet_grass') >= 10 && getSlideSkidLifetimeS('wet_grass') <= 15);
+  assert.ok(getSlideSkidLifetimeS('muddy_grass') >= 10 && getSlideSkidLifetimeS('muddy_grass') <= 15);
+  assert.equal(SLIDE_STAMINA_BURST, 2.4);
+
+  // 2) Full 4-phase sequence & distance ordering: dry < wet < muddy
+  const distances: Record<'dry_grass' | 'wet_grass' | 'muddy_grass', number> = {
+    dry_grass: 0, wet_grass: 0, muddy_grass: 0,
+  };
+  for (const surface of ['dry_grass', 'wet_grass', 'muddy_grass'] as const) {
+    const st = createSlideTackleState();
+    startSlideTackle(st, {
+      playerX: 0, playerY: 0, currentSpeedMs: 4.5, dirX: 1, dirY: 0,
+      surface, agilityStat: 75, slideTackleStat: 78, ballX: 2.2, ballY: 0.1,
+    });
+    assert.equal(st.phase, 'ENTRY');
+    assert.ok(st.entryDurS >= 0.08 && st.entryDurS <= 0.12);
+    assert.ok(st.activeMaxDurS >= 0.38 && st.activeMaxDurS <= 0.65);
+    assert.ok(st.recoveryDurS >= 0.45 && st.recoveryDurS <= 0.70);
+    assert.equal(st.initialSpeedMs, 6.2, 'Below-threshold entry speed must floor to 6.2 m/s');
+
+    const phases: string[] = [st.phase];
+    let x = 0;
+    let minHipY = Infinity;
+    let sawLockedYaw = true;
+    let activePoseOk = false;
+    let maxEntryStep = 0;
+    let maxActiveStep = 0;
+    let maxRecStep = 0;
+    let prevHip = st.hipY;
+    let prevPhase: string = st.phase;
+
+    for (let i = 0; i < 160; i++) {
+      const sr = stepSlideTacklePhysics(st, dt, x, 0, 2.2, 0.1);
+      x += sr.vxMs * dt;
+      minHipY = Math.min(minHipY, sr.hipY);
+      const stepHip = Math.abs(sr.hipY - prevHip);
+      if (sr.phase === 'ENTRY') maxEntryStep = Math.max(maxEntryStep, stepHip);
+      else if (sr.phase === 'ACTIVE' && prevPhase === 'ACTIVE') maxActiveStep = Math.max(maxActiveStep, stepHip);
+      else if (sr.phase === 'RECOVERY') maxRecStep = Math.max(maxRecStep, stepHip);
+      prevHip = sr.hipY;
+      prevPhase = sr.phase;
+      if (sr.phase !== phases[phases.length - 1]) phases.push(sr.phase);
+      if (sr.phase === 'ACTIVE') {
+        if (Math.abs(sr.yawRad - 0) > 1e-6) sawLockedYaw = false;
+        const pose = evaluateSlideTacklePose(st, 2.2, 0.1, x, 0);
+        assert.ok(pose.torsoPitch <= -0.75 && pose.torsoPitch >= -1.05, `Torso pitch out of range: ${pose.torsoPitch}`);
+        assert.ok(pose.trailingKneeFlexRad >= 1.6 && pose.trailingKneeFlexRad <= 2.0, `Trailing knee flex out of range: ${pose.trailingKneeFlexRad}`);
+        assert.ok(pose.tacklingLegIkWeight >= 0.92 && pose.tacklingLegIkWeight <= 0.98, `Tackling IK out of range: ${pose.tacklingLegIkWeight}`);
+        activePoseOk = true;
+      }
+      if (!sr.stillActive) break;
+    }
+    assert.deepEqual(phases, ['ENTRY', 'ACTIVE', 'RECOVERY', 'NONE']);
+    assert.equal(sawLockedYaw, true, 'Slide direction must remain locked (turn_rate = 0)');
+    assert.equal(activePoseOk, true);
+    assert.ok(Math.abs(minHipY - SLIDE_HIP_DROP_Y_M) <= 0.025, `Hip drop must reach ~0.16m, got ${minHipY}`);
+    assert.ok(maxEntryStep < 0.24, `ENTRY hip drop should be fast & smooth, got ${maxEntryStep}`);
+    assert.ok(maxActiveStep < 0.04, `ACTIVE slide hip should stay planted near 0.16m, got ${maxActiveStep}`);
+    assert.ok(maxRecStep < 0.08, `RECOVERY rise must be gradual (no instant stand-up snap), got ${maxRecStep}`);
+    assert.equal(st.hipY, SLIDE_HIP_STAND_Y_M);
+    distances[surface] = st.slideDistanceM;
+  }
+  assert.ok(
+    distances.dry_grass < distances.wet_grass && distances.wet_grass < distances.muddy_grass,
+    `Expected dry < wet < muddy distance, got ${JSON.stringify(distances)}`,
+  );
+
+  // 3) Agility speeds up entry/recovery; initial speed uses current * 1.12 when faster than 6.2
+  const fastLowAgi = createSlideTackleState();
+  startSlideTackle(fastLowAgi, { playerX: 0, playerY: 0, currentSpeedMs: 7.0, dirX: 1, dirY: 0, surface: 'dry_grass', agilityStat: 50 });
+  const fastHighAgi = createSlideTackleState();
+  startSlideTackle(fastHighAgi, { playerX: 0, playerY: 0, currentSpeedMs: 7.0, dirX: 1, dirY: 0, surface: 'dry_grass', agilityStat: 95 });
+  assert.ok(Math.abs(fastLowAgi.initialSpeedMs - 7.0 * 1.12) < 1e-6);
+  assert.ok(fastHighAgi.recoveryDurS < fastLowAgi.recoveryDurS, 'Higher agility should recover faster');
+
+  // 4) 4-substep swept capsule ball-first detection: CLEAN (+hook) vs FOUL (+knockdown) + 0.22s cooldown
+  const cleanSt = createSlideTackleState();
+  startSlideTackle(cleanSt, {
+    playerX: 0, playerY: 0, currentSpeedMs: 5.5, dirX: 1, dirY: 0,
+    surface: 'dry_grass', slideTackleStat: 92, ballX: 1.15, ballY: 0.05,
+  });
+  stepSlideTacklePhysics(cleanSt, dt, 0.2, 0, 1.15, 0.05);
+  cleanSt.phase = 'ACTIVE';
+  cleanSt.hipY = SLIDE_HIP_DROP_Y_M;
+  const cleanRes = resolveSlideTackleSubstepCollisions(cleanSt, {
+    dt,
+    playerX: 0.35, playerY: 0,
+    ballX: 1.25, ballY: 0.05, ballZ: 0, ballVx: 0, ballVy: 0, ballRadiusM: 0.21,
+    opponents: [{ id: 9, x: 1.95, y: 0.08, vx: 0, vy: 0, yawRad: Math.PI }],
+  });
+  assert.equal(cleanRes.outcome, 'CLEAN');
+  assert.equal(cleanRes.hitBall, true);
+  assert.equal(cleanRes.hookedBall, true, 'High SlideTackle stat should hook/trap ball cleanly');
+  assert.equal(cleanSt.postContactCd, SLIDE_POST_CONTACT_COOLDOWN_S);
+
+  // Cooldown suppresses immediate double-hit
+  const dupRes = resolveSlideTackleSubstepCollisions(cleanSt, {
+    dt,
+    playerX: 0.45, playerY: 0,
+    ballX: 1.25, ballY: 0.05, ballZ: 0, ballVx: 0, ballVy: 0, ballRadiusM: 0.21,
+    opponents: [{ id: 9, x: 1.35, y: 0.05, vx: 0, vy: 0, yawRad: Math.PI }],
+  });
+  assert.equal(dupRes.outcome, 'NONE');
+
+  // Opponent leg hit before ball -> FOUL + knockdown impulse
+  const foulSt = createSlideTackleState();
+  startSlideTackle(foulSt, {
+    playerX: 0, playerY: 0, currentSpeedMs: 6.0, dirX: 1, dirY: 0,
+    surface: 'dry_grass', slideTackleStat: 70, ballX: 3.5, ballY: 0,
+  });
+  stepSlideTacklePhysics(foulSt, dt, 0.2, 0, 3.5, 0);
+  foulSt.phase = 'ACTIVE';
+  foulSt.hipY = SLIDE_HIP_DROP_Y_M;
+  const foulRes = resolveSlideTackleSubstepCollisions(foulSt, {
+    dt,
+    playerX: 0.45, playerY: 0,
+    ballX: 3.5, ballY: 0, ballZ: 0, ballVx: 0, ballVy: 0, ballRadiusM: 0.21,
+    opponents: [{ id: 10, x: 1.25, y: 0.06, vx: 0, vy: 0, yawRad: Math.PI }],
+  });
+  assert.equal(foulRes.outcome, 'FOUL');
+  assert.equal(foulRes.hitOpponent, true);
+  assert.equal(foulRes.hitBall, false);
+  assert.ok(Math.hypot(foulRes.opponentKnockVx, foulRes.opponentKnockVy) > 2.0);
+});
+
+test('r17 lob ballistic solver matches ballPhys landing distance closely across gravScale and range', () => {
+  for (const gravScale of [0.76, 1.0, 1.18]) {
+    for (const dist of [180, 360, 580, 820]) {
+      const sol = solveLobBallisticLaunch(dist, 'C', 999, gravScale, 0.55, 0);
+      const b: BallPhysicsState = {
+        x: 300,
+        y: 500,
+        z: 0,
+        vx: sol.flatSpd,
+        vy: 0,
+        vz: sol.vz,
+        spin: 0,
+        dip: 0,
+        knk: 0,
+        kt: 0,
+        backspin: 0.55,
+      };
+      let prevX = b.x;
+      let prevZ = b.z;
+      let landedX = b.x;
+      let hitGround = false;
+      for (let i = 0; i < 420; i++) {
+        prevX = b.x;
+        prevZ = b.z;
+        ballPhys(b, 1 / 60, gravScale);
+        if (i > 4 && b.z <= 0) {
+          const frac = prevZ > 0 ? prevZ / Math.max(0.0001, prevZ - b.z) : 1;
+          landedX = prevX + (b.x - prevX) * frac;
+          hitGround = true;
+          break;
+        }
+      }
+      assert.equal(hitGround, true, `Lob dist=${dist} grav=${gravScale} must land`);
+      const err = Math.abs(landedX - (300 + dist));
+      assert.ok(
+        err <= 4,
+        `Lob landing error too large for dist=${dist} grav=${gravScale}: got ${err.toFixed(2)}px (landed ${(landedX - 300).toFixed(2)})`,
+      );
+    }
+  }
+});
+
+test('r17 GK skeletal arms articulate dynamically with animT and ball elevation even outside Beta', () => {
+  const makeFakeNode = () => {
+    const node = {
+      position: { x: 0, y: 0, z: 0, set(x: number, y: number, z: number) { node.position.x = x; node.position.y = y; node.position.z = z; } },
+      rotation: { x: 0, y: 0, z: 0, set(x: number, y: number, z: number) { node.rotation.x = x; node.rotation.y = y; node.rotation.z = z; } },
+    };
+    return node;
+  };
+  const rig = {
+    hipPivot: makeFakeNode(), pelvisGroup: makeFakeNode(), torsoPivot: makeFakeNode(), neckPivot: makeFakeNode(),
+    hipL: makeFakeNode(), kneeL: makeFakeNode(), bootL: makeFakeNode(),
+    hipR: makeFakeNode(), kneeR: makeFakeNode(), bootR: makeFakeNode(),
+    shoulderL: makeFakeNode(), elbowL: makeFakeNode(),
+    shoulderR: makeFakeNode(), elbowR: makeFakeNode(),
+  } as unknown as Parameters<typeof evaluateGKAnim>[0];
+
+  const st = createGKAnimState();
+  for (let i = 0; i < 25; i++) {
+    evaluateGKAnim(rig, st, {
+      dt: 1 / 60, animT: i * 0.05, vx: 0, vy: 0, facAng: 0, hasBall: false,
+      ballX: 460, ballY: 500, ballZ: 8, posX: 40, posY: 500, posZ: 0, state: 0,
+      motionMatching: false, motionWarping: false, footLocking: false,
+    });
+  }
+  const lowBallShLZ = st.shLZ;
+  const lowBallElbL = st.elbL;
+  const lowBallShLX = st.shLX;
+
+  for (let i = 0; i < 45; i++) {
+    evaluateGKAnim(rig, st, {
+      dt: 1 / 60, animT: 1.25 + i * 0.04, vx: 0, vy: 0, facAng: 0, hasBall: false,
+      ballX: 380, ballY: 420, ballZ: 120, posX: 40, posY: 500, posZ: 0, state: 0,
+      motionMatching: false, motionWarping: false, footLocking: false,
+    });
+  }
+  const armDelta =
+    Math.abs(st.shLZ - lowBallShLZ) +
+    Math.abs(st.elbL - lowBallElbL) +
+    Math.abs(st.shLX - lowBallShLX);
+  assert.ok(armDelta > 0.08, `Expected lively GK skeletal arm articulation, got total delta=${armDelta.toFixed(4)}`);
+});
+
+test('r17 expanded commentary vocabulary and vercel.json API/PWA exclusions', async () => {
+  const goalSet = new Set<string>();
+  const shotSet = new Set<string>();
+  const stealSet = new Set<string>();
+  const crossSet = new Set<string>();
+  for (let seed = 0; seed < 24; seed++) {
+    goalSet.add(buildCommentarySpec('goal', { player: 'Rafa', team: 'Indonesia' }, seed).text);
+    shotSet.add(buildCommentarySpec('shot', { player: 'Marselino' }, seed).text);
+    stealSet.add(buildCommentarySpec('steal', { player: 'Idzes' }, seed).text);
+    crossSet.add(buildCommentarySpec('cross_pass', { player: 'Verdonk' }, seed).text);
+  }
+  assert.ok(goalSet.size >= 8, `Expected expanded goal vocabulary (>=8), got ${goalSet.size}`);
+  assert.ok(shotSet.size >= 6, `Expected expanded shot vocabulary (>=6), got ${shotSet.size}`);
+  assert.ok(stealSet.size >= 4, `Expected expanded steal vocabulary (>=4), got ${stealSet.size}`);
+  assert.ok(crossSet.size >= 4, `Expected expanded cross vocabulary (>=4), got ${crossSet.size}`);
+
+  const { readFileSync } = await import('node:fs');
+  const vc = JSON.parse(readFileSync('vercel.json', 'utf8')) as { rewrites: Array<{ source: string; destination: string }> };
+  const rule = vc.rewrites[0]?.source || '';
+  const re = new RegExp(`^${rule}$`);
+  assert.equal(re.test('/api/commentary/tts-pack'), false, 'vercel.json must NOT rewrite /api/* to index.html');
+  assert.equal(re.test('/api/health'), false, 'vercel.json must NOT rewrite /api/health to index.html');
+  assert.equal(re.test('/manifest.webmanifest'), false, 'vercel.json must NOT rewrite manifest.webmanifest');
+  assert.equal(re.test('/sw.js'), false, 'vercel.json must NOT rewrite sw.js');
+  assert.equal(re.test('/pwa-512x512.png'), false, 'vercel.json must NOT rewrite PWA icons');
+  assert.equal(re.test('/match'), true, 'SPA routes should still rewrite to index.html');
+});
+
+test('r18 adaptive, predictable lob pass across SI Beta & Classic (monotonic distance, receiver speed adaptation, stride arrival, GK uncorrupted)', () => {
+  // 1) Monotonic distance scaling (no flat hang-time floor for short/medium lobs in SI Beta 0.76x or Classic)
+  for (const gs of [0.76, 1.0, 1.18]) {
+    const s180 = solveLobBallisticLaunch(180, 'C', 999, gs, 0.55, 2.2);
+    const s360 = solveLobBallisticLaunch(360, 'C', 999, gs, 0.55, 2.2);
+    const s600 = solveLobBallisticLaunch(600, 'C', 999, gs, 0.55, 2.2);
+    assert.ok(s180.flightTime < s360.flightTime - 0.10, `g=${gs} expected T(180) < T(360)-0.10, got ${s180.flightTime.toFixed(3)} vs ${s360.flightTime.toFixed(3)}`);
+    assert.ok(s360.flightTime < s600.flightTime - 0.10, `g=${gs} expected T(360) < T(600)-0.10, got ${s360.flightTime.toFixed(3)} vs ${s600.flightTime.toFixed(3)}`);
+
+    // Receiver speed adaptation: sprinting away or checking short delivers a crisper, firmer loft
+    const staticSol = solveLobBallisticLaunch(420, 'C', 999, gs, 0.55, 2.2, 0, 0);
+    const sprintSol = solveLobBallisticLaunch(420, 'C', 999, gs, 0.55, 2.2, 260, 260);
+    const checkSol = solveLobBallisticLaunch(420, 'C', 999, gs, 0.55, 2.2, 180, -180);
+    assert.ok(sprintSol.flightTime < staticSol.flightTime, `g=${gs} sprint-away lob should be firmer than static (${sprintSol.flightTime.toFixed(3)} vs ${staticSol.flightTime.toFixed(3)})`);
+    assert.ok(checkSol.flightTime < staticSol.flightTime, `g=${gs} checking-short lob should be firmer than static (${checkSol.flightTime.toFixed(3)} vs ${staticSol.flightTime.toFixed(3)})`);
+  }
+
+  // 2) Full planSmartPass + ballPhys simulation for stationary, jogging, sprinting forward, & lateral runners
+  const cases = [
+    { label: 'stationary', x: 640, y: 400, vx: 0, vy: 0, ix: 1, iy: 0 },
+    { label: 'jogging', x: 620, y: 360, vx: 120, vy: 30, ix: 1, iy: -0.1 },
+    { label: 'sprint-forward', x: 560, y: 330, vx: 260, vy: 0, ix: 1, iy: -0.2 },
+    { label: 'lateral-cross', x: 660, y: 260, vx: 40, vy: 190, ix: 1, iy: -0.35 },
+    { label: 'winger-cut-in', x: 620, y: 95, vx: 80, vy: 185, ix: 1, iy: -0.6 },
+  ];
+  for (const gs of [0.76, 1.0, 1.18]) {
+    for (const c of cases) {
+      const passer = makeActor({ id: 1, tm: 0, ix: 2, x: 260, y: 400, fac: 0, pas: 85 });
+      const mate = makeActor({ id: 2, tm: 0, ix: 3, x: c.x, y: c.y, vx: c.vx, vy: c.vy, fac: Math.atan2(c.vy, c.vx || 1) });
+      const plan = planSmartPass(passer, 260, 400, c.ix, c.iy, 'C', 1, [passer, mate], null, 0, {
+        gravScale: gs, backspin: 0.55, z0: 2.2,
+      });
+      const b: BallPhysicsState = {
+        x: 260, y: 400, z: 2.2, vx: plan.vx, vy: plan.vy, vz: plan.vz,
+        spin: plan.spin, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+      };
+      let ticks = 0;
+      while (ticks < 240) {
+        ballPhys(b, 1 / 60, gs);
+        ticks++;
+        if (b.z <= 0) break;
+      }
+      const flightT = ticks / 60;
+      const landErr = Math.hypot(b.x - plan.predX, b.y - plan.predY);
+      const mateAtLandX = mate.x + mate.vx * flightT;
+      const mateAtLandY = mate.y + mate.vy * flightT;
+      const strideErr = Math.hypot(b.x - mateAtLandX, b.y - mateAtLandY);
+      assert.ok(landErr <= 5.0, `g=${gs} ${c.label}: landing error ${landErr.toFixed(2)}px > 5px`);
+      assert.ok(strideErr <= 16.0, `g=${gs} ${c.label}: runner stride error ${strideErr.toFixed(2)}px > 16px (flightT=${flightT.toFixed(3)}s)`);
+    }
+  }
+
+  // 3) GK solved lob trajectory must NOT be corrupted by the ground clearance vx clamp
+  for (const gs of [0.76, 1.0]) {
+    const gk = makeActor({ id: 0, tm: 0, ix: 0, x: 75, y: 400, fac: 0, pas: 80 });
+    const wideCb = makeActor({ id: 2, tm: 0, ix: 1, x: 240, y: 120, vx: 0, vy: 0, fac: 0 });
+    const plan = planSmartPass(gk, 75, 400, 0.5, -0.85, 'C', 1, [gk, wideCb], null, 0, {
+      gravScale: gs, backspin: 0.55, z0: 2.2,
+    });
+    const b: BallPhysicsState = {
+      x: 75, y: 400, z: 2.2, vx: plan.vx, vy: plan.vy, vz: plan.vz,
+      spin: plan.spin, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+    };
+    let ticks = 0;
+    while (ticks < 240) {
+      ballPhys(b, 1 / 60, gs);
+      ticks++;
+      if (b.z <= 0) break;
+    }
+    const gkErr = Math.hypot(b.x - plan.predX, b.y - plan.predY);
+    assert.ok(gkErr <= 5.0, `g=${gs} GK wide lob was corrupted! error=${gkErr.toFixed(2)}px`);
+  }
+});
+
+test('r19 adaptive lob height dynamically clears opponents standing in front without hurting clear-lane speed or accuracy', () => {
+  // 1) Dead-center blockers at close, medium, and deep corridor positions must be cleared (z >= 58px > 56.25px ceiling)
+  const blockerScenarios = [
+    { label: 'close55-d380', passX: 260, mateX: 640, mateVx: 0, blkX: 315 },
+    { label: 'front85-d380', passX: 260, mateX: 640, mateVx: 0, blkX: 345 },
+    { label: 'mid130-d380', passX: 260, mateX: 640, mateVx: 0, blkX: 390 },
+    { label: 'short-d180-b80', passX: 260, mateX: 440, mateVx: 0, blkX: 340 },
+    { label: 'sprint-b95', passX: 260, mateX: 540, mateVx: 220, blkX: 355 },
+  ];
+  for (const gs of [0.76, 1.0, 1.18]) {
+    for (const sc of blockerScenarios) {
+      const passer = makeActor({ id: 1, tm: 0, ix: 2, x: sc.passX, y: 400, fac: 0, pas: 84 });
+      const mate = makeActor({ id: 2, tm: 0, ix: 3, x: sc.mateX, y: 400, vx: sc.mateVx, vy: 0, fac: 0 });
+      const blocker = makeActor({ id: 9, tm: 1, ix: 2, x: sc.blkX, y: 400 });
+      const plan = planSmartPass(passer, sc.passX, 400, 1, 0, 'C', 1, [passer, mate, blocker], null, 0, {
+        gravScale: gs, backspin: 0.55, z0: 2.2,
+      });
+      const b: BallPhysicsState = {
+        x: sc.passX, y: 400, z: 2.2, vx: plan.vx, vy: plan.vy, vz: plan.vz,
+        spin: plan.spin, backspin: 0.55, dip: 0, knk: 0, kt: 0,
+      };
+      let zAtBlk = 0;
+      let bestDx = 999;
+      let ticks = 0;
+      while (ticks < 240) {
+        ballPhys(b, 1 / 60, gs);
+        ticks++;
+        const dx = Math.abs(b.x - blocker.x);
+        if (dx < bestDx) { bestDx = dx; zAtBlk = b.z; }
+        if (b.z <= 0) break;
+      }
+      const flightT = ticks / 60;
+      const landErr = Math.hypot(b.x - plan.predX, b.y - plan.predY);
+      const strideErr = Math.hypot(b.x - (mate.x + mate.vx * flightT), b.y - mate.y);
+      assert.ok(zAtBlk >= 58, `g=${gs} ${sc.label}: expected z@${blocker.x} >= 58px to clear opponent body/head, got ${zAtBlk.toFixed(1)}px`);
+      assert.ok(landErr <= 5.0, `g=${gs} ${sc.label}: landing error ${landErr.toFixed(2)}px > 5px`);
+      assert.ok(strideErr <= 16.0, `g=${gs} ${sc.label}: stride error ${strideErr.toFixed(2)}px > 16px`);
+    }
+  }
+
+  // 2) An opponent far off the pass lane must NOT inflate the lob height
+  const passer = makeActor({ id: 1, tm: 0, ix: 2, x: 260, y: 400, fac: 0, pas: 84 });
+  const mate = makeActor({ id: 2, tm: 0, ix: 3, x: 640, y: 400, vx: 0, vy: 0, fac: 0 });
+  const farOpp = makeActor({ id: 9, tm: 1, ix: 2, x: 345, y: 520 });
+  const openPlan = planSmartPass(passer, 260, 400, 1, 0, 'C', 1, [passer, mate], null, 0, {
+    gravScale: 0.76, backspin: 0.55, z0: 2.2,
+  });
+  const sidePlan = planSmartPass(passer, 260, 400, 1, 0, 'C', 1, [passer, mate, farOpp], null, 0, {
+    gravScale: 0.76, backspin: 0.55, z0: 2.2,
+  });
+  assert.ok(Math.abs(sidePlan.vz - openPlan.vz) < 1e-3, `Off-lane opponent should not inflate lob vz (${sidePlan.vz.toFixed(2)} vs ${openPlan.vz.toFixed(2)})`);
+});
 
 

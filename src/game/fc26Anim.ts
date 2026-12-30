@@ -59,7 +59,6 @@ const SOFT_KNEE_START_M = L_TOTAL * 0.90;      // 0.765 m (90%)
 const MAX_SOFT_REACH_M = L_TOTAL * 0.969;      // 0.824 m (96.9% -> never hyper-extends!)
 const MIN_LEG_REACH_M = 0.24;
 const WS = 0.04;
-const BALL_DEADZONE_M = 0.06;                  // ignore micro lateral/distance jitter < 0.06 m
 
 export type FC26ClipId =
   | 'IDLE_READY'
@@ -193,6 +192,17 @@ export interface FC26ExtraContext {
   ballLocalX: number;
   ballLocalY: number;
   ballLocalZ: number;
+  dribbleFoot?: 1 | -1;
+  dribbleIkWeight?: number;
+  dribbleSurface?: 'toe' | 'instep' | 'inside' | 'outside' | 'sole' | 'heel';
+  dribbleFootLocalX?: number;
+  dribbleFootLocalY?: number;
+  dribbleFootLocalZ?: number;
+  dribblePitchOff?: number;
+  dribbleRollOff?: number;
+  dribbleYawOff?: number;
+  dribbleFollowThrough01?: number;
+  incomingPassApproach?: boolean;
 }
 
 export interface FC26PlayerAnimState {
@@ -213,6 +223,11 @@ export interface FC26PlayerAnimState {
   soleDragBlend: number;
   soleDrag: FC26SoleDragState;
   feet: [FootState, FootState];
+  dribbleFootBlend: [number, number];
+  dribbleLastTarget: [
+    { x: number; y: number; z: number; pitch: number; roll: number; yaw: number },
+    { x: number; y: number; z: number; pitch: number; roll: number; yaw: number },
+  ];
   kick: FC26KickState;
   hipY: number;
   hipRoll: number;
@@ -316,6 +331,11 @@ export function createFC26AnimState(): FC26PlayerAnimState {
     prevHasBall: false, pelvisShiftZ: 0, backpedalBlend: 0, soleDragBlend: 0,
     soleDrag: makeSoleDragState(),
     feet: [makeFoot(), makeFoot()],
+    dribbleFootBlend: [0, 0],
+    dribbleLastTarget: [
+      { x: 0.05, y: SOLE_OFFSET_M, z: -0.13, pitch: 0, roll: 0, yaw: 0 },
+      { x: -0.05, y: SOLE_OFFSET_M, z: 0.13, pitch: 0, roll: 0, yaw: 0 },
+    ],
     kick: makeKickState(),
     hipY: HUMAN_RIG_PROPORTIONS.hipHeightM - 0.032,
     hipRoll: 0, pelvisYaw: 0, pelvisPitch: 0, torsoPitch: 0.04, torsoRoll: 0, spineYaw: 0,
@@ -337,6 +357,10 @@ export function resetFC26AnimState(st: FC26PlayerAnimState, wxPos: number, wzPos
   st.prevVxMs = 0; st.prevVzMs = 0; st.prevFac = fac;
   st.yawRate = 0; st.matchTimer = 0; st.clipIdx = 0; st.touchGlanceT = 0;
   st.pelvisShiftZ = 0; st.backpedalBlend = 0; st.soleDragBlend = 0;
+  st.dribbleFootBlend[0] = 0;
+  st.dribbleFootBlend[1] = 0;
+  st.dribbleLastTarget[0] = { x: 0.05, y: SOLE_OFFSET_M, z: -0.13, pitch: 0, roll: 0, yaw: 0 };
+  st.dribbleLastTarget[1] = { x: -0.05, y: SOLE_OFFSET_M, z: 0.13, pitch: 0, roll: 0, yaw: 0 };
   resetSoleDragState(st.soleDrag);
   resetKickState(st.kick);
 
@@ -542,8 +566,9 @@ export function evaluateFC26KickWarp(
 
   if (isCharging) {
     const tCock = clamp(chargeT, 0.08, 1.0);
-    const tHipRZ = isToe ? -0.26 * tCock : -(0.38 + 0.90 * tCock);
-    const tKneeRZ = isToe ? -0.45 * tCock : -(0.52 + 1.18 * tCock);
+    // Compact athletic backswing: hip ~13–31° back, knee ~22–52° bent (natural footballer wind-up)
+    const tHipRZ = isToe ? -0.18 * tCock : -(0.20 + 0.34 * tCock);
+    const tKneeRZ = isToe ? -0.32 * tCock : -(0.34 + 0.56 * tCock);
     const tBootRZ = contactPitch * (0.45 + 0.55 * tCock);
     const tPelYaw = -0.10 - 0.18 * tCock;
     const tSpiYaw = -0.18 - 0.32 * tCock;
@@ -721,7 +746,7 @@ export function evaluateFC26Anim(
   st.prevWx = wxPos; st.prevWz = wzPos;
   st.prevVxMs = vxMs; st.prevVzMs = vzMs; st.prevFac = inp.facAng;
 
-  // === DEADZONE (0.06 m) FILTERED BALL POSITION (cuts raw tether jitter completely!) ===
+  // === SMOOTHLY FILTERED BALL POSITION (eliminates quantized deadzone snaps!) ===
   const sd = st.soleDrag;
   if (sd.cooldownT > 0) sd.cooldownT = Math.max(0, sd.cooldownT - dt);
   if (extra) {
@@ -730,12 +755,8 @@ export function evaluateFC26Anim(
       sd.filtBallLocZ = extra.ballLocalZ;
       sd.filtInit = true;
     } else {
-      if (Math.abs(extra.ballLocalX - sd.filtBallLocX) >= BALL_DEADZONE_M) {
-        sd.filtBallLocX = extra.ballLocalX;
-      }
-      if (Math.abs(extra.ballLocalZ - sd.filtBallLocZ) >= BALL_DEADZONE_M) {
-        sd.filtBallLocZ = extra.ballLocalZ;
-      }
+      sd.filtBallLocX = expLerp(sd.filtBallLocX, extra.ballLocalX, 18, dt);
+      sd.filtBallLocZ = expLerp(sd.filtBallLocZ, extra.ballLocalZ, 18, dt);
     }
   }
 
@@ -891,11 +912,12 @@ export function evaluateFC26Anim(
     sd.ballPullSpeedMs = 0;
   }
 
-  // Dynamic CoM drop (exact 0.06 m during Backpedal Sole-Drag!)
+  // Dynamic CoM drop (exact 0.06 m during Backpedal Sole-Drag, gentle cushion during pass trap!)
   const turnDrop = clamp(Math.abs(st.yawRate) * 0.015, 0, 0.055);
   const brakeDrop = isBraking ? clamp((-aFwdMs2 - 3.5) * 0.008, 0, 0.045) : 0;
   const soleDrop = Math.max(0, 0.06 * st.soleDragBlend);
-  const dynamicComDrop = Math.max(soleDrop, turnDrop + brakeDrop) + (inp.shielding ? 0.065 : 0) + (inp.isCh ? 0.04 : 0);
+  const trapDrop = extra && extra.trapT > 0 ? clamp(extra.trapT / 0.22, 0, 1) * 0.04 : 0;
+  const dynamicComDrop = Math.max(soleDrop, turnDrop + brakeDrop) + trapDrop + (inp.shielding ? 0.065 : 0) + (inp.isCh ? 0.04 : 0);
 
   let baseHipY =
     HUMAN_RIG_PROPORTIONS.hipHeightM -
@@ -1071,7 +1093,67 @@ export function evaluateFC26Anim(
     }
   }
 
-  const clampedDropHipY = Math.max(baseHipY - 0.13, minReqHipY);
+  // Flowing Touch–Roll–Touch & Pass-Trap foot reach overlay (smooth per-leg blend so alternating feet never snap!)
+  const overlayEligible =
+    grounded &&
+    !soleDragActiveNow &&
+    !isActionOverride &&
+    !isSkill &&
+    Boolean(
+      extra &&
+      (inp.hasBall || extra.trapT > 0 || extra.incomingPassApproach) &&
+      (speedMs >= 0.28 || extra.trapT > 0.02 || extra.incomingPassApproach) &&
+      extra.dribbleFoot !== undefined &&
+      (extra.dribbleIkWeight ?? 0) > 0.02 &&
+      extra.dribbleFootLocalX !== undefined &&
+      extra.dribbleFootLocalY !== undefined &&
+      extra.dribbleFootLocalZ !== undefined,
+    );
+
+  const activeDfIdx = overlayEligible && extra ? (extra.dribbleFoot! < 0 ? 0 : 1) : -1;
+
+  for (const i of [0, 1] as const) {
+    const socketZ = i === 0 ? HIP_SOCKET_Z_L : HIP_SOCKET_Z_R;
+    let targetW = 0;
+    if (overlayEligible && extra && i === activeDfIdx) {
+      const capW = extra.trapT > 0.02 ? 0.96 : 0.88;
+      targetW = clamp((extra.dribbleIkWeight ?? 0) * (1 - st.soleDragBlend * 0.85), 0, capW);
+      st.dribbleLastTarget[i].x = clamp(extra.dribbleFootLocalX!, -0.46, 0.56);
+      st.dribbleLastTarget[i].y = clamp(extra.dribbleFootLocalY!, SOLE_OFFSET_M, 0.38);
+      st.dribbleLastTarget[i].z = clamp(extra.dribbleFootLocalZ!, socketZ - 0.32, socketZ + 0.32);
+      st.dribbleLastTarget[i].pitch = extra.dribblePitchOff ?? 0;
+      st.dribbleLastTarget[i].roll = extra.dribbleRollOff ?? 0;
+      st.dribbleLastTarget[i].yaw = extra.dribbleYawOff ?? 0;
+    }
+    const rate = targetW > st.dribbleFootBlend[i]
+      ? ((extra?.trapT ?? 0) > 0.02 ? 24 : 16)
+      : 12;
+    st.dribbleFootBlend[i] = expLerp(st.dribbleFootBlend[i], targetW, rate, dt);
+
+    const w = st.dribbleFootBlend[i];
+    if (w > 0.008) {
+      const pose = st.dribbleLastTarget[i];
+      footTargetLocX[i] += (pose.x - footTargetLocX[i]) * w;
+      footTargetLocY[i] += (pose.y - footTargetLocY[i]) * w;
+      footTargetLocZ[i] += (pose.z - footTargetLocZ[i]) * w;
+      footPitchOff[i] += (pose.pitch - footPitchOff[i]) * w;
+      footRollOff[i] += (pose.roll - footRollOff[i]) * w;
+      footYawOff[i] += (pose.yaw - footYawOff[i]) * w;
+
+      if (w > 0.28) {
+        st.feet[i].locked = false;
+        st.feet[i].inStance = false;
+      }
+      const horizSq = footTargetLocX[i] * footTargetLocX[i] + (footTargetLocZ[i] - socketZ) * (footTargetLocZ[i] - socketZ);
+      const maxVert = Math.sqrt(Math.max(0.09, MAX_SOFT_REACH_M * MAX_SOFT_REACH_M - horizSq));
+      const reqHipY = footTargetLocY[i] - HIP_SOCKET_Y_OFFSET + maxVert;
+      if (reqHipY < minReqHipY) minReqHipY = reqHipY;
+    }
+  }
+
+  const maxDribW = Math.max(st.dribbleFootBlend[0], st.dribbleFootBlend[1]);
+  const hipDropCap = maxDribW > 0.2 ? 0.10 : 0.13;
+  const clampedDropHipY = Math.max(baseHipY - hipDropCap, minReqHipY);
   st.hipY = expLerp(st.hipY, clampedDropHipY, 16, dt);
 
   // Pelvis weight shift: exact -0.05 m over left plant foot during Sole-Drag!
@@ -1139,23 +1221,24 @@ export function evaluateFC26Anim(
     const ikL = solveTwoBoneLegIK(footTargetLocX[0], footTargetLocY[0], footTargetLocZ[0], hipSockY, HIP_SOCKET_Z_L + st.pelvisShiftZ * 0.5, footPitchOff[0]);
     const smoothBack = st.backpedalBlend > 0.25 || soleDragActiveNow;
     const pinL = dt > 0 && st.feet[0].inStance && allowFullFootLock && !smoothBack;
-    const rL = smoothBack ? 32 : 22;
-    st.hipLX = pinL ? ikL.hipX : expLerp(st.hipLX, ikL.hipX, rL, dt);
-    st.hipLZ = pinL ? ikL.hipZ : expLerp(st.hipLZ, ikL.hipZ, rL, dt);
-    st.kneeLZ = pinL ? ikL.kneeZ : expLerp(st.kneeLZ, ikL.kneeZ, rL, dt);
+    // Fast smooth tracking on planted stance (rate=48) instead of 1-frame discrete snap
+    const rL = pinL ? 48 : smoothBack ? 32 : 24;
+    st.hipLX = expLerp(st.hipLX, ikL.hipX, rL, dt);
+    st.hipLZ = expLerp(st.hipLZ, ikL.hipZ, rL, dt);
+    st.kneeLZ = expLerp(st.kneeLZ, ikL.kneeZ, rL, dt);
     st.footRollL = expLerp(st.footRollL, ikL.bootX + footRollOff[0], 24, dt);
     st.footYawL = expLerp(st.footYawL, footYawOff[0], 22, dt);
-    st.footPitchL = pinL ? ikL.bootZ : expLerp(st.footPitchL, ikL.bootZ, rL, dt);
+    st.footPitchL = expLerp(st.footPitchL, ikL.bootZ, rL, dt);
 
     const ikR = solveTwoBoneLegIK(footTargetLocX[1], footTargetLocY[1], footTargetLocZ[1], hipSockY, HIP_SOCKET_Z_R + st.pelvisShiftZ * 0.5, footPitchOff[1]);
     const pinR = dt > 0 && st.feet[1].inStance && allowFullFootLock && !smoothBack;
-    const rR = soleDragActiveNow ? 36 : smoothBack ? 32 : 22;
-    st.hipRX = pinR ? ikR.hipX : expLerp(st.hipRX, ikR.hipX, rR, dt);
-    st.hipRZ = pinR ? ikR.hipZ : expLerp(st.hipRZ, ikR.hipZ, rR, dt);
-    st.kneeRZ = pinR ? ikR.kneeZ : expLerp(st.kneeRZ, ikR.kneeZ, rR, dt);
+    const rR = pinR ? 48 : soleDragActiveNow ? 36 : smoothBack ? 32 : 24;
+    st.hipRX = expLerp(st.hipRX, ikR.hipX, rR, dt);
+    st.hipRZ = expLerp(st.hipRZ, ikR.hipZ, rR, dt);
+    st.kneeRZ = expLerp(st.kneeRZ, ikR.kneeZ, rR, dt);
     st.footRollR = expLerp(st.footRollR, ikR.bootX + footRollOff[1], 24, dt);
     st.footYawR = expLerp(st.footYawR, footYawOff[1], 22, dt);
-    st.footPitchR = pinR ? ikR.bootZ : expLerp(st.footPitchR, ikR.bootZ, rR, dt);
+    st.footPitchR = expLerp(st.footPitchR, ikR.bootZ, rR, dt);
   } else {
     const amp = (0.14 + 0.68 * mvS) * (clip.id === 'JOCKEY_LEFT' || clip.id === 'JOCKEY_RIGHT' ? 0.5 : 1);
     const kneeDrive = 0.16 + 0.85 * mvS;

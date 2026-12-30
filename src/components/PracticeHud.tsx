@@ -52,7 +52,7 @@ export function PracticeHud({
         <button
           type="button"
           onClick={onResetBall}
-          title="Reset Bola (R)"
+          title="Reset Ball (R)"
           className="clip-tag min-h-[36px] flex items-center gap-1 bg-emerald-500/22 hover:bg-emerald-400 border border-emerald-400/55 text-emerald-200 hover:text-[#04130d] px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors"
         >
           <RotateCcw className="w-3.5 h-3.5" />
@@ -70,7 +70,7 @@ export function PracticeHud({
         <div className="modal-scroll overflow-y-auto max-h-[68dvh] w-[280px] sm:w-[300px] clip-broadcast bg-[#070d16]/96 border border-white/18 p-3.5 flex flex-col gap-3 text-xs shadow-[0_16px_42px_rgba(0,0,0,0.72)]">
           {/* Quick 1-Tap Formation Presets */}
           <div className="flex flex-col gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preset Cepat</span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Quick Presets</span>
             <div className="grid grid-cols-5 gap-1">
               {PRESETS.map((pr) => {
                 const active = cfg.teammates === pr.teammates && cfg.opponents === pr.opponents && cfg.useGk === pr.useGk;
@@ -96,12 +96,12 @@ export function PracticeHud({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between bg-[#0d1828] border border-white/12 px-2.5 py-1.5">
               <span className="flex items-center gap-1.5 font-bold text-emerald-300">
-                <Users className="w-3.5 h-3.5" /> Rekan Tim
+                <Users className="w-3.5 h-3.5" /> Teammates
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  aria-label="Kurangi rekan"
+                  aria-label="Remove teammate"
                   disabled={cfg.teammates <= 0}
                   onClick={() => onChangeCfg({ teammates: Math.max(0, cfg.teammates - 1) })}
                   className="w-8 h-8 flex items-center justify-center bg-[#060c15] hover:bg-emerald-500/25 disabled:opacity-35 border border-white/20 text-white cursor-pointer"
@@ -113,7 +113,7 @@ export function PracticeHud({
                 </span>
                 <button
                   type="button"
-                  aria-label="Tambah rekan"
+                  aria-label="Add teammate"
                   disabled={cfg.teammates >= 6}
                   onClick={() => onChangeCfg({ teammates: Math.min(6, cfg.teammates + 1) })}
                   className="w-8 h-8 flex items-center justify-center bg-[#060c15] hover:bg-emerald-500/25 disabled:opacity-35 border border-white/20 text-white cursor-pointer"
@@ -125,12 +125,12 @@ export function PracticeHud({
 
             <div className="flex items-center justify-between bg-[#0d1828] border border-white/12 px-2.5 py-1.5">
               <span className="flex items-center gap-1.5 font-bold text-rose-300">
-                <Shield className="w-3.5 h-3.5" /> Tim Lawan
+                <Shield className="w-3.5 h-3.5" /> Opponents
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  aria-label="Kurangi lawan"
+                  aria-label="Remove opponent"
                   disabled={cfg.opponents <= 0}
                   onClick={() => onChangeCfg({ opponents: Math.max(0, cfg.opponents - 1) })}
                   className="w-8 h-8 flex items-center justify-center bg-[#060c15] hover:bg-rose-500/25 disabled:opacity-35 border border-white/20 text-white cursor-pointer"
@@ -142,7 +142,7 @@ export function PracticeHud({
                 </span>
                 <button
                   type="button"
-                  aria-label="Tambah lawan"
+                  aria-label="Add opponent"
                   disabled={cfg.opponents >= 7}
                   onClick={() => onChangeCfg({ opponents: Math.min(7, cfg.opponents + 1) })}
                   className="w-8 h-8 flex items-center justify-center bg-[#060c15] hover:bg-rose-500/25 disabled:opacity-35 border border-white/20 text-white cursor-pointer"
@@ -162,7 +162,7 @@ export function PracticeHud({
                 : 'bg-[#0d1828] border-white/12 text-slate-300'
             }`}
           >
-            <span className="text-[11px] font-bold">Kiper Lawan (GK)</span>
+            <span className="text-[11px] font-bold">Opponent Goalkeeper (GK)</span>
             <span className="font-display font-extrabold text-sm tracking-wider">
               {cfg.useGk ? 'ON' : 'OFF'}
             </span>
@@ -170,7 +170,7 @@ export function PracticeHud({
 
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              <Target className="w-3 h-3" /> Posisi Latihan
+              <Target className="w-3 h-3" /> Drill Spot
             </span>
             <div className="grid grid-cols-4 gap-1.5">
               {([['center', 'Mid'], ['box', 'Box'], ['wing', 'Wing'], ['long', 'Long']] as Array<[PracticeSpot, string]>).map(([id, lbl]) => (

@@ -256,7 +256,7 @@ export function TouchControls({
         onPointerUp={(e) => { if (stickPidRef.current !== e.pointerId) return; e.preventDefault(); resetStick(); }}
         onPointerCancel={(e) => { if (stickPidRef.current !== e.pointerId) return; e.preventDefault(); resetStick(); }}
         onLostPointerCapture={(e) => { if (stickPidRef.current !== e.pointerId) return; resetStick(); }}
-        className="pointer-events-auto touch-none fixed left-0 bottom-[max(0px,env(safe-area-inset-bottom))] w-[38vw] max-w-[330px] h-[58vh] max-h-[360px]"
+        className="pointer-events-auto touch-none fixed left-[max(0px,env(safe-area-inset-left))] bottom-[max(0px,env(safe-area-inset-bottom))] w-[40vw] max-w-[158px] sm:w-[38vw] sm:max-w-[330px] h-[52vh] sm:h-[58vh] max-h-[360px]"
       >
         <div
           ref={ringRef}
@@ -280,7 +280,7 @@ export function TouchControls({
       {/* Right Ergonomic Non-Overlapping Pad */}
       <div
         data-testid="touch-actions"
-        className="pointer-events-auto touch-none fixed right-2.5 sm:right-4 bottom-[max(12px,env(safe-area-inset-bottom))] w-[228px] h-[196px]"
+        className="pointer-events-auto touch-none fixed right-[max(10px,env(safe-area-inset-right))] sm:right-[max(16px,env(safe-area-inset-right))] bottom-[max(12px,env(safe-area-inset-bottom))] w-[228px] h-[196px] origin-bottom-right max-[429px]:scale-[0.86]"
       >
         {/* Mobile Legends-style Drag-to-Cancel Shoot / Skill (X) */}
         <div

@@ -74,26 +74,26 @@ export function OnlineLobbyModal({
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-3 sm:p-4">
       <div className="animate-modal-in clip-broadcast w-full max-w-2xl max-h-[92dvh] flex flex-col bg-[#08101c]/96 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.72)] overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#0d1828]">
-          <div className="flex items-center gap-2.5">
-            <Wifi className="w-5 h-5 text-emerald-400" />
-            <h2 className="font-display italic font-extrabold text-2xl tracking-wider text-white uppercase">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 bg-[#0d1828]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Wifi className="w-5 h-5 text-emerald-400 shrink-0" />
+            <h2 className="font-display italic font-extrabold text-xl sm:text-2xl tracking-wider text-white uppercase truncate">
               Multiplayer · 1v1
             </h2>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {net.ping > 0 && (
               <span className="font-display text-sm font-bold text-emerald-300 tabular-nums">
                 {net.ping}ms
               </span>
             )}
-            <button type="button" onClick={onClose} aria-label="Close multiplayer" className="p-1.5 text-slate-400 hover:text-white cursor-pointer">
+            <button type="button" onClick={onClose} aria-label="Close multiplayer" className="min-h-[40px] min-w-[40px] flex items-center justify-center p-1.5 text-slate-400 hover:text-white cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <div className="modal-scroll overflow-y-auto p-5 sm:p-6 flex flex-col gap-4">
+        <div className="modal-scroll overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
           <div className={`px-4 py-2.5 border text-sm font-medium flex items-center justify-between gap-2 ${
             net.status === 'connected' ? 'bg-emerald-500/12 border-emerald-400/40 text-emerald-200'
               : net.status === 'error' ? 'bg-rose-500/12 border-rose-400/40 text-rose-200'
@@ -123,7 +123,7 @@ export function OnlineLobbyModal({
                     Local (LAN)
                   </div>
                   <p className="text-[11px] text-slate-300/85 mt-0.5 leading-snug">
-                    1 Wi-Fi / LAN · 60Hz super halus, delay minimal &amp; hemat internet.
+                    Same Wi-Fi / LAN · Ultra-smooth 60 Hz, low latency &amp; minimal data.
                   </p>
                 </button>
                 <button
@@ -139,30 +139,30 @@ export function OnlineLobbyModal({
                     Global (Internet)
                   </div>
                   <p className="text-[11px] text-slate-300/85 mt-0.5 leading-snug">
-                    Beda jaringan / jarak jauh · P2P TURN + Adaptive Relay.
+                    Different networks / remote · P2P TURN + Adaptive Relay.
                   </p>
                 </button>
               </div>
 
-              <div className="bg-[#0d1828] border border-white/10 px-4 py-2.5 flex items-center justify-between gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 shrink-0">Nama Kamu</span>
+              <div className="bg-[#0d1828] border border-white/10 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 shrink-0">Your Name</span>
                 <input
                   type="text" maxLength={16} value={playerName}
                   onChange={(e) => setPlayerName(e.target.value)} placeholder="Player"
-                  className="w-48 bg-[#060c15] border border-white/20 focus:border-emerald-400 outline-none px-2.5 py-1.5 text-sm font-bold text-white"
+                  className="w-full sm:w-48 min-h-[40px] bg-[#060c15] border border-white/20 focus:border-emerald-400 outline-none px-2.5 py-1.5 text-sm font-bold text-white"
                 />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-[#0d1828] border border-white/10 p-4 flex flex-col gap-3">
                   <div className="flex items-center justify-between">
-                    <span className="font-display font-bold text-lg tracking-wider text-white uppercase">Buat Server 1v1</span>
+                    <span className="font-display font-bold text-lg tracking-wider text-white uppercase">Create 1v1 Server</span>
                     <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-emerald-400/20 text-emerald-300 border border-emerald-400/35">
                       {scope === 'local' ? 'LOCAL LAN' : 'GLOBAL'}
                     </span>
                   </div>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Nama Server / Room</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Server / Room Name</span>
                     <input
                       type="text" data-testid="mp-server-name-input" maxLength={24} value={roomName}
                       onChange={(e) => setRoomName(e.target.value)} placeholder="Match Room"
@@ -170,12 +170,12 @@ export function OnlineLobbyModal({
                     />
                   </label>
                   <div className="text-xs text-slate-300">
-                    Tim (Wajib Beda): <strong style={{ color: home.primary }}>{home.code}</strong> vs{' '}
+                    Teams (Must Differ): <strong style={{ color: home.primary }}>{home.code}</strong> vs{' '}
                     <strong style={{ color: away.primary }}>{away.code}</strong>
                   </div>
                   <button
                     type="button" onClick={() => onCreateRoom(scope, roomName, playerName)}
-                    className="clip-tag mt-auto bg-emerald-400 hover:bg-emerald-300 text-[#04130d] font-display font-extrabold text-lg tracking-wider uppercase py-2.5 transition-colors cursor-pointer"
+                    className="clip-tag mt-auto min-h-[44px] bg-emerald-400 hover:bg-emerald-300 text-[#04130d] font-display font-extrabold text-lg tracking-wider uppercase py-2.5 transition-colors cursor-pointer"
                   >
                     Create {scope === 'local' ? 'Local' : 'Global'} Room
                   </button>
@@ -193,7 +193,7 @@ export function OnlineLobbyModal({
                   <button
                     type="button" disabled={joinCode.length !== 5}
                     onClick={() => onJoinRoom(joinCode, scope, playerName)}
-                    className="clip-tag mt-auto bg-white/15 hover:bg-emerald-400 hover:text-[#04130d] disabled:opacity-40 disabled:pointer-events-none text-white font-display font-extrabold text-lg tracking-wider uppercase py-2.5 transition-colors cursor-pointer"
+                    className="clip-tag mt-auto min-h-[44px] bg-white/15 hover:bg-emerald-400 hover:text-[#04130d] disabled:opacity-40 disabled:pointer-events-none text-white font-display font-extrabold text-lg tracking-wider uppercase py-2.5 transition-colors cursor-pointer"
                   >
                     Join 1v1
                   </button>
@@ -212,7 +212,7 @@ export function OnlineLobbyModal({
                 </div>
                 {scopedRooms.length === 0 ? (
                   <div className="border border-dashed border-white/12 p-4 text-center text-xs text-slate-400">
-                    Belum ada server {scope === 'local' ? 'Local' : 'Global'} aktif. Buat server baru di atas atau masukkan kode room.
+                    No active {scope === 'local' ? 'Local' : 'Global'} servers yet. Create a new server above or enter a room code.
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1.5">
@@ -259,9 +259,9 @@ export function OnlineLobbyModal({
                 </div>
 
                 {net.role === 'host' ? (
-                  <div className="flex flex-col gap-1.5 items-end">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Pilih Tim 1v1 (Wajib Berbeda)</span>
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-col gap-1.5 items-start sm:items-end w-full sm:w-auto">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Select 1v1 Teams (Must Differ)</span>
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                       <select
                         aria-label="Host team" value={hId}
                         onChange={(e) => {
@@ -269,7 +269,7 @@ export function OnlineLobbyModal({
                           const nextA = nextH === safeAId ? (nextH + 1) % teams.length : safeAId;
                           onChangeTeams(nextH, nextA, net.roomName);
                         }}
-                        className="bg-[#060c15] border border-white/20 px-2 py-1 text-xs font-bold text-white"
+                        className="min-h-[40px] flex-1 sm:flex-none bg-[#060c15] border border-white/20 px-2 py-1 text-xs font-bold text-white"
                       >
                         {teams.map((t) => <option key={t.id} value={t.id}>{t.code} · {t.name}</option>)}
                       </select>
@@ -278,10 +278,10 @@ export function OnlineLobbyModal({
                         aria-label="Guest team" value={safeAId}
                         onChange={(e) => {
                           const nextA = Number(e.target.value);
-                          if (nextA === hId) { onToast('Tim Host & Guest tidak boleh sama!', 'warn'); return; }
+                          if (nextA === hId) { onToast('Host & Guest teams must be different!', 'warn'); return; }
                           onChangeTeams(hId, nextA, net.roomName);
                         }}
-                        className="bg-[#060c15] border border-white/20 px-2 py-1 text-xs font-bold text-white"
+                        className="min-h-[40px] flex-1 sm:flex-none bg-[#060c15] border border-white/20 px-2 py-1 text-xs font-bold text-white"
                       >
                         {teams.map((t) => <option key={t.id} value={t.id} disabled={t.id === hId}>{t.code} · {t.name}{t.id === hId ? ' (Host)' : ''}</option>)}
                       </select>
@@ -290,7 +290,7 @@ export function OnlineLobbyModal({
                 ) : (
                   <div className="flex items-center gap-1.5 text-xs text-amber-300/90 bg-amber-500/10 border border-amber-400/30 px-3 py-1.5">
                     <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Tim &amp; Settings diatur oleh Host</span>
+                    <span>Teams &amp; Settings controlled by Host</span>
                   </div>
                 )}
               </div>
@@ -305,10 +305,10 @@ export function OnlineLobbyModal({
                         <span className="w-2.5 h-6 shrink-0" style={{ backgroundColor: SLOT_COLORS_CSS[s.slot % SLOT_COLORS_CSS.length] }} />
                         <div className="flex flex-col">
                           <span className="text-sm font-bold text-white">
-                            {s.slot === 0 ? 'HOST' : 'GUEST'} · {s.connected ? s.label : 'Menunggu lawan...'}
-                            {isMe && <span className="ml-1.5 text-[10px] uppercase text-emerald-400">(Kamu)</span>}
+                            {s.slot === 0 ? 'HOST' : 'GUEST'} · {s.connected ? s.label : 'Waiting for opponent...'}
+                            {isMe && <span className="ml-1.5 text-[10px] uppercase text-emerald-400">(You)</span>}
                           </span>
-                          <span className="text-[11px] text-slate-400">Tim: <strong style={{ color: tm.primary }}>{tm.code} · {tm.name}</strong></span>
+                          <span className="text-[11px] text-slate-400">Team: <strong style={{ color: tm.primary }}>{tm.code} · {tm.name}</strong></span>
                         </div>
                       </div>
                       <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-white/8 text-slate-300">{s.slot === 0 ? 'HOME' : 'AWAY'}</span>
@@ -317,14 +317,14 @@ export function OnlineLobbyModal({
                 })}
               </div>
 
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
                 <span className="text-xs text-slate-400">
                   {net.role === 'host'
-                    ? canStart ? 'Lawan siap! Tekan Start Match 1v1.' : 'Menunggu 1 pemain join untuk mulai 1v1.'
-                    : 'Menunggu Host memulai pertandingan & mengatur settings...'}
+                    ? canStart ? 'Opponent ready! Press Start Match to begin 1v1.' : 'Waiting for 1 player to join 1v1...'
+                    : 'Waiting for Host to configure settings & start the match...'}
                 </span>
                 {net.role === 'host' && (
-                  <button type="button" disabled={!canStart} onClick={onStartMatch} className="clip-tag flex items-center gap-2 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:pointer-events-none text-[#04130d] px-6 py-2.5 font-display italic font-extrabold text-xl tracking-wider uppercase cursor-pointer">
+                  <button type="button" disabled={!canStart} onClick={onStartMatch} className="clip-tag min-h-[44px] w-full sm:w-auto flex items-center justify-center gap-2 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:pointer-events-none text-[#04130d] px-6 py-2.5 font-display italic font-extrabold text-xl tracking-wider uppercase cursor-pointer">
                     <Play className="w-4 h-4 fill-current" />
                     Start Match
                   </button>

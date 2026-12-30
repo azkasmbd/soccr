@@ -129,6 +129,7 @@ export interface GameConfig {
   betaSiFootLock: boolean;
   betaSiMotionMatch: boolean;
   betaSiIK: boolean;
+  betaSiTouchRollTouch: boolean;
   markerOpacity: number;
   trailOpacity: number;
   betaGfxEnabled: boolean;
@@ -193,6 +194,9 @@ export interface HudSnapshot {
     round: number;
   };
   possessionTeam: number;
+  carrierName?: string;
+  carrierTeam?: number;
+  activePlayerSpeedKmh?: number;
   sidesSwapped: boolean;
   matchReport?: import('./matchStats').MatchReportSummary;
 }
@@ -256,7 +260,7 @@ export const C = {
   pl: {
     r: 16,
     spd: 206,
-    sprint: 1.48,
+    sprint: 1.66,
     acc: 1280,
     revMult: 1.38,
     damp: 0.908,
@@ -410,6 +414,7 @@ export const DEFAULT_CONFIG: GameConfig = {
   betaSiFootLock: true,
   betaSiMotionMatch: true,
   betaSiIK: true,
+  betaSiTouchRollTouch: true,
   markerOpacity: 0.16,
   trailOpacity: 0.14,
   betaGfxEnabled: false,
@@ -436,12 +441,21 @@ export const DEFAULT_CONFIG: GameConfig = {
  * - MANUAL : proportional ratio -> gravity (y) = clamp(speed (x) * ballRatio, 0.70, 1.80)
  */
 export const BALL_SPEED_SHIFT = 0.30; // shifted range: 1.30 physical displays as 1.00 normal
+export const SI_BETA_AUTO_BALL_SPEED_UI = 0.80;
+export const SI_BETA_AUTO_BALL_GRAVITY = 0.76;
 
 export function normalizeBallConfig(
   cfg: Partial<GameConfig>,
 ): { ballPhysMode: BallPhysMode; ballSpeed: number; ballSpeedUi: number; ballGravity: number; ballRatio: number } {
   const clampR = (v: unknown, lo: number, hi: number, fb: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+  if (cfg.betaSiPhysics === true) {
+    const ballSpeedUi = SI_BETA_AUTO_BALL_SPEED_UI;
+    const ballSpeed = Math.round((ballSpeedUi + BALL_SPEED_SHIFT) * 100) / 100;
+    const ballGravity = SI_BETA_AUTO_BALL_GRAVITY;
+    const ballRatio = Math.round((ballGravity / ballSpeedUi) * 100) / 100;
+    return { ballPhysMode: 'auto', ballSpeed, ballSpeedUi, ballGravity, ballRatio };
+  }
   const ballPhysMode: BallPhysMode = cfg.ballPhysMode === 'manual' ? 'manual' : 'auto';
   const ballSpeedUi = ballPhysMode === 'auto' ? 1.0 : clampR(cfg.ballSpeed, 0.50, 1.50, 1.0);
   const ballRatio = clampR(cfg.ballRatio, 0.60, 1.50, 1.0);
@@ -485,11 +499,15 @@ export function normalizeSiPhysicsConfig(
 
 export function normalizeSiAnimConfig(
   cfg: Partial<GameConfig>,
-): { betaSiFootLock: boolean; betaSiMotionMatch: boolean; betaSiIK: boolean } {
+): { betaSiFootLock: boolean; betaSiMotionMatch: boolean; betaSiIK: boolean; betaSiTouchRollTouch: boolean } {
   return {
     betaSiFootLock: typeof cfg.betaSiFootLock === 'boolean' ? cfg.betaSiFootLock : DEFAULT_CONFIG.betaSiFootLock,
     betaSiMotionMatch: typeof cfg.betaSiMotionMatch === 'boolean' ? cfg.betaSiMotionMatch : DEFAULT_CONFIG.betaSiMotionMatch,
     betaSiIK: typeof cfg.betaSiIK === 'boolean' ? cfg.betaSiIK : DEFAULT_CONFIG.betaSiIK,
+    betaSiTouchRollTouch:
+      typeof cfg.betaSiTouchRollTouch === 'boolean'
+        ? cfg.betaSiTouchRollTouch
+        : DEFAULT_CONFIG.betaSiTouchRollTouch,
   };
 }
 

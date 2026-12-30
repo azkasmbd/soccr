@@ -32,6 +32,8 @@ export interface PlayerVisualRig {
   bootR: THREE.Group;
   cardMesh: THREE.Mesh;
   shadowMesh: THREE.Mesh;
+  footShadowL: THREE.Mesh;
+  footShadowR: THREE.Mesh;
   ringMesh: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
   chevMesh: THREE.Mesh;
@@ -49,7 +51,10 @@ export interface SharedCharacterAssets {
   thighGeo: THREE.BufferGeometry;
   kneeCapGeo: THREE.BufferGeometry;
   shinGeo: THREE.BufferGeometry;
+  ankleGeo: THREE.BufferGeometry;
   bootBaseGeo: THREE.BufferGeometry;
+  bootToeGeo: THREE.BufferGeometry;
+  bootHeelGeo: THREE.BufferGeometry;
   bootSoleGeo: THREE.BufferGeometry;
   shoulderCapGeo: THREE.BufferGeometry;
   upperArmGeo: THREE.BufferGeometry;
@@ -70,6 +75,7 @@ export interface SharedCharacterAssets {
   hairBandGeo: THREE.BufferGeometry;
   cardGeo: THREE.BufferGeometry;
   shadowGeo: THREE.BufferGeometry;
+  footShadowGeo: THREE.BufferGeometry;
   ringGeo: THREE.BufferGeometry;
   chevGeo: THREE.BufferGeometry;
   blobMat: THREE.MeshBasicMaterial;
@@ -238,11 +244,17 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   ];
   const shinGeo = new THREE.LatheGeometry(shinPts, 10);
 
-  // Sleek tapered athletic football cleat (heel at x=-0.04, toe at x=+0.19)
-  const bootBaseGeo = new THREE.BoxGeometry(0.24, 0.066, 0.092);
-  bootBaseGeo.translate(0.058, -0.025, 0);
-  const bootSoleGeo = new THREE.BoxGeometry(0.248, 0.02, 0.096);
-  bootSoleGeo.translate(0.058, -0.064, 0);
+  // Articulated ankle collar + readable football cleat (heel counter, midfoot, tapered toe box, studded sole)
+  const ankleGeo = new THREE.SphereGeometry(0.042, 8, 6);
+  ankleGeo.scale(1.05, 0.92, 0.88);
+  const bootBaseGeo = new THREE.BoxGeometry(0.155, 0.056, 0.088);
+  bootBaseGeo.translate(0.036, -0.028, 0);
+  const bootToeGeo = new THREE.BoxGeometry(0.105, 0.040, 0.080);
+  bootToeGeo.translate(0.145, -0.036, 0);
+  const bootHeelGeo = new THREE.BoxGeometry(0.068, 0.068, 0.086);
+  bootHeelGeo.translate(-0.038, -0.018, 0);
+  const bootSoleGeo = new THREE.BoxGeometry(0.258, 0.018, 0.094);
+  bootSoleGeo.translate(0.064, -0.063, 0);
 
   // Proportional shoulder deltoid cap + upper arm (0.29m) + muscular forearm (0.25m)
   const shoulderCapGeo = new THREE.SphereGeometry(0.058, 9, 7);
@@ -332,6 +344,9 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   const shadowGeo = new THREE.PlaneGeometry(1.35, 1.35);
   shadowGeo.rotateX(-Math.PI / 2);
 
+  const footShadowGeo = new THREE.PlaneGeometry(0.38, 0.24);
+  footShadowGeo.rotateX(-Math.PI / 2);
+
   const ringGeo = new THREE.RingGeometry(0.64, 0.84, 28);
   ringGeo.rotateX(-Math.PI / 2);
 
@@ -355,7 +370,10 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
     thighGeo,
     kneeCapGeo,
     shinGeo,
+    ankleGeo,
     bootBaseGeo,
+    bootToeGeo,
+    bootHeelGeo,
     bootSoleGeo,
     shoulderCapGeo,
     upperArmGeo,
@@ -376,6 +394,7 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
     hairBandGeo,
     cardGeo,
     shadowGeo,
+    footShadowGeo,
     ringGeo,
     chevGeo,
     blobMat,
@@ -392,7 +411,10 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
         thighGeo,
         kneeCapGeo,
         shinGeo,
+        ankleGeo,
         bootBaseGeo,
+        bootToeGeo,
+        bootHeelGeo,
         bootSoleGeo,
         shoulderCapGeo,
         upperArmGeo,
@@ -413,6 +435,7 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
         hairBandGeo,
         cardGeo,
         shadowGeo,
+        footShadowGeo,
         ringGeo,
         chevGeo,
       ].forEach((g) => g.dispose());
@@ -512,9 +535,12 @@ export function buildPlayerRig(
 
     const boot = new THREE.Group();
     boot.position.set(0, -HUMAN_RIG_PROPORTIONS.shinLengthM, 0);
+    const ankleJoint = new THREE.Mesh(assets.ankleGeo, sockMat);
     const bootUpper = new THREE.Mesh(assets.bootBaseGeo, assets.bootMat);
+    const bootToe = new THREE.Mesh(assets.bootToeGeo, assets.bootMat);
+    const bootHeel = new THREE.Mesh(assets.bootHeelGeo, assets.soleMat);
     const bootSole = new THREE.Mesh(assets.bootSoleGeo, assets.soleMat);
-    boot.add(bootUpper, bootSole);
+    boot.add(ankleJoint, bootUpper, bootToe, bootHeel, bootSole);
     knee.add(boot);
 
     pelvisGroup.add(hip);
@@ -621,6 +647,12 @@ export function buildPlayerRig(
   shadowMesh.position.y = 0.025;
   scene.add(shadowMesh);
 
+  const footShadowL = new THREE.Mesh(assets.footShadowGeo, assets.blobMat);
+  footShadowL.position.y = 0.028;
+  const footShadowR = new THREE.Mesh(assets.footShadowGeo, assets.blobMat);
+  footShadowR.position.y = 0.028;
+  scene.add(footShadowL, footShadowR);
+
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0x34d399,
     side: THREE.DoubleSide,
@@ -656,6 +688,8 @@ export function buildPlayerRig(
     bootR: legR.boot,
     cardMesh,
     shadowMesh,
+    footShadowL,
+    footShadowR,
     ringMesh,
     ringMat,
     chevMesh,

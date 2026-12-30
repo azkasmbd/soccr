@@ -847,7 +847,7 @@ export class MultiplayerClient {
       if (room.peers.has(1)) {
         this.mqttPublish(topicRoomRes(room.code, fromId), {
           type: 'room:error',
-          message: 'Room 1v1 sudah penuh',
+          message: '1v1 room is full',
           to: fromId,
         });
         return;
@@ -1369,7 +1369,7 @@ export class MultiplayerClient {
         if (attemptId === this.cloudJoinAttemptId && this.state.role === 'none') {
           this.clearJoinTimersAndProbes();
           this.state.status = 'error';
-          this.state.message = `Room "${code}" tidak ditemukan atau Host offline`;
+          this.state.message = `Room "${code}" not found or Host is offline`;
           this.callbacks.onToast(this.state.message, 'err');
           this.emit();
         }
@@ -1458,7 +1458,9 @@ export class MultiplayerClient {
 
   sendSnapshot(snap: Record<string, unknown>, forceNow = false): void {
     if (this.transport === 'local-ws') {
-      this.sendLocalRaw({ type: 'game:snap', ...snap });
+      if (forceNow || !this.ws || this.ws.bufferedAmount < 24 * 1024) {
+        this.sendLocalRaw({ type: 'game:snap', ...snap });
+      }
       return;
     }
 
@@ -1485,7 +1487,7 @@ export class MultiplayerClient {
     if (needMqttFallback) {
       const now = performance.now();
       const brokerUrl = CLOUD_MQTT_BROKERS[this.activeBrokerIdx]?.url || '';
-      const minIntervalMs = brokerUrl.includes('emqx') ? 60 : 20;
+      const minIntervalMs = brokerUrl.includes('emqx') ? 35 : 22;
       if (forceNow || now - this.cloudSnapLastMs >= minIntervalMs) {
         if (forceNow || !this.mqttWs || this.mqttWs.bufferedAmount < 24 * 1024) {
           this.cloudSnapLastMs = now;

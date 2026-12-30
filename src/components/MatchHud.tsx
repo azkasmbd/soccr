@@ -43,7 +43,7 @@ export function MatchHud({
   const showRadar = !showPen && hud.mode !== 'DEMO';
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-5 select-none">
+    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-5 pt-[max(10px,env(safe-area-inset-top))] pl-[max(10px,env(safe-area-inset-left))] pr-[max(10px,env(safe-area-inset-right))] pb-[max(10px,env(safe-area-inset-bottom))] select-none">
       {/* Celebratory Goal Vignette Flash (compositor-only opacity) */}
       {hud.goalBig && (
         <div
@@ -56,9 +56,10 @@ export function MatchHud({
       )}
       {/* Top Row: Broadcast Scorebug + Quick Icon Controls */}
       <div className="flex items-start justify-between gap-2">
-        {/* Top-Left Broadcast Scorebug */}
+        {/* Top-Left Broadcast Scorebug + Active Ball Carrier */}
         <div className="flex flex-col gap-1.5 min-w-0">
-          <div className="clip-broadcast flex items-stretch bg-[#060c15]/92 border border-white/18 shadow-[0_10px_30px_rgba(0,0,0,0.58)] overflow-hidden">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="clip-broadcast flex items-stretch bg-[#060c15]/92 border border-white/18 shadow-[0_10px_30px_rgba(0,0,0,0.58)] overflow-hidden">
             {/* Home Strip */}
             <div className="w-1.5 shrink-0" style={{ backgroundColor: hud.homePrimary }} />
             <div
@@ -137,6 +138,61 @@ export function MatchHud({
               )}
             </div>
           </div>
+          {!showPen && hud.mode !== 'DEMO' && hud.carrierName && (
+            <div
+              data-testid="hud-carrier-name"
+              className="clip-tag flex items-center bg-[#060c15]/88 border border-white/16 shadow-[0_8px_22px_rgba(0,0,0,0.46)] overflow-hidden max-w-[165px] sm:max-w-[210px]"
+            >
+              <span
+                className="w-1.5 self-stretch shrink-0"
+                style={{
+                  backgroundColor:
+                    hud.carrierTeam === 0
+                      ? hud.homePrimary
+                      : hud.carrierTeam === 1
+                        ? hud.awayPrimary
+                        : '#94a3b8',
+                }}
+              />
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-white shrink-0 shadow-[0_0_6px_rgba(255,255,255,0.65)]" />
+                <span className="font-display font-bold text-xs sm:text-sm tracking-wider text-white uppercase truncate leading-none">
+                  {hud.carrierName}
+                </span>
+              </div>
+            </div>
+          )}
+          </div>
+          {showTouch && !showPen && hud.mode !== 'DEMO' && typeof hud.activePlayerSpeedKmh === 'number' && !hud.isReplay && (
+            <div
+              data-testid="hud-player-speed-mobile"
+              className="clip-tag inline-flex items-center gap-1.5 bg-[#060c15]/84 border border-white/14 px-2 py-1 self-start shadow-[0_6px_16px_rgba(0,0,0,0.42)]"
+            >
+              <span className="text-[9px] font-display font-bold tracking-[0.14em] text-slate-400 uppercase leading-none">
+                SPD
+              </span>
+              <span className="font-display font-extrabold text-xs text-white tabular-nums leading-none min-w-[28px] text-right">
+                {hud.activePlayerSpeedKmh.toFixed(1)}
+              </span>
+              <span className="text-[8px] font-bold tracking-wider text-slate-400 uppercase leading-none">
+                km/h
+              </span>
+              <span className="w-10 h-1 bg-white/12 overflow-hidden">
+                <span
+                  className="block h-full transition-[width] duration-75"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, (hud.activePlayerSpeedKmh / 37) * 100))}%`,
+                    backgroundColor:
+                      hud.activePlayerSpeedKmh >= 30
+                        ? '#fbbf24'
+                        : hud.activePlayerSpeedKmh >= 20
+                          ? '#34d399'
+                          : '#38bdf8',
+                  }}
+                />
+              </span>
+            </div>
+          )}
 
           {/* Penalty Shootout Pip Bar */}
           {showPen && (
@@ -205,7 +261,7 @@ export function MatchHud({
             type="button"
             onClick={onCycleCam}
             title={`Camera: ${hud.camPreset} (C)`}
-            className="clip-tag flex items-center gap-1 bg-[#070d16]/86 hover:bg-white/15 border border-white/15 px-2 sm:px-2.5 py-1.5 text-xs font-bold text-slate-100 cursor-pointer transition-colors"
+            className="clip-tag min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center gap-1 bg-[#070d16]/86 hover:bg-white/15 border border-white/15 px-2 sm:px-2.5 py-1.5 text-xs font-bold text-slate-100 cursor-pointer transition-colors"
           >
             <Camera className="w-3.5 h-3.5 text-emerald-400" />
             <span className="hidden md:inline font-display uppercase tracking-wider text-sm leading-none">
@@ -224,7 +280,7 @@ export function MatchHud({
             type="button"
             onClick={onToggleMute}
             title={muted ? 'Unmute' : 'Mute'}
-            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+            className="clip-tag min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
           >
             {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-slate-100" />}
           </button>
@@ -234,7 +290,7 @@ export function MatchHud({
             onClick={onToggleFullscreen}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
             title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+            className="clip-tag min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-emerald-400" /> : <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />}
           </button>
@@ -242,7 +298,7 @@ export function MatchHud({
             type="button"
             onClick={onTogglePause}
             title="Pause (Esc)"
-            className="clip-tag flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
+            className="clip-tag min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center bg-[#070d16]/86 hover:bg-white/15 border border-white/15 p-1.5 sm:p-2 text-slate-100 cursor-pointer transition-colors"
           >
             <Pause className="w-3.5 h-3.5 text-slate-100" />
           </button>
@@ -324,23 +380,57 @@ export function MatchHud({
                 {hud.isNetGuest ? 'Skip (Host)' : 'Skip · M'}
               </button>
             </div>
-          ) : !showTouch ? (
-            <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-              {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
-              {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
-              {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.knockon)} Knock-On · {formatKey(p1Keys.shield)} Shield
+          ) : (
+            <div className="flex flex-col items-start gap-1.5">
+              {!showTouch && !showPen && hud.mode !== 'DEMO' && typeof hud.activePlayerSpeedKmh === 'number' && (
+                <div
+                  data-testid="hud-player-speed"
+                  className="clip-tag inline-flex items-center gap-2 bg-[#060c15]/82 border border-white/14 px-2.5 py-1 shadow-[0_6px_16px_rgba(0,0,0,0.42)]"
+                >
+                  <span className="text-[9px] font-display font-bold tracking-[0.16em] text-slate-400 uppercase leading-none">
+                    SPD
+                  </span>
+                  <span className="font-display font-extrabold text-sm sm:text-base text-white tabular-nums leading-none min-w-[34px] text-right">
+                    {hud.activePlayerSpeedKmh.toFixed(1)}
+                  </span>
+                  <span className="text-[9px] font-bold tracking-wider text-slate-400 uppercase leading-none">
+                    km/h
+                  </span>
+                  <span className="w-12 sm:w-14 h-1 bg-white/12 overflow-hidden">
+                    <span
+                      className="block h-full transition-[width] duration-75"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, (hud.activePlayerSpeedKmh / 37) * 100))}%`,
+                        backgroundColor:
+                          hud.activePlayerSpeedKmh >= 30
+                            ? '#fbbf24'
+                            : hud.activePlayerSpeedKmh >= 20
+                              ? '#34d399'
+                              : '#38bdf8',
+                      }}
+                    />
+                  </span>
+                </div>
+              )}
+              {!showTouch && (
+                <div className="hidden sm:block text-[11px] font-medium tracking-wider text-white/60 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                  {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
+                  {formatKey(p1Keys.chip)} Chip · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+                  {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.knockon)} Knock-On · {formatKey(p1Keys.shield)} Shield
+                </div>
+              )}
             </div>
-          ) : null}
+          )}
         </div>
 
-        {/* Minimalist Real-Time Pitch Radar (top-center compact on Touch so thumbs never cover it; bottom-right on Desktop) */}
+        {/* Minimalist Real-Time Pitch Radar (top-right below HUD buttons on Touch so it never overlaps wrapped carrier badge or thumbs; bottom-right on Desktop) */}
         {showRadar && (
           <aside
             aria-label="Pitch radar"
             data-testid="pitch-radar"
             className={
               showTouch
-                ? 'fixed top-[50px] left-1/2 -translate-x-1/2 bg-[#060c15]/68 border border-white/18 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden'
+                ? 'fixed top-[max(56px,calc(env(safe-area-inset-top)+46px))] right-[max(10px,env(safe-area-inset-right))] bg-[#060c15]/68 border border-white/18 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden'
                 : 'ml-auto shrink-0 bg-[#060c15]/58 border border-white/16 rounded-[3px] shadow-[0_6px_18px_rgba(0,0,0,0.45)] overflow-hidden'
             }
           >
@@ -348,7 +438,7 @@ export function MatchHud({
               ref={onRadarMount}
               className={
                 showTouch
-                  ? 'block w-[96px] h-[60px]'
+                  ? 'block w-[92px] h-[58px] sm:w-[108px] sm:h-[68px]'
                   : 'block w-[124px] h-[78px] sm:w-[164px] sm:h-[102px] md:w-[190px] md:h-[118px]'
               }
             />

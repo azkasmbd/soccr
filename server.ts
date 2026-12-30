@@ -112,8 +112,9 @@ function generateRoomCode(): string {
   return `R${Date.now().toString(36).slice(-4).toUpperCase()}`;
 }
 
-function safeSend(ws: WebSocket, payload: unknown): void {
+function safeSend(ws: WebSocket, payload: unknown, droppable = false): void {
   if (ws.readyState === WebSocket.OPEN) {
+    if (droppable && ws.bufferedAmount > 24 * 1024) return;
     try {
       ws.send(JSON.stringify(payload));
     } catch {
@@ -575,9 +576,11 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
 
   wss.on('connection', (ws) => {
+    const rawSock = (ws as unknown as { _socket?: { setNoDelay?: (v: boolean) => void } })._socket;
+    rawSock?.setNoDelay?.(true);
     safeSend(ws, { type: 'welcome', ts: Date.now() });
 
     ws.on('message', (raw) => {
@@ -726,9 +729,12 @@ async function startServer() {
         return;
       }
 
-      // Host -> Guests authoritative snapshot relay
+      // Host -> Guests authoritative snapshot relay (drop stale frames if socket backlogged)
       if (type === 'game:snap' && meta.slot === 0) {
-        broadcastRoom(room, msg, 0);
+        for (const [slot, client] of room.clients.entries()) {
+          if (slot === 0) continue;
+          safeSend(client.ws, msg, true);
+        }
         return;
       }
 

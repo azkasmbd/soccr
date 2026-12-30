@@ -281,16 +281,16 @@ export function computeProPosture(inp: ProPostureInput, out: ProPosturePose = cr
   } else if (inp.isCh && inp.chargeT > 0.08 && beta) {
     // Active windup / backswing before kick contact: plant left foot firmly, draw kicking right leg back!
     const w = clamp(inp.chargeT / 0.65, 0, 1);
-    const powerScale = inp.kickStyle === 'POWER' ? 1.25 : inp.kickStyle === 'CHIP' ? 0.75 : 1.0;
+    const powerScale = inp.kickStyle === 'POWER' ? 1.12 : inp.kickStyle === 'CHIP' ? 0.75 : 1.0;
     out.plantFootSide = 'L';
-    out.hipLX = 0.10; out.hipLZ = 0.32; out.kneeLX = 0; out.kneeLZ = -0.38;
+    out.hipLX = 0.10; out.hipLZ = 0.26; out.kneeLX = 0; out.kneeLZ = -0.34;
     out.bootLX = -0.04; out.bootLZ = 0.06;
-    out.hipRX = inp.kickStyle === 'FINESSE' ? -0.22 * w : -0.06;
-    out.hipRZ = -0.96 * w * powerScale;
-    out.kneeRX = 0; out.kneeRZ = -1.05 * w;
-    out.bootRX = 0; out.bootRZ = -0.28 * w;
-    out.spineYaw = -0.38 * w;
-    out.torsoRoll = inp.kickStyle === 'FINESSE' ? -0.26 * w : -0.12 * w;
+    out.hipRX = inp.kickStyle === 'FINESSE' ? -0.18 * w : -0.05;
+    out.hipRZ = -0.48 * w * powerScale;
+    out.kneeRX = 0; out.kneeRZ = -0.78 * w;
+    out.bootRX = 0; out.bootRZ = -0.24 * w;
+    out.spineYaw = -0.32 * w;
+    out.torsoRoll = inp.kickStyle === 'FINESSE' ? -0.22 * w : -0.10 * w;
   } else if (inp.kA > 0) {
     // Kick strike & follow-through differentiated by KickStyle
     const k = Math.sin((inp.kA / 0.34) * Math.PI);

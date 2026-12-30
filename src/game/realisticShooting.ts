@@ -877,10 +877,10 @@ export function computeRealisticLocomotionPose(
     const isTriv = inp.rsStyle === 'OUTSIDE_FOOT';
     const plantOff = isTriv ? 0.45 : 0.32;
     out.plantHipZOffsetL = -0.105 - (plantOff - 0.105) * 0.45 * w;
-    out.hipLX = 0.10 * w; out.hipLZ = 0.28 * w; out.kneeLX = 0; out.kneeLZ = -0.34 * w;
-    out.hipRZ = isToe ? 0 : -(isInstep ? 65 : 46) * DEG * w;
-    out.kneeRZ = isToe ? -0.18 : -(isInstep ? 105 : 68) * DEG * w;
-    out.footPitchR = isInstep ? -48 * DEG : isToe ? -8 * DEG : 0;
+    out.hipLX = 0.10 * w; out.hipLZ = 0.24 * w; out.kneeLX = 0; out.kneeLZ = -0.30 * w;
+    out.hipRZ = isToe ? 0 : -(isInstep ? 32 : 24) * DEG * w;
+    out.kneeRZ = isToe ? -0.16 : -(isInstep ? 56 : 42) * DEG * w;
+    out.footPitchR = isInstep ? -34 * DEG : isToe ? -8 * DEG : 0;
     out.footYawR = isTriv ? -38 * DEG * w : 0;
     out.footRollR = isTriv ? 28 * DEG * w : 0;
     out.spineYaw = -REAL_MAX_SPINE_YAW_RAD * w;

@@ -579,6 +579,8 @@ export interface SICharacterStepOptions {
   stancePushFactor?: number;
   /** Harmonize SI sprint/dribble contrast & sprint burst acceleration with match feel. */
   matchSprintFeel?: boolean;
+  /** True when at least one foot is in stance on the turf; false lets airborne stride flight coast ballistically. */
+  stanceGrounded?: boolean;
 }
 
 /**
@@ -607,6 +609,7 @@ export function stepSICharacter(
   const stancePush = clampSI(opts?.stancePushFactor ?? 1.0, 0.80, 1.15);
   const preserveFacing = Boolean(opts?.preserveFacing);
   const matchSprint = Boolean(opts?.matchSprintFeel);
+  const stanceGrounded = opts?.stanceGrounded ?? true;
   const delayS = params.input_response_delay_s * fatigue.reactionDelayMult * delayScale;
 
   // Enqueue input for delayed reaction (Section B)
@@ -668,9 +671,9 @@ export function stepSICharacter(
     const rawDrib = matchSprint
       ? Math.min(params.controlled_dribble_speed_ms, params.sprint_speed_ms * 0.58)
       : params.controlled_dribble_speed_ms;
-    const rawSprintOff = matchSprint ? params.sprint_speed_ms * 1.10 : params.sprint_speed_ms;
+    const rawSprintOff = matchSprint ? params.sprint_speed_ms * 1.24 : params.sprint_speed_ms;
     const rawSprintBall = matchSprint
-      ? params.sprint_speed_ms * 1.06
+      ? params.sprint_speed_ms * 1.19
       : Math.min(params.sprint_speed_ms * 0.90, params.controlled_dribble_speed_ms * 1.24);
     const targetSpeedBase = (hasBall
       ? (sp ? rawSprintBall : rawDrib)
@@ -691,7 +694,9 @@ export function stepSICharacter(
       * tractionBoost
       * airMult;
 
-    if (hasInput && !inAir) {
+    if (!stanceGrounded) {
+      // Ballistic flight phase between footfalls: horizontal momentum carries freely
+    } else if (hasInput && !inAir) {
       // Decompose velocity along desired direction (forward) & perpendicular (lateral drift)
       // so cleats bite firmly into the turf and kill sideways ice-skating on sharp cuts.
       const nX = -inDirY;

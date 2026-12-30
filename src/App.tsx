@@ -12,6 +12,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { SquadEditorModal } from './components/SquadEditorModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { SFX } from './game/audio';
 import { COMMENTATOR, type CommentaryPackProgress } from './game/commentary';
 import { ApexPitchEngine } from './game/engine3d';
 import {
@@ -237,6 +239,22 @@ export default function App() {
     };
     mq.addEventListener?.('change', update);
     return () => mq.removeEventListener?.('change', update);
+  }, []);
+
+  // Unlock Web Audio + speechSynthesis on the very first user gesture (essential for iOS Safari / Android Chrome)
+  useEffect(() => {
+    const unlockOnce = () => {
+      SFX.unlock();
+      COMMENTATOR.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
+    window.addEventListener('click', unlockOnce, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('click', unlockOnce);
+    };
   }, []);
 
   const pushToast = useCallback((msg: string, kind: 'info' | 'warn' | 'err' = 'info') => {
@@ -774,7 +792,7 @@ export default function App() {
           onResume={() => engineRef.current?.togglePause()}
           onSettings={() => {
             if (hud?.mode === 'ONLINE' && net.role === 'guest') {
-              pushToast('Hanya Host yang bisa membuka & mengubah Settings!', 'warn');
+              pushToast('Only the Host can open & change Settings!', 'warn');
               return;
             }
             setModal('settings');
@@ -893,6 +911,8 @@ export default function App() {
           ))}
         </div>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

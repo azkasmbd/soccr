@@ -190,6 +190,36 @@ import {
   type ShotActorLite,
   type ShotAnalysisResult,
 } from './shotIntelligence';
+import {
+  buildPlayerIdleFootLegCapsules,
+  canPlayerKickOwnedBall,
+  canShootBallFromPosition,
+  computePassTrapCushion,
+  IDLE_BALL_FRONT_M,
+  interpolateOwnedBallPolar,
+  orbitBallAroundPlayerToFront,
+  resolveBallCapsulesCollision3D,
+  runZeroLagFootBallTick,
+  shouldAllowPassiveDispossess,
+  SI_ROLLING_MU,
+  type LegFootCapsule3D,
+  type ShoeContactSurface,
+  type Vec3,
+} from './footBallSync';
+import type { QuatXYZW } from './dribbleChoreography';
+import {
+  createSlideTackleState,
+  evaluateSlideTacklePose,
+  mapSurfaceToSlideSurface,
+  resolveSlideTackleSubstepCollisions,
+  SLIDE_HIP_STAND_Y_M,
+  SLIDE_STAMINA_BURST,
+  startSlideTackle,
+  stepSlideTacklePhysics,
+  type SlideBiomechPose,
+  type SlideOpponentTarget,
+  type SlideTackleState,
+} from './slideTackle';
 
 const MAXDT = 0.05;
 const WS = 0.04;
@@ -303,6 +333,10 @@ interface PlayerEnt extends SimpleActor {
   skillExitDy: number;
   skillSlipT: number;
   skCustomPlan: boolean;
+  pFac: number;
+  lastMoveX: number;
+  lastMoveY: number;
+  lastSprint: boolean;
 }
 
 interface InputBuf {
@@ -436,6 +470,42 @@ export class ApexPitchEngine {
   private gkDebugEls: [HTMLDivElement | null, HTMLDivElement | null] = [null, null];
   private _fc26Extra: FC26ExtraContext = { trapT: 0, isSkill: false, isPushed: false, isBackpedalLocked: false, ballLocalX: 0.72, ballLocalY: 0, ballLocalZ: 0 };
   private siBall: SIBallState = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
+  private siDribbleSync: Array<{
+    prevShoe: Vec3 | null;
+    prevIkW: number;
+    contactCd: number;
+    followThroughT: number;
+    touchSeed: number;
+    foot: 1 | -1;
+    surface: ShoeContactSurface;
+    ikWeight: number;
+    localTarget: Vec3;
+    pitchOff: number;
+    rollOff: number;
+    yawOff: number;
+    followThrough01: number;
+    isTrapping: boolean;
+    lastTouchFoot: 1 | -1;
+    rollQuat: QuatXYZW;
+  }> = [];
+  private slideStates: SlideTackleState[] = [];
+  private _slideOppsScratch: SlideOpponentTarget[] = [];
+  private _slidePose: SlideBiomechPose = {
+    hipY: SLIDE_HIP_STAND_Y_M, pelvisPitch: 0, pelvisYaw: 0, hipRoll: 0,
+    torsoPitch: 0, torsoRoll: 0, spineYaw: 0, headYaw: 0, headPitch: 0, headRoll: 0,
+    hipLX: 0, hipLZ: 0, kneeLX: 0, kneeLZ: 0, bootLX: 0, bootLY: 0, bootLZ: 0,
+    hipRX: 0, hipRZ: 0, kneeRX: 0, kneeRZ: 0, bootRX: 0, bootRY: 0, bootRZ: 0,
+    armSpreadL: 0, armSwingL: 0, armYawL: 0, elbowBendL: 0,
+    armSpreadR: 0, armSwingR: 0, armYawR: 0, elbowBendR: 0,
+    tacklingLegIkWeight: 0, trailingKneeFlexRad: 0,
+  };
+  private readonly MAX_SKIDS = 180;
+  private skids = Array.from({ length: 180 }, () => ({
+    a: 0, x: 0, y: 0, ang: 0, l: 0, ml: 12, sx: 0.5, sz: 0.2, c: 0x3b4024,
+  }));
+  private skidCur = 0;
+  private skidMesh!: THREE.InstancedMesh;
+  private _lastSkidsAny = false;
 
   private frameId = 0;
   private disposed = false;
@@ -453,6 +523,14 @@ export class ApexPitchEngine {
   private _eu = new THREE.Euler();
   private _sc = new THREE.Vector3();
   private _cl = new THREE.Color();
+  private _colHeel = new THREE.Vector3();
+  private _colToe = new THREE.Vector3();
+  private _colAnk = new THREE.Vector3();
+  private _colKnee = new THREE.Vector3();
+  private _colHip = new THREE.Vector3();
+  private _colCaps: LegFootCapsule3D[] = [];
+  private _visBallOffX = 0;
+  private _visBallOffZ = 0;
   private _legPose = createLegMotionPose();
   private _rsPose = createRealisticLocomotionPose();
   private _rsInp: RealisticLocomotionInput = {
@@ -646,7 +724,7 @@ export class ApexPitchEngine {
     rpP: false,
     sp: { tp: '', tm: 0, x: HW, y: HH, tk: -1, tmr: 0, ang: 0, cur: 0, ch: 0, rs: 0, aY: 0, aZ: 24, hold: false, elev: 0.5 },
     adv: { a: false, tm: -1, t: 0, fx: 0, fy: 0, oi: -1, sv: 0 },
-    pL: { a: false, rec: -1, tm: -1, sl: -1, tx: 0, ty: 0, t: 0 },
+    pL: { a: false, rec: -1, tm: -1, sl: -1, tx: 0, ty: 0, t: 0, dur: 0, remT: 0, loft: false },
     pen: { tm: 0, kk: [0, 0] as [number, number], rs: [[], []] as [number[], number[]], aY: 0, aZ: 24, ch: 0, hold: true, kC: 0 as number | boolean, t: 0, ph: 'AIM' },
   };
 
@@ -714,6 +792,9 @@ export class ApexPitchEngine {
   private localPrevTC = 0;
   private localPrevCC = 0;
   private localPrevWC = 0;
+  private localPrevSdC = 0;
+  private localPrevSkC = 0;
+  private localPrevKoC = 0;
   private localBallFlyT = 0;
   private localBallVelX = 0;
   private localBallVelY = 0;
@@ -807,6 +888,9 @@ export class ApexPitchEngine {
   private clrPL(): void {
     this.M.pL.a = false;
     this.M.pL.rec = -1;
+    this.M.pL.dur = 0;
+    this.M.pL.remT = 0;
+    this.M.pL.loft = false;
   }
   private clrTr(): void {
     for (let i = 0; i < this.MAXT; i++) this.trail[i].a = 0;
@@ -823,6 +907,14 @@ export class ApexPitchEngine {
     this.pCur = (this.pCur + 1) % this.MAXP;
     p.a = 1; p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz;
     p.l = l; p.ml = l; p.s = sz * WS * 1.4; p.r = Math.random() * 6.28; p.vr = (Math.random() - 0.5) * 14; p.c = c; p.k = k;
+  }
+  private _skidFadeCol = new THREE.Color(0x2d6a36);
+  private emitSkid(x: number, y: number, ang: number, sx: number, sz: number, c: number, lifeS: number): void {
+    const sk = this.skids[this.skidCur];
+    sk.a = 1; sk.x = x; sk.y = y; sk.ang = ang;
+    sk.l = lifeS; sk.ml = Math.max(0.5, lifeS);
+    sk.sx = sx; sk.sz = sz; sk.c = c;
+    this.skidCur = (this.skidCur + 1) % this.MAX_SKIDS;
   }
   private burst(x: number, y: number, z: number, n: number, sp: number, up: number, l: number, sz: number, c: number, k: number): void {
     for (let i = 0; i < n; i++) {
@@ -873,6 +965,7 @@ export class ApexPitchEngine {
         kickStyle: 'NONE', skillType: 'NONE', skillT: 0, gkSaveType: 'NONE', knockOnCd: 0,
         rsStyle: 'NONE', rsKickSide: 1, rsPlantOffM: 0.32, headCd: 0,
         activeSkill: 'NONE', skillDur: 0.46, skillElapsed: 0, skillSide: 1, skillReleased: false, skillExitDx: 1, skillExitDy: 0, skillSlipT: 0, skCustomPlan: false,
+        pFac: tm ? Math.PI : 0, lastMoveX: 0, lastMoveY: 0, lastSprint: false,
       };
     });
     this.syncSIParams();
@@ -888,6 +981,29 @@ export class ApexPitchEngine {
     if (this.siStates.length !== this.pl.length) {
       this.siStates = this.pl.map((p) => createSICharacterState(p.x * SI_M_PER_PX, p.y * SI_M_PER_PX, p.fac));
     }
+    if (this.slideStates.length !== this.pl.length) {
+      this.slideStates = this.pl.map(() => createSlideTackleState());
+    }
+    if (this.siDribbleSync.length !== this.pl.length) {
+      this.siDribbleSync = this.pl.map((p) => ({
+        prevShoe: null,
+        prevIkW: 0,
+        contactCd: 0,
+        followThroughT: 0,
+        touchSeed: 1337 + p.id * 97,
+        foot: (p.id % 5 === 0 ? -1 : 1) as 1 | -1,
+        surface: 'instep' as ShoeContactSurface,
+        ikWeight: 0,
+        localTarget: { x: 0.16, y: 0.10, z: 0.11 },
+        pitchOff: 0,
+        rollOff: 0,
+        yawOff: 0,
+        followThrough01: 0,
+        isTrapping: false,
+        lastTouchFoot: (p.id % 5 === 0 ? -1 : 1) as 1 | -1,
+        rollQuat: { x: 0, y: 0, z: 0, w: 1 },
+      }));
+    }
     if (this.fc26AnimStates.length !== this.pl.length) {
       this.fc26AnimStates = this.pl.map((p) => {
         const st = createFC26AnimState();
@@ -902,6 +1018,18 @@ export class ApexPitchEngine {
       const p = this.pl[i];
       if (p && this.fc26AnimStates[i]) {
         resetFC26AnimState(this.fc26AnimStates[i], wx(p.x), wz(p.y), p.fac);
+      }
+      if (this.siDribbleSync[i]) {
+        const ds = this.siDribbleSync[i];
+        ds.prevShoe = null;
+        ds.prevIkW = 0;
+        ds.contactCd = 0;
+        ds.followThroughT = 0;
+        ds.ikWeight = 0;
+        ds.followThrough01 = 0;
+        ds.isTrapping = false;
+        ds.lastTouchFoot = (p && p.id % 5 === 0 ? -1 : 1) as 1 | -1;
+        ds.rollQuat = { x: 0, y: 0, z: 0, w: 1 };
       }
     }
     resetGKAnimState(this.gkAnimStates[0]);
@@ -995,6 +1123,18 @@ export class ApexPitchEngine {
     for (let i = 0; i < this.MAXP; i++) this.ptMesh.setMatrixAt(i, zeroM);
     this.ptMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.ptMesh);
+
+    const skidGeo = new THREE.PlaneGeometry(1, 1);
+    skidGeo.rotateX(-Math.PI / 2);
+    this.skidMesh = new THREE.InstancedMesh(
+      skidGeo,
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.44, depthWrite: false, side: THREE.DoubleSide }),
+      this.MAX_SKIDS,
+    );
+    this.skidMesh.frustumCulled = false;
+    for (let i = 0; i < this.MAX_SKIDS; i++) this.skidMesh.setMatrixAt(i, zeroM);
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.skidMesh);
 
     this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.46, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), this.MAXT);
     this.trMesh.frustumCulled = false;
@@ -1782,6 +1922,7 @@ export class ApexPitchEngine {
     this.hostSnapIntervalMs = 33.3; this.lastSnapHostSeq = 0;
     this.localIsCh = false; this.localChT = 0; this.localKickLock = 0;
     this.localPrevSh = false; this.localPrevPC = 0; this.localPrevTC = 0; this.localPrevCC = 0; this.localPrevWC = 0;
+    this.localPrevSdC = 0; this.localPrevSkC = 0; this.localPrevKoC = 0;
     this.localBallFlyT = 0; this.localBallVelX = 0; this.localBallVelY = 0;
     for (let i = 0; i < this.PN; i++) { this.pBuf[i].s = 0; this.pBuf[i].pid = -1; }
     for (let i = 0; i < this.IN; i++) this.sBuf[i].v = 0;
@@ -1934,7 +2075,7 @@ export class ApexPitchEngine {
         const f = F231[p.ix];
         p.x = p.tm === 0 ? f.rx * FW : FW - f.rx * FW;
         p.y = f.ry * FH;
-        p.px = p.x; p.py = p.y; p.fac = p.tm === 0 ? 0 : Math.PI;
+        p.px = p.x; p.py = p.y; p.fac = p.tm === 0 ? 0 : Math.PI; p.pFac = p.fac;
       }
     }
     this.M.act[0] = 6; // Team 0 FWD
@@ -1952,7 +2093,7 @@ export class ApexPitchEngine {
     else if (spot === 'wing') { p.x = FW - 320; p.y = HH - 250; p.fac = 0.45; }
     else if (spot === 'long') { p.x = HW + 120; p.y = HH; }
     else { p.x = HW; p.y = HH; }
-    p.px = p.x; p.py = p.y;
+    p.px = p.x; p.py = p.y; p.pFac = p.fac;
     this.bl.x = p.x + Math.cos(p.fac) * 18;
     this.bl.y = p.y + Math.sin(p.fac) * 18;
     this.bl.z = 0; this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
@@ -2001,7 +2142,7 @@ export class ApexPitchEngine {
       } else {
         q.x = HW + 60 + (q.ix % 3) * 28; q.y = HH + (q.tm ? -1 : 1) * (120 + q.ix * 22); q.fac = 0;
       }
-      q.px = q.x; q.py = q.y;
+      q.px = q.x; q.py = q.y; q.pFac = q.fac;
     }
     this.bl.x = FW - PSPOT; this.bl.y = HH; this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
     this.syncEdges();
@@ -2046,7 +2187,8 @@ export class ApexPitchEngine {
       if (p.ix === 6 && p.tm === kt) { tx = HW - d * 28; ty = HH; }
       else if (p.ix === 6) { tx = HW - d * 136; ty = HH; }
       p.x = tx; p.y = ty; p.z = 0; p.px = tx; p.py = ty; p.pz = 0;
-      p.vx = 0; p.vy = 0; p.vz = 0; p.pvx = 0; p.pvy = 0; p.fac = d === 1 ? 0 : Math.PI;
+      p.vx = 0; p.vy = 0; p.vz = 0; p.pvx = 0; p.pvy = 0; p.fac = d === 1 ? 0 : Math.PI; p.pFac = p.fac;
+      p.lastMoveX = 0; p.lastMoveY = 0; p.lastSprint = false;
       p.state = SN; p.sT = 0; p.tCd = 0; p.heelT = 0; p.feintT = 0; p.frz = 0; p.noT = 0; p.parT = 0;
       p.gkR = 0; p.chB = false; p.wall = false; p.isCh = false; p.chT = 0; p.bicT = 0; p.kdT = 0; p.celT = 0;
       p.trapT = 0; p.standTackleT = 0; p.shielding = false; p.kickStyle = 'NONE';
@@ -2065,6 +2207,12 @@ export class ApexPitchEngine {
       this.siStates[i] = createSICharacterState(p.x * SI_M_PER_PX, p.y * SI_M_PER_PX, p.fac);
     }
     this.siBall = createSIBallState(HW * SI_M_PER_PX, HH * SI_M_PER_PX, 0.11);
+    for (let i = 0; i < this.slideStates.length; i++) {
+      this.slideStates[i].phase = 'NONE';
+      this.slideStates[i].phaseT = 0;
+      this.slideStates[i].hipY = SLIDE_HIP_STAND_Y_M;
+      this.slideStates[i].postContactCd = 0;
+    }
     this.clrTr();
     this.defActs();
     this.resetFC26AnimStates();
@@ -2132,7 +2280,7 @@ export class ApexPitchEngine {
     }
 
     if (this.M.mode === 'ONLINE' && this.net.state.role === 'guest') {
-      for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; }
+      for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; p.pFac = p.fac; }
       this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
       if (this.M.bnT > 0) { this.M.bnT -= dt; if (this.M.bnT <= 0) this.M.bn = ''; }
       if (this.M.ph === 'REPLAY') { this.rCur = Math.min(Math.max(0, this.rC - 1), this.rCur + 0.78); return; }
@@ -2145,7 +2293,7 @@ export class ApexPitchEngine {
     if (this.M.ph === 'PAUSED' || this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME') return;
     if (this.M.ph === 'REPLAY') { this.rCur += 0.78; if (this.rCur >= this.rC - 1) this.kickAfter(); return; }
 
-    for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; }
+    for (let i = 0; i < TP; i++) { const p = this.pl[i]; p.px = p.x; p.py = p.y; p.pz = p.z; p.pFac = p.fac; }
     this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = this.bl.z;
     if (this.M.bnT > 0) { this.M.bnT -= dt; if (this.M.bnT <= 0) this.M.bn = ''; }
     if (this.M.tTck[0] > 0) this.M.tTck[0] -= dt;
@@ -2212,6 +2360,7 @@ export class ApexPitchEngine {
     }
     if (this.M.pL.a) {
       this.M.pL.t -= dt;
+      this.M.pL.remT = Math.max(0, this.M.pL.remT - dt);
       if (this.M.pL.t <= 0 || this.bl.ow >= 0) this.clrPL();
     }
 
@@ -2249,8 +2398,18 @@ export class ApexPitchEngine {
     const goalX = FW - this.gXOf(shooter.tm);
     const gBallCfg = normalizeBallConfig(this.cfg);
     const dB = Math.hypot(shooter.x - this.bl.x, shooter.y - this.bl.y);
+    const hasGuideBall = this.bl.ow === shooter.id;
+    if (!canShootBallFromPosition({
+      playerX: shooter.x,
+      playerY: shooter.y,
+      playerFacRad: shooter.fac,
+      ballX: this.bl.x,
+      ballY: this.bl.y,
+      hasBall: hasGuideBall,
+      maxReachPx: hasGuideBall ? C.bl.dCtrl + 22 : C.bl.dCtrl + 32,
+    })) return;
     const isVolley =
-      this.bl.ow !== shooter.id &&
+      !hasGuideBall &&
       this.bl.dt !== shooter.id &&
       shooter.noT <= 0 &&
       dB < C.bl.dCtrl + 32 &&
@@ -2675,11 +2834,26 @@ export class ApexPitchEngine {
 
     const has = this.bl.ow === p.id;
     const dB = Math.hypot(p.x - this.bl.x, p.y - this.bl.y);
-    const free = this.bl.dt !== p.id && p.noT <= 0;
-    const canVol = free && !has && dB < C.bl.dCtrl + 32 && this.bl.z >= C.ct.vMin && this.bl.z <= C.ct.vMax && this.bl.pCd <= 0;
-    const canClr = free && !has && dB < C.bl.dCtrl + 18 && this.bl.ow < 0 && this.bl.z <= 54;
+    const fwdBallPx = (this.bl.x - p.x) * Math.cos(p.fac) + (this.bl.y - p.y) * Math.sin(p.fac);
+    const canShootOwned = canPlayerKickOwnedBall({
+      ownerId: this.bl.ow, playerId: p.id,
+      playerX: p.x, playerY: p.y, playerFacRad: p.fac,
+      ballX: this.bl.x, ballY: this.bl.y,
+      maxReachPx: C.bl.dCtrl + 22, requireInFront: true,
+    }) && canShootBallFromPosition({
+      playerX: p.x, playerY: p.y, playerFacRad: p.fac,
+      ballX: this.bl.x, ballY: this.bl.y, hasBall: true, maxReachPx: C.bl.dCtrl + 22,
+    });
+    const canPassOwned = canPlayerKickOwnedBall({
+      ownerId: this.bl.ow, playerId: p.id,
+      playerX: p.x, playerY: p.y, playerFacRad: p.fac,
+      ballX: this.bl.x, ballY: this.bl.y,
+      maxReachPx: C.bl.dCtrl + 28,
+    });
+    const canLobThroughOwned = canPassOwned && fwdBallPx >= -6;
+    const canVol = false;
     const mov = mx * mx + my * my > 0.04;
-    if (p.isCh && !has && dB > C.bl.dCtrl + 36) { p.isCh = false; p.chT = 0; }
+    if (p.isCh && !canShootOwned) { p.isCh = false; p.chT = 0; }
 
     // Shielding / Body Balance when carrying the ball
     p.shielding = beta && has && !p.isCh && inp.shd;
@@ -2834,9 +3008,16 @@ export class ApexPitchEngine {
 
     // Standing Tackle (via Shoot/Steal OR explicit Stand Tackle F/Shift when off-ball!)
     const oppCar = this.bl.ow >= 0 && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 ? this.pl[this.bl.ow] : null;
+    const free = this.bl.dt !== p.id && p.noT <= 0;
     if (!has && free && (inp.bufS > 0 || inp.bufSd > 0)) {
       if (inp.bufSd > 0) p.standTackleT = 0.28;
-      if (oppCar && canAttemptStandSteal(dB, Math.hypot(p.x - oppCar.x, p.y - oppCar.y), true)) {
+      // RTT-scaled lag compensation for online Guest steals so tackles match what Guest sees on screen
+      const guestReachBonus =
+        this.M.mode === 'ONLINE' && sl > 0
+          ? clamp((this.netGuestRtt * 0.16) + 8, 10, 32)
+          : 0;
+      const dCar = oppCar ? Math.hypot(p.x - oppCar.x, p.y - oppCar.y) : 999;
+      if (oppCar && canAttemptStandSteal(Math.max(0, dB - guestReachBonus), Math.max(0, dCar - guestReachBonus), true)) {
         const duel = beta
           ? resolveShieldingDuel(oppCar.phy, oppCar.dri, p.phy, p.def, oppCar.shielding)
           : null;
@@ -2876,11 +3057,10 @@ export class ApexPitchEngine {
       if (bs > 140) this.bl.spin = clamp(this.bl.spin + ((this.bl.vx * my - this.bl.vy * mx) / bs) * 1.65 * dt, -2, 2);
     }
 
-    const canHeadOrVol = this.bl.z * WS <= 2.35 && this.bl.headStreak === 0 && p.headCd <= 0;
-    const realVol = free && !has && dB < C.bl.dCtrl + 30 && this.bl.z * WS >= 0.45 && canHeadOrVol && this.bl.pCd <= 0;
-    const anyVol = realOn ? realVol : (canVol && canHeadOrVol);
+    // Strict ownership gate: players may ONLY shoot, pass, through, or lob when holding/dribbling the ball!
+    const canShootAtFoot = canShootOwned;
     if (!p.chB) {
-      if (inp.sh && (has || anyVol)) {
+      if (inp.sh && canShootAtFoot) {
         p.isCh = true;
         if (realOn && sl === 0) {
           this.rsHoldSec = Math.min(REAL_HOLD_MAX_S, this.rsHoldSec + dt);
@@ -2891,39 +3071,41 @@ export class ApexPitchEngine {
       }
       if (inp.sRC !== inp.lsr) {
         inp.lsr = inp.sRC;
-        if ((p.isCh && (has || dB < C.bl.dCtrl + 38)) || has || anyVol) {
+        if (canShootOwned) {
           const pw = Math.max(0.26, p.chT);
           const holdSec = clamp(sl === 0 ? this.rsHoldSec : p.chT * REAL_HOLD_MAX_S, REAL_HOLD_MIN_S, REAL_HOLD_MAX_S);
           const chipTap = sl === 0 && this.isDoubleTapChip;
           this.isDoubleTapChip = false; this.rsHoldSec = 0;
           p.isCh = false; p.chT = 0; inp.bufS = 0;
           if (realOn) this.fireRealisticShot(p, inp.mx, inp.my, holdSec, chipTap, sl);
-          else this.fireShot(p, inp.mx, inp.my, pw, canVol, sl);
+          else this.fireShot(p, inp.mx, inp.my, pw, false, sl);
+        } else if (p.isCh) {
+          this.isDoubleTapChip = false; this.rsHoldSec = 0;
+          p.isCh = false; p.chT = 0; inp.bufS = 0;
         }
       } else if (!inp.sh && p.isCh) {
-        const pw = Math.max(0.26, p.chT);
-        const holdSec = clamp(sl === 0 ? this.rsHoldSec : p.chT * REAL_HOLD_MAX_S, REAL_HOLD_MIN_S, REAL_HOLD_MAX_S);
-        const chipTap = sl === 0 && this.isDoubleTapChip;
-        this.isDoubleTapChip = false; this.rsHoldSec = 0;
-        p.isCh = false; p.chT = 0; inp.bufS = 0;
-        if (realOn) this.fireRealisticShot(p, inp.mx, inp.my, holdSec, chipTap, sl);
-        else this.fireShot(p, inp.mx, inp.my, pw, canVol, sl);
-      } else if (inp.bufS > 0 && anyVol) {
-        const chipTap = sl === 0 && this.isDoubleTapChip;
-        this.isDoubleTapChip = false; this.rsHoldSec = 0;
-        inp.bufS = 0;
-        if (realOn) this.fireRealisticShot(p, inp.mx, inp.my, 0.34, chipTap, sl);
-        else this.fireShot(p, inp.mx, inp.my, 0.72, true, sl);
+        if (canShootOwned) {
+          const pw = Math.max(0.26, p.chT);
+          const holdSec = clamp(sl === 0 ? this.rsHoldSec : p.chT * REAL_HOLD_MAX_S, REAL_HOLD_MIN_S, REAL_HOLD_MAX_S);
+          const chipTap = sl === 0 && this.isDoubleTapChip;
+          this.isDoubleTapChip = false; this.rsHoldSec = 0;
+          p.isCh = false; p.chT = 0; inp.bufS = 0;
+          if (realOn) this.fireRealisticShot(p, inp.mx, inp.my, holdSec, chipTap, sl);
+          else this.fireShot(p, inp.mx, inp.my, pw, false, sl);
+        } else {
+          this.isDoubleTapChip = false; this.rsHoldSec = 0;
+          p.isCh = false; p.chT = 0; inp.bufS = 0;
+        }
       }
     } else {
       inp.lsr = inp.sRC;
     }
 
-    if (inp.bufP > 0 && (has || canVol)) { inp.bufP = 0; this.firePass(p, mx, my, 'G', sl, null); }
-    if (inp.bufT > 0 && (has || canVol)) { inp.bufT = 0; this.firePass(p, mx, my, 'T', sl, null); }
+    if (inp.bufP > 0 && canPassOwned) { inp.bufP = 0; this.firePass(p, mx, my, 'G', sl, null); }
+    if (inp.bufT > 0 && canLobThroughOwned) { inp.bufT = 0; this.firePass(p, mx, my, 'T', sl, null); }
     if (inp.bufC > 0) {
-      if (has || canVol || canClr) { inp.bufC = 0; this.firePass(p, mx, my, 'C', sl, null); }
-      else if (p.tCd <= 0) { inp.bufC = 0; this.slide(p, mx, my, inp.sp && p.st > 14); }
+      if (canLobThroughOwned) { inp.bufC = 0; this.firePass(p, mx, my, 'C', sl, null); }
+      else if (!has && p.tCd <= 0) { inp.bufC = 0; this.slide(p, mx, my, inp.sp && p.st > 14); }
     }
     inp.lm = inp.mC;
   }
@@ -2933,6 +3115,9 @@ export class ApexPitchEngine {
     const dM = pSt(p.dri);
     const phM = pSt(p.phy);
     const mov = mx * mx + my * my > 0.04;
+    p.lastMoveX = mov ? mx : 0;
+    p.lastMoveY = mov ? my : 0;
+    p.lastSprint = wSp;
     const siCfg = normalizeSiPhysicsConfig(this.cfg);
     const sMax = siCfg.betaSiPhysics ? 100 : pp.stMax * phM;
     if (p.st <= 0.25) p.stExhausted = true;
@@ -2974,7 +3159,7 @@ export class ApexPitchEngine {
       const siPaceMult = 1.14;
       const inLenSi = Math.hypot(mx, my);
       const faceDotSi = inLenSi > 0.15 ? (mx / inLenSi) * Math.cos(p.fac) + (my / inLenSi) * Math.sin(p.fac) : 1;
-      const curSpdRatio = Math.hypot(p.vx, p.vy) / Math.max(1, siPm.sprint_speed_ms * siPaceMult * 1.10 * SI_PX_PER_M);
+      const curSpdRatio = Math.hypot(p.vx, p.vy) / Math.max(1, siPm.sprint_speed_ms * siPaceMult * 1.24 * SI_PX_PER_M);
       let slowBackpedal = false;
       if (inLenSi > 0.15 && faceDotSi < -0.45) {
         if (p.bpLocked) {
@@ -3005,7 +3190,7 @@ export class ApexPitchEngine {
       stepSICharacter(siSt, siPm, mx, my, sp, has, p.shielding, dt, siCfg.siSurface, {
         paceMult: siPaceMult,
         cleatGripMult: 1.42,
-        inputDelayScale: 0.52,
+        inputDelayScale: 0,
         preserveFacing: slowBackpedal,
         stancePushFactor: pushFactor,
         matchSprintFeel: true,
@@ -3017,7 +3202,7 @@ export class ApexPitchEngine {
       if (p.st <= 0.25) p.stExhausted = true;
       else if (p.st >= 15) p.stExhausted = false;
       resSpd = Math.hypot(p.vx, p.vy);
-      mxS = siPm.sprint_speed_ms * siPaceMult * 1.10 * SI_PX_PER_M;
+      mxS = siPm.sprint_speed_ms * siPaceMult * 1.24 * SI_PX_PER_M;
     } else {
       const res = stepWeightedVelocity(p.vx, p.vy, p.fac, mx, my, mxS, p.dri, p.phy, dt, p.heelT > 0, wScale, sp);
       p.vx = res.vx;
@@ -3042,7 +3227,7 @@ export class ApexPitchEngine {
           SFX.footstep(sp, clamp(res.speed / Math.max(1, mxS), 0.32, 1));
         }
       }
-      if (has && res.speed > 68) {
+      if (!siCfg.betaSiPhysics && has && res.speed > 68) {
         const dribGap = sp ? 250 : 340;
         if (nowMs - this.lastDribbleMs >= dribGap) {
           this.lastDribbleMs = nowMs;
@@ -3103,7 +3288,16 @@ export class ApexPitchEngine {
     holdSec: number,
     isDoubleTapChip: boolean,
     sl: number,
+    isSetPiece = false,
   ): void {
+    if (!canPlayerKickOwnedBall({
+      ownerId: this.bl.ow, playerId: p.id,
+      playerX: p.x, playerY: p.y, playerFacRad: p.fac,
+      ballX: this.bl.x, ballY: this.bl.y,
+      maxReachPx: C.bl.dCtrl + 26, requireInFront: true, isSetPiece,
+    })) {
+      return;
+    }
     const gx = FW - this.gXOf(p.tm);
     const atkD = this.aDir(p.tm);
     const e2e = sl === 0 && Boolean(C.camPresets[this.cfg.camP]?.e2e);
@@ -3250,23 +3444,39 @@ export class ApexPitchEngine {
     pw: number,
     air: boolean,
     sl: number,
-    extra: { chip?: boolean; finesse?: boolean; lowDriven?: boolean } = {},
+    extra: { chip?: boolean; finesse?: boolean; lowDriven?: boolean; isSetPiece?: boolean } = {},
   ): void {
     const holdApprox = REAL_HOLD_MIN_S + clamp(pw, 0.04, 1) * (REAL_HOLD_MAX_S - REAL_HOLD_MIN_S);
-    this.fireRealisticShot(p, rawMx, rawMy, holdApprox, Boolean(extra.chip), sl);
+    this.fireRealisticShot(p, rawMx, rawMy, holdApprox, Boolean(extra.chip), sl, Boolean(extra.isSetPiece));
   }
 
-  private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null, fixedPlan: PassPlan | null = null): void {
-    const jitter = fixedPlan ? 0 : sl >= 0 ? 0.3 : 0.6;
-    const plan = fixedPlan ?? planSmartPass(p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter);
+  private firePass(p: PlayerEnt, mx: number, my: number, kind: PassKind, sl: number, fixedAng: number | null, fixedPlan: PassPlan | null = null, isSetPiece = false): void {
+    if (!canPlayerKickOwnedBall({
+      ownerId: this.bl.ow, playerId: p.id,
+      playerX: p.x, playerY: p.y, playerFacRad: p.fac,
+      ballX: this.bl.x, ballY: this.bl.y,
+      maxReachPx: C.bl.dCtrl + 30, isSetPiece,
+    })) {
+      return;
+    }
+    const jitter = fixedPlan ? 0 : sl >= 0 ? 0.2 : 0.45;
+    const pBallCfg = normalizeBallConfig(this.cfg);
+    const lobBackspin = kind === 'C' ? 0.55 : 0;
+    const launchZ0 = kind === 'C' ? Math.max(this.bl.z, 2.2) : this.bl.z;
+    const plan = fixedPlan ?? planSmartPass(
+      p, this.bl.x, this.bl.y, mx, my, kind, this.aDir(p.tm), this.pl, fixedAng, jitter,
+      { gravScale: pBallCfg.ballGravity, backspin: lobBackspin, z0: launchZ0 },
+    );
     this.bl.ow = -1;
     this.bl.headStreak = 0;
     this.bl.airHeadTime = 0;
     this.bl.sideSpin = 0;
     this.bl.topSpin = kind === 'C' ? -5.0 : 0;
     this.bl.realistic = false;
-    const pBallCfg = normalizeBallConfig(this.cfg);
-    const passMul = clamp(0.96 + (pBallCfg.ballSpeedUi - 1) * 0.65, 0.85, 1.42);
+    if (kind === 'C') this.bl.z = launchZ0;
+    const isLoftedPass = kind === 'C' || kind === 'TH';
+    // Lob and through passes use exact solved physics velocities verbatim (no mismatched ballSpeedUi scaling!)
+    const passMul = (isLoftedPass || kind === 'T') ? 1.0 : clamp(0.99 + (pBallCfg.ballSpeedUi - 1) * 0.25, 0.94, 1.24);
     this.bl.vx = plan.vx * passMul;
     this.bl.vy = plan.vy * passMul;
     this.bl.vz = plan.vz;
@@ -3285,10 +3495,12 @@ export class ApexPitchEngine {
     this.bl.spin = plan.spin;
     this.bl.dip = 0;
     this.bl.knk = 0;
-    this.bl.backspin = kind === 'C' ? 0.55 : 0;
+    this.bl.backspin = lobBackspin;
     this.bl.drivenGround = plan.driven;
     this.bl.sh = 0;
-    this.bl.cvT = Math.abs(plan.spin) > 0.1 || kind === 'C' ? 0.5 : 0.2;
+    // Disable post-kick WASD curve hijack on passes so holding movement keys never bends lobs/throughs off target!
+    this.bl.cvT = 0;
+    this.bl.cvDelay = 0.6;
     this.bl.cvS = sl;
     this.bl.pCd = kind === 'C' ? 0.18 : 0.12;
     this.bl.ltT = p.tm;
@@ -3327,7 +3539,12 @@ export class ApexPitchEngine {
       }
     }
     const L = this.M.pL;
-    L.a = rId >= 0; L.rec = rId; L.tm = p.tm; L.sl = sl; L.tx = plan.predX; L.ty = plan.predY; L.t = 2.2;
+    L.a = rId >= 0; L.rec = rId; L.tm = p.tm; L.sl = sl;
+    L.tx = plan.predX; L.ty = plan.predY;
+    L.dur = Math.max(0.18, plan.flightTime);
+    L.remT = L.dur;
+    L.loft = isLoftedPass;
+    L.t = isLoftedPass ? Math.max(1.35, L.dur + 0.6) : 2.2;
     this.lastPasserId = p.id;
     this.lastPasserTm = p.tm;
     this.lastPasserAt = this.M.t;
@@ -3348,12 +3565,40 @@ export class ApexPitchEngine {
     let dx = Math.cos(p.fac);
     let dy = Math.sin(p.fac);
     if (mx * mx + my * my > 0.04) { const l = Math.hypot(mx, my); dx = mx / l; dy = my / l; }
-    const v = C.pl.tckSpd * (sp ? C.pl.tckSp : 1);
+    const siCfg = normalizeSiPhysicsConfig(this.cfg);
+    const gfxCfg = normalizeBetaGfxConfig(this.cfg);
+    const slideSurf = mapSurfaceToSlideSurface(
+      siCfg.siSurface === 'wet_grass' && gfxCfg.betaGrassRoughness >= 0.88
+        ? 'muddy_grass'
+        : siCfg.siSurface,
+    );
+    if (!this.slideStates[p.id]) this.slideStates[p.id] = createSlideTackleState();
+    const slSt = this.slideStates[p.id];
+    const curSpdMs = Math.hypot(p.vx, p.vy) * SI_M_PER_PX * (sp ? 1.06 : 1.0);
+    startSlideTackle(slSt, {
+      playerX: p.x * SI_M_PER_PX,
+      playerY: p.y * SI_M_PER_PX,
+      currentSpeedMs: curSpdMs,
+      dirX: dx,
+      dirY: dy,
+      surface: slideSurf,
+      agilityStat: p.dri,
+      slideTackleStat: p.def,
+      ballX: this.bl.x * SI_M_PER_PX,
+      ballY: this.bl.y * SI_M_PER_PX,
+    });
     p.activeSkill = 'NONE'; p.skillElapsed = 0; p.skillReleased = false;
-    p.state = SSL; p.sT = C.pl.tckDur; p.tCd = C.pl.tckCd; p.tBF = false; p.tHT = -1; p.shielding = false;
-    p.vx = dx * v; p.vy = dy * v; p.fac = Math.atan2(dy, dx);
+    p.state = SSL;
+    p.sT = slSt.entryDurS + slSt.activeMaxDurS + slSt.recoveryDurS;
+    p.tCd = C.pl.tckCd; p.tBF = false; p.tHT = -1; p.shielding = false;
+    p.st = Math.max(0, p.st - SLIDE_STAMINA_BURST);
+    p.fac = slSt.lockedYawRad;
+    const entrySpdPx = Math.max(Math.hypot(p.vx, p.vy), slSt.initialSpeedMs * 0.72 * SI_PX_PER_M);
+    p.vx = slSt.dirX * entrySpdPx;
+    p.vy = slSt.dirY * entrySpdPx;
     SFX.tackle();
-    this.burst(p.x, p.y, 2, 10, 65, 38, 0.4, 3.0, 0x22c55e, 0);
+    const entryCol = slideSurf === 'wet_grass' ? 0x9bd6c8 : slideSurf === 'muddy_grass' ? 0x5c4a32 : 0x3f7a38;
+    this.burst(p.x, p.y, 1.5, 8, 58, 30, 0.34, 2.4, entryCol, 0);
   }
 
   private gkDive(gk: PlayerEnt, dy: number, diveSpd: number, interceptYOverride?: number): void {
@@ -3473,7 +3718,23 @@ export class ApexPitchEngine {
           const tm = this.pl[id];
           const d = Math.hypot(tm.x - p.x, tm.y - p.y);
           if (d < 90 || d > 620) continue;
-          const v = (tm.x - p.x) * dir - d * 0.14 + Math.random() * 36;
+          let minLane = 999;
+          let minRec = 999;
+          const sdx = tm.x - p.x;
+          const sdy = tm.y - p.y;
+          const sLen2 = sdx * sdx + sdy * sdy || 1;
+          for (let ok = 0; ok < TS; ok++) {
+            const op = this.pl[oB + ok];
+            if (op.off || op.state === SKN) continue;
+            const tt = clamp(((op.x - p.x) * sdx + (op.y - p.y) * sdy) / sLen2, 0, 1);
+            const dl = Math.hypot(op.x - (p.x + sdx * tt), op.y - (p.y + sdy * tt));
+            if (dl < minLane) minLane = dl;
+            const dr = Math.hypot(op.x - tm.x, op.y - tm.y);
+            if (dr < minRec) minRec = dr;
+          }
+          const blockPen = minLane < 34 ? 420 : minLane < 62 ? (62 - minLane) * 8 : 0;
+          const markPen = Math.max(0, 52 - minRec) * 4;
+          const v = (tm.x - p.x) * dir - d * 0.14 - blockPen - markPen + Math.min(minRec, 140) * 0.5 + Math.random() * 24;
           if (v > bv) { bv = v; bt = id; }
         }
         if (bt >= 0 && (bv > 28 || nD < 96)) {
@@ -3492,13 +3753,22 @@ export class ApexPitchEngine {
       p.aiHold = 0;
     }
 
-    // Active pass receiver smoothly attacks the predicted intercept point so passes are caught crisply!
+    // Active pass receiver meets the exact solved landing spot on time (critical for lofted passes!)
     const isRec = this.M.pL.a && this.M.pL.rec === p.id && this.bl.ow < 0;
     if (isRec) {
-      const tx = this.bl.x + this.bl.vx * 0.12;
-      const ty = this.bl.y + this.bl.vy * 0.12;
-      const dx = tx - p.x; const dy = ty - p.y; const d = Math.hypot(dx, dy) || 1;
-      this.stepMove(p, dx / d, dy / d, d > 36, false, dt);
+      const L = this.M.pL;
+      const waitAtSpot = L.loft && (this.bl.z > 14 || L.remT > 0.22);
+      const tx = waitAtSpot ? L.tx : this.bl.x + this.bl.vx * 0.12;
+      const ty = waitAtSpot ? L.ty : this.bl.y + this.bl.vy * 0.12;
+      const dx = tx - p.x; const dy = ty - p.y; const d = Math.hypot(dx, dy);
+      if (waitAtSpot && d < 18) {
+        // Settle inside the landing ring facing the incoming ball instead of overrunning it
+        this.stepMove(p, 0, 0, false, false, dt);
+      } else {
+        const inv = 1 / Math.max(1, d);
+        const needSprint = waitAtSpot ? d > Math.max(28, L.remT * 195) : d > 36;
+        this.stepMove(p, dx * inv, dy * inv, needSprint, false, dt);
+      }
       p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
       return;
     }
@@ -3529,9 +3799,6 @@ export class ApexPitchEngine {
       const dx = p.tX - p.x; const dy = p.tY - p.y; const d = Math.hypot(dx, dy) || 1;
       this.stepMove(p, dx / d, dy / d, d > 38 && p.st > 16, false, dt);
       p.fac = Math.atan2(this.bl.y - p.y, this.bl.x - p.x);
-      if (dB < 46 && this.bl.z >= 18 && this.bl.z <= 52 && this.bl.pCd <= 0 && p.noT <= 0 && Math.abs(oGX - p.x) < shootRange) {
-        this.fireShot(p, 0, 0, 0.65, true, -1);
-      }
       return;
     }
 
@@ -3819,6 +4086,137 @@ export class ApexPitchEngine {
       if (p.off) continue;
       p.tCd = Math.max(0, p.tCd - dt);
       if (p.state === SSL) {
+        const slSt = this.slideStates[p.id];
+        if (slSt && slSt.phase !== 'NONE') {
+          const sr = stepSlideTacklePhysics(
+            slSt,
+            dt,
+            p.x * SI_M_PER_PX,
+            p.y * SI_M_PER_PX,
+            this.bl.x * SI_M_PER_PX,
+            this.bl.y * SI_M_PER_PX,
+          );
+          p.vx = sr.vxMs * SI_PX_PER_M;
+          p.vy = sr.vyMs * SI_PX_PER_M;
+          p.fac = sr.yawRad; // Locked slide direction (turn_rate = 0)
+          p.sT = Math.max(0.01, slSt.activeMaxDurS + slSt.recoveryDurS - slSt.totalT);
+
+          // Move first so swept-capsule 4-substep check uses exact [prev -> cur] trajectory
+          p.x = clamp(p.x + p.vx * dt, -42, FW + 42);
+          p.y = clamp(p.y + p.vy * dt, -40, FH + 40);
+
+          // Conditional skid mark decals (hip + tackling boot, fading 11.5–14.5 s)
+          if (sr.emitSkid) {
+            const cD = Math.cos(sr.yawRad);
+            const sD = Math.sin(sr.yawRad);
+            const skidCol = slSt.surface === 'muddy_grass' ? 0x2c2216 : slSt.surface === 'wet_grass' ? 0x1f3628 : 0x3b4423;
+            const segLen = Math.max(0.45, Math.min(1.15, slSt.currentSpeedMs * 0.085));
+            const hipLat = slSt.hipSide * 4.0;
+            const bootLat = slSt.leadLeg * 2.8;
+            this.emitSkid(p.x - sD * hipLat - cD * 4, p.y + cD * hipLat - sD * 4, sr.yawRad, segLen, 0.34, skidCol, slSt.skidLifetimeS);
+            this.emitSkid(p.x - sD * bootLat + cD * 18, p.y + cD * bootLat + sD * 18, sr.yawRad, segLen * 0.85, 0.16, skidCol, slSt.skidLifetimeS);
+          }
+
+          // Object-pooled grass/water spray particles scaled by current_slide_speed
+          if (sr.emitParticles) {
+            const cD = Math.cos(sr.yawRad);
+            const sD = Math.sin(sr.yawRad);
+            const isWet = slSt.surface === 'wet_grass';
+            const isMud = slSt.surface === 'muddy_grass';
+            const cnt = Math.max(1, Math.round((isWet || isMud ? 4 : 3) * (0.4 + 0.6 * sr.particleIntensity01)));
+            const baseCol = isWet ? 0xbfeee6 : isMud ? 0x4b3b28 : 0x528238;
+            for (let pi = 0; pi < cnt; pi++) {
+              const side = (Math.random() - 0.5) * 2;
+              const spdBack = (24 + Math.random() * 58) * (0.45 + 0.75 * sr.particleIntensity01);
+              this.emitP(
+                p.x + cD * (8 + Math.random() * 14) - sD * (side * 6),
+                p.y + sD * (8 + Math.random() * 14) + cD * (side * 6),
+                0.8,
+                -cD * spdBack - sD * side * 26,
+                -sD * spdBack + cD * side * 26,
+                (16 + Math.random() * 28) * (0.5 + 0.6 * sr.particleIntensity01),
+                0.24 + Math.random() * 0.18,
+                isWet ? 1.8 : 2.1,
+                isWet && pi % 2 === 1 ? 0xe0f7fa : baseCol,
+                0,
+              );
+            }
+          }
+
+          // Velocity-scaled grass/water scrape audio
+          if (sr.playScrapeAudio && this.M.mode !== 'DEMO') {
+            SFX.slideScrape(sr.scrapeSpeedNorm01, slSt.surface);
+          }
+
+          // 4-substep swept capsule check: tackling leg (thigh-shin-boot) vs ball sphere & opponent legs
+          if (slSt.phase === 'ENTRY' || slSt.phase === 'ACTIVE') {
+            this._slideOppsScratch.length = 0;
+            for (let oi = 0; oi < TP; oi++) {
+              const q = this.pl[oi];
+              if (q.off || q.tm === p.tm || q.state === SKN || q.noT > 0) continue;
+              if (Math.hypot(q.x - p.x, q.y - p.y) > 95) continue;
+              this._slideOppsScratch.push({
+                id: q.id, x: q.x * SI_M_PER_PX, y: q.y * SI_M_PER_PX,
+                vx: q.vx * SI_M_PER_PX, vy: q.vy * SI_M_PER_PX, yawRad: q.fac,
+              });
+            }
+            const colRes = resolveSlideTackleSubstepCollisions(slSt, {
+              dt,
+              playerX: p.x * SI_M_PER_PX,
+              playerY: p.y * SI_M_PER_PX,
+              ballX: this.bl.x * SI_M_PER_PX,
+              ballY: this.bl.y * SI_M_PER_PX,
+              ballZ: Math.max(0, this.bl.z * SI_M_PER_PX),
+              ballVx: this.bl.vx * SI_M_PER_PX,
+              ballVy: this.bl.vy * SI_M_PER_PX,
+              ballRadiusM: REAL_BALL_RADIUS_M,
+              opponents: this._slideOppsScratch,
+            });
+            if (colRes.outcome === 'CLEAN' && colRes.hitBall) {
+              p.tBF = true;
+              p.tHT = this.M.t;
+              this.clrPL();
+              this.bl.dt = -1;
+              this.bl.spin = 0;
+              this.bl.ltT = p.tm;
+              this.bl.ltI = p.id;
+              this.bl.pCd = 0.22;
+              this.bl.vx = colRes.ballImpulseVx * SI_PX_PER_M;
+              this.bl.vy = colRes.ballImpulseVy * SI_PX_PER_M;
+              this.bl.vz = colRes.ballImpulseVz * SI_PX_PER_M;
+              this.bl.ow = colRes.hookedBall ? p.id : -1;
+              if (colRes.hookedBall) {
+                this.pop(p.x, p.y, 32, 'CLEAN HOOK!', '#34d399');
+              } else {
+                this.pop(p.x, p.y, 30, 'CLEAN!', '#34d399');
+              }
+              if (this.pStats[p.id]) this.pStats[p.id].tackles++;
+              SFX.kick(0.46, false);
+              if (colRes.hitOpponent && colRes.opponentId >= 0) {
+                const vc = this.pl[colRes.opponentId];
+                if (vc && vc.state !== SKN) {
+                  vc.vx += colRes.opponentKnockVx * SI_PX_PER_M * 0.45;
+                  vc.vy += colRes.opponentKnockVy * SI_PX_PER_M * 0.45;
+                  vc.hVP = -9; vc.hdVP = 10;
+                }
+              }
+            } else if (colRes.outcome === 'FOUL' && colRes.hitOpponent && colRes.opponentId >= 0) {
+              const vc = this.pl[colRes.opponentId];
+              if (vc && vc.state !== SKN) {
+                vc.vx = colRes.opponentKnockVx * SI_PX_PER_M;
+                vc.vy = colRes.opponentKnockVy * SI_PX_PER_M;
+                this.slHit(p, vc);
+              }
+            }
+          }
+
+          if (!sr.stillActive) {
+            p.state = SN;
+            p.sT = 0;
+          }
+          this.stepSpr(p, dt);
+          continue;
+        }
         p.sT -= dt; p.vx *= Math.pow(0.955, dt * 60); p.vy *= Math.pow(0.955, dt * 60);
         if (p.sT <= 0) p.state = SN;
       } else if (p.state === SDV) {
@@ -3888,10 +4286,12 @@ export class ApexPitchEngine {
             }
           }
         }
-        // Only register tackle impacts during active slide motion (never trailing grazes!)
+        // Only register legacy tackle impacts when player is NOT driven by the 4-substep SI slide solver
         if (a.tm !== b.tm) {
-          if (a.state === SSL && a.sT > 0.08 && b.state !== SKN && (Math.hypot(b.x - (a.x + Math.cos(a.fac) * 14), b.y - (a.y + Math.sin(a.fac) * 14)) < fD || d < fD)) this.slHit(a, b);
-          else if (b.state === SSL && b.sT > 0.08 && a.state !== SKN && (Math.hypot(a.x - (b.x + Math.cos(b.fac) * 14), a.y - (b.y + Math.sin(b.fac) * 14)) < fD || d < fD)) this.slHit(b, a);
+          const aSiSlide = Boolean(this.slideStates[a.id] && this.slideStates[a.id].phase !== 'NONE');
+          const bSiSlide = Boolean(this.slideStates[b.id] && this.slideStates[b.id].phase !== 'NONE');
+          if (!aSiSlide && a.state === SSL && a.sT > 0.08 && b.state !== SKN && (Math.hypot(b.x - (a.x + Math.cos(a.fac) * 14), b.y - (a.y + Math.sin(a.fac) * 14)) < fD || d < fD)) this.slHit(a, b);
+          else if (!bSiSlide && b.state === SSL && b.sT > 0.08 && a.state !== SKN && (Math.hypot(a.x - (b.x + Math.cos(b.fac) * 14), a.y - (b.y + Math.sin(b.fac) * 14)) < fD || d < fD)) this.slHit(b, a);
         }
       }
     }
@@ -4068,13 +4468,134 @@ export class ApexPitchEngine {
           o.activeSkill = 'NONE';
           o.skillElapsed = 0;
           if (!spec.isAerialFlick) o.fac = Math.atan2(o.skillExitDy, o.skillExitDx);
+          if (this.siDribbleSync[o.id]) this.siDribbleSync[o.id].contactCd = 0.04;
         }
+      } else if (
+        normalizeSiPhysicsConfig(this.cfg).betaSiPhysics &&
+        normalizeSiAnimConfig(this.cfg).betaSiTouchRollTouch &&
+        o.ix !== 0
+      ) {
+        // Free rigid-body Touch–Roll–Touch dribbling (NO tether / NO magnetic lock!)
+        const siCfgD = normalizeSiPhysicsConfig(this.cfg);
+        if (!this.siDribbleSync[o.id]) this.syncSIParams();
+        const ds = this.siDribbleSync[o.id];
+        const pSpdMs = Math.hypot(o.vx, o.vy) * SI_M_PER_PX;
+        const inMag = Math.hypot(o.lastMoveX, o.lastMoveY);
+        const slowing = inMag < 0.15 && o.trapT <= 0.02;
+        const animSt = this.fc26AnimStates[o.id];
+        const activeFoot: 1 | -1 = Math.sin(o.str) >= 0 ? -1 : 1;
+        const domFoot: 1 | -1 = o.id % 5 === 0 ? -1 : 1;
+        const rollMu = siCfgD.siSurface === 'wet_grass' ? 0.054 : SI_ROLLING_MU;
+
+        const out = runZeroLagFootBallTick({
+          dt,
+          simTime: this.M.t,
+          playerX: o.x * SI_M_PER_PX,
+          playerY: o.y * SI_M_PER_PX,
+          playerVx: o.vx * SI_M_PER_PX,
+          playerVy: o.vy * SI_M_PER_PX,
+          playerFacRad: o.fac,
+          stridePhase: o.str,
+          inputDirX: inMag > 0.15 ? o.lastMoveX / inMag : 0,
+          inputDirY: inMag > 0.15 ? o.lastMoveY / inMag : 0,
+          moveAngRad: Math.hypot(o.vx, o.vy) > 12 ? Math.atan2(o.vy, o.vx) : o.fac,
+          playerSpeedMs: pSpdMs,
+          ballX: this.bl.x * SI_M_PER_PX,
+          ballY: this.bl.y * SI_M_PER_PX,
+          ballZ: Math.max(0, this.bl.z * SI_M_PER_PX),
+          ballVx: this.bl.vx * SI_M_PER_PX,
+          ballVy: this.bl.vy * SI_M_PER_PX,
+          ballRadiusM: REAL_BALL_RADIUS_M,
+          rollingFrictionMu: rollMu,
+          activeFoot,
+          dominantFoot: domFoot,
+          lastTouchFoot: ds.lastTouchFoot,
+          preferredSurface: pSpdMs >= 3.2 ? 'instep' : 'inside',
+          slowingOrStopping: slowing,
+          backwardSoleDrag: Boolean(animSt?.soleDrag?.active) || o.bpLocked,
+          trapT: o.trapT,
+          dribblingSkill01: clamp((o.dri - 52) / 44, 0.15, 1.0),
+          ringContainmentM: pSpdMs >= 5.8 ? 1.02 : 0.92,
+          followThroughT: ds.followThroughT,
+          touchSeed: ds.touchSeed,
+          prevShoeWorld: ds.prevShoe,
+          prevIkWeight: ds.prevIkW,
+          contactCd: ds.contactCd,
+          rollQuat: ds.rollQuat,
+        });
+
+        this.bl.x = out.ballX * SI_PX_PER_M;
+        this.bl.y = out.ballY * SI_PX_PER_M;
+        this.bl.vx = out.ballVx * SI_PX_PER_M;
+        this.bl.vy = out.ballVy * SI_PX_PER_M;
+        this.bl.z *= Math.max(0, 1 - 14 * dt);
+        this.bl.vz = 0;
+        this.bl.spin *= 0.85;
+
+        ds.prevShoe = out.nextShoeWorld;
+        ds.prevIkW = out.nextIkWeight;
+        ds.contactCd = out.nextContactCd;
+        ds.followThroughT = out.nextFollowThroughT;
+        ds.touchSeed = out.nextTouchSeed;
+        ds.lastTouchFoot = out.nextLastTouchFoot;
+        ds.foot = out.footPoseForRig.foot;
+        ds.surface = out.footPoseForRig.surface;
+        ds.ikWeight = out.footPoseForRig.ikWeight;
+        ds.localTarget = out.footPoseForRig.localTarget;
+        ds.pitchOff = out.footPoseForRig.pitchOff;
+        ds.rollOff = out.footPoseForRig.rollOff;
+        ds.yawOff = out.footPoseForRig.yawOff;
+        ds.followThrough01 = out.footPoseForRig.followThrough01;
+        ds.isTrapping = out.footPoseForRig.isTrapping;
+
+        if (out.contactEventThisTick && this.M.mode !== 'DEMO' && this.M.act[0] === o.id) {
+          const nowMs = performance.now();
+          if (nowMs - this.lastDribbleMs >= 145) {
+            this.lastDribbleMs = nowMs;
+            SFX.dribble(clamp(Math.hypot(this.bl.vx, this.bl.vy) / 280, 0.35, 1));
+          }
+        }
+        const actSpd = Math.hypot(this.bl.vx, this.bl.vy);
+        if (actSpd < 2.0) {
+          this.bl.vx = 0;
+          this.bl.vy = 0;
+          this.bl.spin = 0;
+        } else {
+          if (normalizeBetaRealisticBall(this.cfg)) {
+            advanceBallQuaternion(this.blQuat, this.bl.vx, this.bl.vy, 0, 0, this.bl.z, dt);
+          }
+          this.bl.rp += (actSpd * dt) / (REAL_BALL_RADIUS_M / WS);
+          if (actSpd > 10) this.bl.ra = Math.atan2(this.bl.vy, this.bl.vx);
+        }
+        this.bl.ltT = o.tm; this.bl.ltI = o.id;
+        this.siBall.x = this.bl.x * SI_M_PER_PX;
+        this.siBall.y = this.bl.y * SI_M_PER_PX;
+        this.siBall.z = Math.max(SI_BALL_RADIUS_M, this.bl.z * SI_M_PER_PX + SI_BALL_RADIUS_M);
+        this.siBall.vx = this.bl.vx * SI_M_PER_PX;
+        this.siBall.vy = this.bl.vy * SI_M_PER_PX;
+        this.siBall.vz = 0;
+        this.siBall.grounded = this.bl.z <= 1;
+        this.siBall.sleeping = actSpd < 2;
+        this.addTr(this.bl.x, this.bl.y, this.bl.z, actSpd, 0x34d399);
+        if (ap) this.ballCol3D();
+        return;
       } else {
-        const k = Math.min(1, 22 * pSt(o.dri) * dt);
         const _sd = this.fc26AnimStates[o.id]?.soleDrag;
-        const _pullOff = _sd && _sd.pullActive ? (22 - _sd.pullU * 8) : 18;
-        this.bl.x += (o.x + Math.cos(o.fac) * _pullOff - this.bl.x) * k;
-        this.bl.y += (o.y + Math.sin(o.fac) * _pullOff - this.bl.y) * k;
+        const _pullOffPx = _sd && _sd.pullActive ? (22 - _sd.pullU * 8) : 18;
+        const _orb = orbitBallAroundPlayerToFront({
+          playerX: o.x * SI_M_PER_PX,
+          playerY: o.y * SI_M_PER_PX,
+          ballX: this.bl.x * SI_M_PER_PX,
+          ballY: this.bl.y * SI_M_PER_PX,
+          targetAngleRad: o.fac,
+          targetRadiusM: Math.max(IDLE_BALL_FRONT_M, _pullOffPx * SI_M_PER_PX),
+          minRadiusM: IDLE_BALL_FRONT_M,
+          dt,
+          angleRate: 19 * pSt(o.dri),
+          radiusRate: 16 * pSt(o.dri),
+        });
+        this.bl.x = _orb.x * SI_PX_PER_M;
+        this.bl.y = _orb.y * SI_PX_PER_M;
         if (_sd && _sd.pullActive) {
           const _pullPx = _sd.ballPullSpeedMs * SI_PX_PER_M;
           this.bl.vx = o.vx - Math.cos(o.fac) * _pullPx;
@@ -4270,11 +4791,73 @@ export class ApexPitchEngine {
       }
     }
     const inSpd = Math.hypot(this.bl.vx, this.bl.vy);
-    this.bl.ow = p.id; this.bl.pCd = 0.11; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+    this.bl.ow = p.id; this.bl.pCd = 0.16; this.bl.ltT = p.tm; this.bl.ltI = p.id;
     this.bl.dt = -1; this.bl.spin = 0; this.bl.dip = 0; this.bl.knk = 0; this.bl.backspin = 0; this.bl.drivenGround = false; this.bl.sh = 0;
     this.bl.headStreak = 0; this.bl.airHeadTime = 0; this.bl.sideSpin = 0; this.bl.topSpin = 0; this.bl.realistic = false;
     this.tpsShot.active = false;
-    if (normalizeBetaPosture(this.cfg) && inSpd > 155) p.trapT = 0.24;
+
+    const siOnTrap = normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+    if (wasPass || inSpd > 65) {
+      p.trapT = clamp(0.22 + (1 - pSt(p.dri)) * 0.08, 0.20, 0.30);
+    }
+    if (siOnTrap && p.ix !== 0) {
+      if (!this.siDribbleSync[p.id]) this.syncSIParams();
+      const ds = this.siDribbleSync[p.id];
+      const dxM = (this.bl.x - p.x) * SI_M_PER_PX;
+      const dyM = (this.bl.y - p.y) * SI_M_PER_PX;
+      const dBallM = Math.hypot(dxM, dyM);
+      const latM = -dxM * Math.sin(p.fac) + dyM * Math.cos(p.fac);
+      const trapFoot: 1 | -1 = Math.abs(latM) > 0.03 ? (latM >= 0 ? 1 : -1) : (p.id % 5 === 0 ? -1 : 1);
+      const trapRes = computePassTrapCushion({
+        playerX: p.x * SI_M_PER_PX,
+        playerY: p.y * SI_M_PER_PX,
+        playerVx: p.vx * SI_M_PER_PX,
+        playerVy: p.vy * SI_M_PER_PX,
+        playerFacRad: p.fac,
+        desiredDirX: Math.hypot(p.lastMoveX, p.lastMoveY) > 0.15 ? p.lastMoveX : Math.cos(p.fac),
+        desiredDirY: Math.hypot(p.lastMoveX, p.lastMoveY) > 0.15 ? p.lastMoveY : Math.sin(p.fac),
+        ballX: this.bl.x * SI_M_PER_PX,
+        ballY: this.bl.y * SI_M_PER_PX,
+        ballVx: this.bl.vx * SI_M_PER_PX,
+        ballVy: this.bl.vy * SI_M_PER_PX,
+        dribblingSkill01: clamp((p.dri - 52) / 44, 0.15, 1.0),
+        trapT: Math.max(0.20, p.trapT),
+      });
+      // Control the pass cleanly with the left/right foot first before dribbling starts
+      if (dBallM > 0.62) {
+        const s = 0.50 / dBallM;
+        this.bl.x = p.x + (this.bl.x - p.x) * s;
+        this.bl.y = p.y + (this.bl.y - p.y) * s;
+      } else {
+        const trapCaps = buildPlayerIdleFootLegCapsules(p.x * SI_M_PER_PX, p.y * SI_M_PER_PX, p.fac);
+        const trapCol = resolveBallCapsulesCollision3D(
+          { x: this.bl.x * SI_M_PER_PX, y: this.bl.y * SI_M_PER_PX, z: REAL_BALL_RADIUS_M },
+          REAL_BALL_RADIUS_M,
+          trapCaps,
+          {
+            upAxis: 'z',
+            fallbackDir: { u: Math.cos(p.fac), v: Math.sin(p.fac) },
+            keepInFrontDir: { u: Math.cos(p.fac), v: Math.sin(p.fac) },
+            minUpCenter: REAL_BALL_RADIUS_M,
+          },
+        );
+        if (trapCol.hit) {
+          this.bl.x = trapCol.center.x * SI_PX_PER_M;
+          this.bl.y = trapCol.center.y * SI_PX_PER_M;
+        }
+      }
+      this.bl.vx = trapRes.cushionedVx * SI_PX_PER_M;
+      this.bl.vy = trapRes.cushionedVy * SI_PX_PER_M;
+      this.bl.vz = 0;
+      this.bl.z = Math.min(this.bl.z, 2.5);
+      ds.foot = trapFoot;
+      ds.lastTouchFoot = trapFoot;
+      ds.contactCd = 0.08;
+      ds.followThroughT = 0.08;
+      ds.ikWeight = normalizeSiAnimConfig(this.cfg).betaSiTouchRollTouch ? 0.92 : 0;
+      ds.surface = trapRes.trapSurface;
+      ds.isTrapping = true;
+    }
     // Realistic first-touch settle & scan pause before AI can fire its next pass (never instant 1-frame pinball!)
     const timings = computeAIPassTimings(this.cfg.diff);
     p.aiHold = 0;
@@ -4399,11 +4982,13 @@ export class ApexPitchEngine {
       }
 
       if (p.state === SSL && rM <= 0.9 && d < 48) {
+        const siSl = this.slideStates[p.id];
+        if (siSl && siSl.phase !== 'NONE') continue;
         if (!p.tBF) { p.tBF = true; p.tHT = this.M.t; }
         if (this.bl.ow !== p.id && this.bl.pCd <= 0) {
           this.clrPL(); this.bl.ow = -1; this.bl.dt = -1; this.bl.spin = 0;
           this.bl.vx = p.vx * 1.15; this.bl.vy = p.vy * 1.15; this.bl.vz = 55;
-          this.bl.pCd = 0.18; this.bl.ltT = p.tm; this.bl.ltI = p.id;
+          this.bl.pCd = 0.22; this.bl.ltT = p.tm; this.bl.ltI = p.id;
           SFX.kick(0.5);
         }
         continue;
@@ -4419,10 +5004,11 @@ export class ApexPitchEngine {
         return;
       }
 
-      // Silky First-Touch Trap for incoming teammate passes (extra cushion for intended target!)
+      // Silky First-Touch Trap for incoming teammate passes (chest-height cushion on descending lobs)
       const isIntended = this.M.pL.a && this.M.pL.rec === p.id && this.M.pL.tm === p.tm;
-      const trapR = C.ct.ftR * (0.96 + pSt(p.dri) * 0.14) + (isIntended ? 7 : 0);
-      if (this.bl.ow < 0 && this.bl.ltT === p.tm && this.bl.ltI !== p.id && this.bl.pCd <= 0 && d < trapR && rM <= 1.25) {
+      const trapR = C.ct.ftR * (0.96 + pSt(p.dri) * 0.14) + (isIntended ? 9 : 0);
+      const trapMaxH = isIntended && this.M.pL.loft && this.bl.vz <= 25 ? 1.50 : 1.25;
+      if (this.bl.ow < 0 && this.bl.ltT === p.tm && this.bl.ltI !== p.id && this.bl.pCd <= 0 && d < trapR && rM <= trapMaxH) {
         this.onReceiveBall(p);
         return;
       }
@@ -4431,13 +5017,37 @@ export class ApexPitchEngine {
       const bs = Math.hypot(this.bl.vx, this.bl.vy);
       if (rM >= -0.1 && rM < 0.72 && this.bl.pCd <= 0) {
         if (this.bl.ow < 0 && d <= C.bl.dCtrl + 4) { this.onReceiveBall(p); return; }
-        else if (this.bl.ow >= 0 && this.bl.ow !== p.id && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 && this.pl[this.bl.ow].feintT <= 0) {
+        else if (this.bl.ow >= 0 && this.bl.ow !== p.id && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 && this.pl[this.bl.ow].feintT <= 0 && this.pl[this.bl.ow].activeSkill === 'NONE') {
           const car = this.pl[this.bl.ow];
           const dCar = Math.hypot(car.x - p.x, car.y - p.y);
           const isHumanDef = this.M.act.some((aid, sl) => this.M.sHm[sl] && aid === p.id);
-          if (canAttemptStandSteal(d, dCar, false) && Math.random() < (isHumanDef ? 0.28 : 0.14) * pSt(p.def)) {
+          const isHumanCar = this.M.act.some((aid, sl) => this.M.sHm[sl] && aid === car.id);
+          const guestPassBonus =
+            this.M.mode === 'ONLINE' && isHumanDef && p.tm === 1
+              ? clamp((this.netGuestRtt * 0.10) + 4, 6, 18)
+              : 0;
+          if (
+            canAttemptStandSteal(Math.max(0, d - guestPassBonus), Math.max(0, dCar - guestPassBonus), false) &&
+            shouldAllowPassiveDispossess({
+              carrierShielding: car.shielding,
+              carrierTrapT: car.trapT,
+              carrierFeintT: car.feintT,
+              carrierDri: car.dri,
+              defenderDef: p.def,
+              isHumanDef,
+              carrierIsHuman: isHumanCar,
+              ballToDefM: d * SI_M_PER_PX,
+              carrierToDefM: dCar * SI_M_PER_PX,
+              carrierFacingRad: car.fac,
+              ballX: this.bl.x * SI_M_PER_PX,
+              ballY: this.bl.y * SI_M_PER_PX,
+              defX: p.x * SI_M_PER_PX,
+              defY: p.y * SI_M_PER_PX,
+              roll01: Math.random(),
+            })
+          ) {
             this.onReceiveBall(p);
-            this.bl.pCd = 0.22;
+            this.bl.pCd = 0.24;
             SFX.bump();
             if (isHumanDef) this.pop(p.x, p.y, 44, 'STEAL!', '#34d399');
             return;
@@ -4693,7 +5303,7 @@ export class ApexPitchEngine {
         for (let i = 0; i < TP; i++) if (this.pl[i].wall && this.pl[i].z <= 0) this.pl[i].vz = 165;
       } else {
         if (sp.tp === 'THROW_IN') this.bl.z = 32;
-        this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), launch.passKind, hs, sp.ang, launch.passPlan);
+        this.firePass(tk, Math.cos(sp.ang), Math.sin(sp.ang), launch.passKind, hs, sp.ang, launch.passPlan, true);
         this.bl.vx = launch.vx; this.bl.vy = launch.vy;
         this.bl.vz = launch.vz;
         if (launch.spin && launch.passKind !== 'TH') { this.bl.spin = launch.spin; this.bl.cvT = 1; }
@@ -4702,7 +5312,7 @@ export class ApexPitchEngine {
       const dGk = this.aDir(sp.tm);
       const safeAng = sp.tp === 'GOAL_KICK' ? clampGKOutfieldAngle(dGk, sp.ang) : sp.ang;
       const kind: PassKind = type === 'C' ? 'C' : type === 'T' ? 'T' : 'G';
-      this.firePass(tk, Math.cos(safeAng), Math.sin(safeAng), kind, hs, safeAng);
+      this.firePass(tk, Math.cos(safeAng), Math.sin(safeAng), kind, hs, safeAng, null, true);
       if (sp.tp === 'GOAL_KICK' && this.bl.vx * dGk < 200) {
         const sMag = Math.hypot(this.bl.vx, this.bl.vy) || 440;
         this.bl.vx = dGk * Math.max(260, sMag * 0.72);
@@ -4753,10 +5363,10 @@ export class ApexPitchEngine {
       const d = this.aDir(sp.tm);
       if (sp.tp === 'PENALTY') { sp.aY = (Math.random() < 0.5 ? -1 : 1) * (30 + Math.random() * 44); sp.aZ = 10 + Math.random() * 30; sp.ch = 0.58 + Math.random() * 0.24; this.takeSP('S', -1); return; }
       this.M.ph = 'PLAYING'; tk.noT = 0.3;
-      if (sp.tp === 'THROW_IN') this.firePass(tk, d * 0.45, sp.y < HH ? 0.9 : -0.9, 'TH', -1, null);
-      else if (sp.tp === 'CORNER') this.firePass(tk, d * -0.15, sp.y < HH ? 0.98 : -0.98, 'C', -1, null);
-      else if (sp.tp === 'FREE_KICK' && Math.abs(FW - this.gXOf(sp.tm) - sp.x) < 520) this.fireShot(tk, 0, (Math.random() - 0.5) * 1.35, 0.64, false, -1);
-      else this.firePass(tk, d, (HH - sp.y) / 600, 'G', -1, null);
+      if (sp.tp === 'THROW_IN') this.firePass(tk, d * 0.45, sp.y < HH ? 0.9 : -0.9, 'TH', -1, null, null, true);
+      else if (sp.tp === 'CORNER') this.firePass(tk, d * -0.15, sp.y < HH ? 0.98 : -0.98, 'C', -1, null, null, true);
+      else if (sp.tp === 'FREE_KICK' && Math.abs(FW - this.gXOf(sp.tm) - sp.x) < 520) this.fireShot(tk, 0, (Math.random() - 0.5) * 1.35, 0.64, false, -1, { isSetPiece: true });
+      else this.firePass(tk, d, (HH - sp.y) / 600, 'G', -1, null, null, true);
       this.bl.dt = sp.tk;
     }
   }
@@ -5105,6 +5715,9 @@ export class ApexPitchEngine {
     if (m.c) {
       i.pC = m.c[0] | 0; i.tC = m.c[1] | 0; i.cC = m.c[2] | 0;
       i.wC = m.c[3] | 0; i.sRC = m.c[4] | 0; i.mC = m.c[5] | 0; i.sPC = m.c[6] | 0;
+      if (m.c.length > 7) i.sdC = m.c[7] | 0;
+      if (m.c.length > 8) i.skC = m.c[8] | 0;
+      if (m.c.length > 9) i.koC = m.c[9] | 0;
     }
     if (m.q) {
       if (m.q[0] > 0) this.netGuestRtt = this.netGuestRtt * 0.8 + clamp(m.q[0], 1, 600) * 0.2;
@@ -5122,8 +5735,10 @@ export class ApexPitchEngine {
     const jit = this.netGuestJit;
 
     let everyTicks = 3;
-    if ((isLan && stats.isDirect) || (stats.isDirect && rtt < 55 && jit < 15 && stats.bufferedBytes < 12288)) {
-      everyTicks = 1; // 60 Hz LAN / Direct P2P
+    if (isLan && stats.isDirect) {
+      everyTicks = rtt < 50 && stats.bufferedBytes < 8192 ? 2 : 3; // Stable 30 Hz LAN (zero WS queue bloat)
+    } else if (stats.isDirect && rtt < 55 && jit < 15 && stats.bufferedBytes < 12288) {
+      everyTicks = 2; // 30 Hz Direct P2P
     } else if (stats.isDirect && rtt < 95 && jit < 24 && stats.bufferedBytes < 16384) {
       everyTicks = 2; // 30 Hz P2P
     } else if (rtt >= 220 || jit >= 45 || stats.bufferedBytes >= 24576) {
@@ -5155,7 +5770,7 @@ export class ApexPitchEngine {
       pArr[k++] = Math.round(p.z);
       pArr[k++] = Math.round(p.vx);
       pArr[k++] = Math.round(p.vy);
-      pArr[k++] = (p.state & 7) | (p.off ? 16 : 0) | (p.yl << 5) | (p.isCh ? 128 : 0) | (p.heelT > 0 ? 256 : 0) | (p.feintT > 0 ? 512 : 0) | (p.parT > 0 ? 1024 : 0) | (p.gkD > 0 ? 2048 : 0) | (p.kA > 0 ? 4096 : 0);
+      pArr[k++] = (p.state & 7) | (p.off ? 16 : 0) | (p.yl << 5) | (p.isCh ? 128 : 0) | (p.heelT > 0 ? 256 : 0) | (p.feintT > 0 ? 512 : 0) | (p.parT > 0 ? 1024 : 0) | (p.gkD > 0 ? 2048 : 0) | (p.kA > 0 ? 4096 : 0) | (p.standTackleT > 0 ? 8192 : 0);
       pArr[k++] = Math.round(p.fac * 50);
       pArr[k++] = Math.round(p.chT * 20);
     }
@@ -5363,12 +5978,21 @@ export class ApexPitchEngine {
         this.localBallVelX = Math.cos(p.fac) * 520;
         this.localBallVelY = Math.sin(p.fac) * 520;
         SFX.kick(0.42);
-      } else if (i.cC !== this.localPrevCC && !localHasBall && p.tCd <= 0) {
-        SFX.tackle();
+      } else if (!localHasBall) {
+        // Immediate tactile tackle/steal lunge prediction on Guest so defending feels crisp & never passes through air
+        if ((i.sdC !== this.localPrevSdC || (!this.localPrevSh && i.sh)) && p.standTackleT <= 0) {
+          p.standTackleT = 0.26;
+          SFX.footstep(true, 0.72);
+        }
+        if (i.cC !== this.localPrevCC && p.tCd <= 0) {
+          p.standTackleT = 0.28;
+          SFX.tackle();
+        }
       }
 
       p.isCh = this.localIsCh;
       p.chT = this.localChT;
+      if (p.standTackleT > 0) p.standTackleT = Math.max(0, p.standTackleT - dt);
       if (p.state === SN) {
         if (this.localIsCh && localHasBall) {
           p.vx *= 0.935; p.vy *= 0.935;
@@ -5378,6 +6002,23 @@ export class ApexPitchEngine {
         const drain = 1 - Math.exp(-8.5 * dt);
         p.x = clamp(p.x + p.vx * dt + this.reconErrX * drain, -42, FW + 42);
         p.y = clamp(p.y + p.vy * dt + this.reconErrY * drain, -40, FH + 40);
+        // Solid player-player collision separation on Guest so player never walks straight through opponents
+        for (let k = 0; k < TP; k++) {
+          if (k === p.id) continue;
+          const o = this.pl[k];
+          if (o.off || o.state === SKN) continue;
+          const dx = p.x - o.x;
+          const dy = p.y - o.y;
+          const dist = Math.hypot(dx, dy);
+          const minSep = o.tm !== p.tm ? 29 : 25;
+          if (dist < minSep && dist > 0.01) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const push = (minSep - dist) * 0.65;
+            p.x = clamp(p.x + nx * push, -42, FW + 42);
+            p.y = clamp(p.y + ny * push, -40, FH + 40);
+          }
+        }
         this.reconErrX *= 1 - drain;
         this.reconErrY *= 1 - drain;
         this.stepSpr(p, dt);
@@ -5391,21 +6032,24 @@ export class ApexPitchEngine {
     this.localPrevTC = i.tC;
     this.localPrevCC = i.cC;
     this.localPrevWC = i.wC;
+    this.localPrevSdC = i.sdC;
+    this.localPrevSkC = i.skC;
+    this.localPrevKoC = i.koC;
 
-    const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC}`;
+    const btnSig = `${i.sh ? 1 : 0},${i.sp ? 1 : 0},${i.pC},${i.tC},${i.cC},${i.wC},${i.sRC},${i.mC},${i.sPC},${i.sdC},${i.skC},${i.koC}`;
     const btnChanged = btnSig !== this.netLastBtnSig;
     const dirChanged = Math.hypot(this.cInX - this.netLastDirX, this.cInY - this.netLastDirY) > 0.12;
     const isIdle = !this.cInX && !this.cInY && !i.sh && !i.sp;
     const stats = this.net.getTransportStats();
     const isLan = this.net.state.scope === 'local';
-    const minSend = stats.isDirect ? (isLan ? 0.015 : 0.024) : (this.netJitterMs > 30 ? 0.058 : 0.038);
+    const minSend = stats.isDirect ? (isLan ? 0.016 : 0.024) : (this.netJitterMs > 30 ? 0.048 : 0.032);
     this.guestSendTimer -= dt;
     if (btnChanged || (dirChanged && this.guestSendTimer <= 0.01) || this.guestSendTimer <= 0) {
       this.pSeq++;
       this.netLastBtnSig = btnSig;
       this.netLastDirX = this.cInX;
       this.netLastDirY = this.cInY;
-      this.guestSendTimer = isIdle ? 0.14 : minSend;
+      this.guestSendTimer = isIdle ? 0.12 : minSend;
       if (pS) {
         const slot = this.pSeq % this.PN;
         this.pBuf[slot].s = this.pSeq;
@@ -5419,7 +6063,7 @@ export class ApexPitchEngine {
         this.cInY,
         i.sh,
         i.sp,
-        [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC],
+        [i.pC, i.tC, i.cC, i.wC, i.sRC, i.mC, i.sPC, i.sdC, i.skC, i.koC],
         [Math.round(this.net.state.ping || 0), Math.round(this.netJitterMs)],
       );
     }
@@ -5428,9 +6072,9 @@ export class ApexPitchEngine {
     if (this.sC < 2) return;
     const newest = this.sBuf[(this.sH - 1 + this.IN) % this.IN];
     if (!newest.v) return;
-    const minSafe = this.hostSnapIntervalMs * 1.65 + this.netJitterMs * 1.1;
-    const floorDelay = stats.isDirect ? (isLan ? 34 : 50) : 88;
-    const targetDelay = clamp(Math.max(floorDelay, minSafe), floorDelay, stats.isDirect ? 135 : 230);
+    const minSafe = this.hostSnapIntervalMs * 1.45 + this.netJitterMs * 0.95;
+    const floorDelay = stats.isDirect ? (isLan ? 36 : 44) : 56;
+    const targetDelay = clamp(Math.max(floorDelay, minSafe), floorDelay, stats.isDirect ? 120 : 165);
     const idealT = newest.t - targetDelay;
     if (!this.guestClockInit) {
       this.guestClockMs = idealT;
@@ -5478,6 +6122,7 @@ export class ApexPitchEngine {
         if (f & 512) p.feintT = Math.max(p.feintT, 0.25);
         if (f & 1024) p.parT = Math.max(p.parT, 0.35);
         if (f & 4096) p.kA = Math.max(p.kA, 0.22);
+        if (f & 8192) p.standTackleT = Math.max(p.standTackleT, 0.22);
         if (!(pS && k === this.gAct)) {
           p.isCh = Boolean(f & 128);
           p.chT = snap.pch[k];
@@ -5685,6 +6330,11 @@ export class ApexPitchEngine {
       if (p.z < 0) { p.z = 0; p.vz = -p.vz * 0.35; p.vx *= 0.6; p.vy *= 0.6; }
       p.r += p.vr * dt;
     }
+    for (let i = 0; i < this.MAX_SKIDS; i++) {
+      const sk = this.skids[i]; if (!sk.a) continue;
+      sk.l -= dt;
+      if (sk.l <= 0) sk.a = 0;
+    }
     for (let i = 0; i < this.pops.length; i++) {
       const f = this.pops[i]; if (!f.a) continue;
       f.l -= dt; f.z += 26 * dt;
@@ -5741,6 +6391,40 @@ export class ApexPitchEngine {
     const hasBall = !isReplay && this.bl.ow === p.id;
     const breath = Math.sin(animT * 2.8 + idx * 0.9) * 0.014;
 
+    // Articulated 4-phase SI slide tackle biomechanics (anti-stiff full-body pose!)
+    if (!isReplay && st === SSL && this.slideStates[idx] && this.slideStates[idx].phase !== 'NONE') {
+      const slPose = evaluateSlideTacklePose(
+        this.slideStates[idx],
+        ballX * SI_M_PER_PX,
+        ballY * SI_M_PER_PX,
+        posX * SI_M_PER_PX,
+        posY * SI_M_PER_PX,
+        this._slidePose,
+      );
+      rig.hipPivot.position.set(0, slPose.hipY, 0);
+      rig.hipPivot.rotation.set(slPose.hipRoll, 0, -slPose.pelvisPitch);
+      rig.pelvisGroup.rotation.set(0, slPose.pelvisYaw, 0);
+      rig.torsoPivot.rotation.set(slPose.torsoRoll, slPose.spineYaw, -slPose.torsoPitch);
+      rig.torsoPivot.scale.set(1, 1, 1);
+      rig.neckPivot.rotation.set(slPose.headRoll, slPose.headYaw, slPose.headPitch);
+
+      rig.hipL.position.z = -0.105;
+      rig.hipR.position.z = 0.105;
+      rig.hipL.rotation.set(slPose.hipLX, 0, slPose.hipLZ);
+      rig.kneeL.rotation.set(slPose.kneeLX, 0, slPose.kneeLZ);
+      rig.bootL.rotation.set(slPose.bootLX, slPose.bootLY, slPose.bootLZ);
+
+      rig.hipR.rotation.set(slPose.hipRX, 0, slPose.hipRZ);
+      rig.kneeR.rotation.set(slPose.kneeRX, 0, slPose.kneeRZ);
+      rig.bootR.rotation.set(slPose.bootRX, slPose.bootRY, slPose.bootRZ);
+
+      rig.shoulderL.rotation.set(slPose.armSpreadL, slPose.armYawL, slPose.armSwingL);
+      rig.shoulderR.rotation.set(-slPose.armSpreadR, slPose.armYawR, slPose.armSwingR);
+      rig.elbowL.rotation.z = slPose.elbowBendL;
+      rig.elbowR.rotation.z = slPose.elbowBendR;
+      return;
+    }
+
     if (useRealPose && !isReplay) {
       const ri = this._rsInp;
       ri.vx = vx; ri.vy = vy; ri.facAng = facAng; ri.str = str;
@@ -5773,7 +6457,7 @@ export class ApexPitchEngine {
       const useFc26Anim =
         siCfgAnim.betaSiPhysics &&
         Boolean(this.fc26AnimStates[idx]) &&
-        (siAnimCfg.betaSiFootLock || siAnimCfg.betaSiMotionMatch || siAnimCfg.betaSiIK);
+        (siAnimCfg.betaSiFootLock || siAnimCfg.betaSiMotionMatch || siAnimCfg.betaSiIK || siAnimCfg.betaSiTouchRollTouch);
       const _fcKickActive = Boolean(this.fc26AnimStates[idx]?.kick.active);
       const isActionOv = st !== SN || p.activeSkill !== 'NONE' || p.isCh || kA > 0 || bk > 0 || _fcKickActive;
       const _bLeadT = !isReplay && (p.isCh || kA > 0.22) ? 0.05 : 0;
@@ -5789,6 +6473,36 @@ export class ApexPitchEngine {
       fcEx.ballLocalY = Math.max(0, ballZ * WS);
       fcEx.isBackpedalLocked = p.bpLocked;
       fcEx.ballLocalZ = -bDxM * sF + bDzM * cF;
+      const dsRig = this.siDribbleSync[idx];
+      const trtEnabled = siAnimCfg.betaSiTouchRollTouch;
+      const isIncomingRec = !isReplay && trtEnabled && this.M.pL.a && this.M.pL.rec === idx && this.bl.ow < 0 && Math.hypot(bDxM, bDzM) < 1.55;
+      fcEx.incomingPassApproach = isIncomingRec;
+      if (!isReplay && trtEnabled && dsRig && (hasBall || p.trapT > 0.02)) {
+        fcEx.dribbleFoot = dsRig.foot;
+        fcEx.dribbleIkWeight = dsRig.ikWeight;
+        fcEx.dribbleSurface = dsRig.surface;
+        fcEx.dribbleFootLocalX = dsRig.localTarget.x;
+        fcEx.dribbleFootLocalY = dsRig.localTarget.y;
+        fcEx.dribbleFootLocalZ = dsRig.localTarget.z;
+        fcEx.dribblePitchOff = dsRig.pitchOff;
+        fcEx.dribbleRollOff = dsRig.rollOff;
+        fcEx.dribbleYawOff = dsRig.yawOff;
+        fcEx.dribbleFollowThrough01 = dsRig.followThrough01;
+      } else if (isIncomingRec) {
+        const recFoot: 1 | -1 = fcEx.ballLocalZ >= 0 ? 1 : -1;
+        fcEx.dribbleFoot = recFoot;
+        fcEx.dribbleIkWeight = clamp(1 - Math.hypot(bDxM, bDzM) / 1.55, 0.25, 0.85);
+        fcEx.dribbleSurface = 'inside';
+        fcEx.dribbleFootLocalX = clamp(fcEx.ballLocalX * 0.65, 0.14, 0.44);
+        fcEx.dribbleFootLocalY = clamp(0.11 + fcEx.ballLocalY * 0.45, 0.09, 0.30);
+        fcEx.dribbleFootLocalZ = clamp(fcEx.ballLocalZ * 0.55 + recFoot * 0.08, -0.34, 0.34);
+        fcEx.dribblePitchOff = 0.18;
+        fcEx.dribbleRollOff = 0.22 * recFoot;
+        fcEx.dribbleYawOff = -0.32 * recFoot;
+        fcEx.dribbleFollowThrough01 = 0;
+      } else {
+        fcEx.dribbleIkWeight = 0;
+      }
       const rp = useFc26Anim
         ? evaluateFC26Anim(
             ri,
@@ -6015,9 +6729,14 @@ export class ApexPitchEngine {
       rig.shoulderR.rotation.set(-0.3 * k, 0, -0.68 * k);
       rig.elbowL.rotation.z = 0.68; rig.elbowR.rotation.z = 0.52;
     } else if (p.ix === 0 && st === SN && speed < 48) {
-      rig.shoulderL.rotation.set(0.42, 0, 0.66);
-      rig.shoulderR.rotation.set(-0.42, 0, 0.66);
-      rig.elbowL.rotation.z = 0.62; rig.elbowR.rotation.z = 0.62;
+      const swayL = Math.sin(animT * 3.1 + idx) * 0.14;
+      const swayR = Math.sin(animT * 3.1 + idx + 1.1) * 0.14;
+      const ballH = clamp((ballZ - 6) / 68, 0, 1);
+      const lift = (ballH - 0.25) * 0.42;
+      rig.shoulderL.rotation.set(0.46 + swayL * 0.6, -0.22 + swayL * 0.4, clamp(0.48 + lift + swayR * 0.5, 0.18, 1.28));
+      rig.shoulderR.rotation.set(-(0.44 + swayR * 0.6), 0.20 - swayR * 0.4, clamp(0.50 + lift - swayL * 0.5, 0.18, 1.28));
+      rig.elbowL.rotation.z = clamp(0.84 - ballH * 0.24 + Math.sin(animT * 3.4 + idx) * 0.16, 0.35, 1.45);
+      rig.elbowR.rotation.z = clamp(0.88 - ballH * 0.24 - Math.sin(animT * 3.4 + idx + 0.9) * 0.16, 0.35, 1.45);
     } else if (stride) {
       const armAmp = (hasBall ? 0.58 : 0.86) * (0.45 + 0.55 * Math.min(1.08, spNorm));
       const flare = 0.14 + 0.14 * sp01 + Math.min(0.28, Math.abs(hr) * 0.55);
@@ -6038,6 +6757,133 @@ export class ApexPitchEngine {
     }
   }
 
+  /**
+   * Hard visual + physics anti-penetration resolver against the exact rendered 3D cleats, shins, and thighs
+   * of every nearby player so the ball never clips through player feet or legs from any angle.
+   */
+  private resolveRenderFootBallCollisions(bx: number, by: number, bz: number, isReplay: boolean): void {
+    if (isReplay || this.skillLobT > 0 || bz > 22 || (this.bl.pCd > 0.08 && Math.hypot(this.bl.vx, this.bl.vy) > 190)) {
+      this._visBallOffX = 0;
+      this._visBallOffZ = 0;
+      return;
+    }
+
+    const ballWx = wx(bx);
+    const ballWy = wy(bz) + REAL_BALL_RADIUS_M;
+    const ballWz = wz(by);
+    const caps = this._colCaps;
+    caps.length = 0;
+    let fallbackU = 1;
+    let fallbackV = 0;
+    let ownerInFrontDir: { u: number; v: number } | undefined;
+    let hasNearby = false;
+
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      if (p.off) continue;
+      const rg = this.rigs[i];
+      if (!rg || !rg.root.visible) continue;
+      const dxM = (bx - p.x) * WS;
+      const dyM = (by - p.y) * WS;
+      if (dxM * dxM + dyM * dyM > 1.35 * 1.35) continue;
+
+      hasNearby = true;
+      if (this.bl.ow === p.id) {
+        const pf = rg.root.rotation.y !== undefined ? -rg.root.rotation.y : p.fac;
+        fallbackU = Math.cos(pf);
+        fallbackV = Math.sin(pf);
+        ownerInFrontDir = { u: fallbackU, v: fallbackV };
+      }
+      rg.root.updateMatrixWorld(true);
+
+      const legs: readonly [THREE.Group, THREE.Group, THREE.Group][] = [
+        [rg.hipL, rg.kneeL, rg.bootL],
+        [rg.hipR, rg.kneeR, rg.bootR],
+      ];
+      for (let li = 0; li < legs.length; li++) {
+        const [hip, knee, boot] = legs[li];
+        // Boot mesh spans local x in [-0.072..+0.198], y in [-0.072..+0.016], half-width 0.047
+        this._colHeel.set(-0.065, -0.042, 0).applyMatrix4(boot.matrixWorld);
+        this._colToe.set(0.195, -0.042, 0).applyMatrix4(boot.matrixWorld);
+        this._colAnk.set(0, 0, 0).applyMatrix4(boot.matrixWorld);
+        this._colKnee.set(0, 0, 0).applyMatrix4(knee.matrixWorld);
+        this._colHip.set(0, 0, 0).applyMatrix4(hip.matrixWorld);
+
+        caps.push(
+          {
+            part: 'boot',
+            a: { x: this._colHeel.x, y: this._colHeel.y, z: this._colHeel.z },
+            b: { x: this._colToe.x, y: this._colToe.y, z: this._colToe.z },
+            radiusM: 0.052,
+          },
+          {
+            part: 'shin',
+            a: { x: this._colAnk.x, y: this._colAnk.y, z: this._colAnk.z },
+            b: { x: this._colKnee.x, y: this._colKnee.y, z: this._colKnee.z },
+            radiusM: 0.062,
+          },
+          {
+            part: 'thigh',
+            a: { x: this._colKnee.x, y: this._colKnee.y, z: this._colKnee.z },
+            b: { x: this._colHip.x, y: this._colHip.y, z: this._colHip.z },
+            radiusM: 0.072,
+          },
+        );
+      }
+    }
+
+    const vDt = this.fc26AnimDt > 0 ? this.fc26AnimDt : FDT;
+    const ownerEnt = this.bl.ow >= 0 ? this.pl[this.bl.ow] : null;
+    const isMovingDribbler = Boolean(
+      ownerEnt && !ownerEnt.off && Math.hypot(ownerEnt.vx, ownerEnt.vy) > 12,
+    );
+    const decay = Math.exp(-(isMovingDribbler ? 9.5 : 28) * vDt);
+    let targetOffX = 0;
+    let targetOffZ = 0;
+    if (hasNearby && caps.length > 0) {
+      const col = resolveBallCapsulesCollision3D(
+        { x: ballWx, y: ballWy, z: ballWz },
+        REAL_BALL_RADIUS_M,
+        caps,
+        {
+          upAxis: 'y',
+          fallbackDir: { u: fallbackU, v: fallbackV },
+          keepInFrontDir: ownerInFrontDir,
+          iterations: 4,
+          minUpCenter: REAL_BALL_RADIUS_M,
+        },
+      );
+      if (col.hit) {
+        targetOffX = col.center.x - ballWx;
+        targetOffZ = col.center.z - ballWz;
+      }
+    }
+    // Prevent leg clipping on genuine overlap while smoothing release/minor stride brushes so the ball never stutters!
+    const tgtMag = Math.hypot(targetOffX, targetOffZ);
+    const curMag = Math.hypot(this._visBallOffX, this._visBallOffZ);
+    if (tgtMag > curMag) {
+      if (isMovingDribbler && tgtMag - curMag < 0.085) {
+        const atk = 1 - Math.exp(-32 * vDt);
+        this._visBallOffX += (targetOffX - this._visBallOffX) * atk;
+        this._visBallOffZ += (targetOffZ - this._visBallOffZ) * atk;
+      } else {
+        this._visBallOffX = targetOffX;
+        this._visBallOffZ = targetOffZ;
+      }
+    } else {
+      this._visBallOffX = targetOffX + (this._visBallOffX - targetOffX) * decay;
+      this._visBallOffZ = targetOffZ + (this._visBallOffZ - targetOffZ) * decay;
+      if (Math.hypot(this._visBallOffX, this._visBallOffZ) < 0.002) {
+        this._visBallOffX = 0;
+        this._visBallOffZ = 0;
+      }
+    }
+    if (this._visBallOffX !== 0 || this._visBallOffZ !== 0) {
+      this.blMesh.position.set(ballWx + this._visBallOffX, ballWy, ballWz + this._visBallOffZ);
+      this.blShd.position.set(ballWx + this._visBallOffX, 0.03, ballWz + this._visBallOffZ);
+    }
+  }
+
   private render3D(al: number): void {
     const _animNow = performance.now();
     if (this.fc26AnimLastMs <= 0) this.fc26AnimLastMs = _animNow;
@@ -6049,6 +6895,20 @@ export class ApexPitchEngine {
         : clamp(_rawAnimDt, 0.001, 0.05);
     let bx = this.bl.px + (this.bl.x - this.bl.px) * al;
     let by = this.bl.py + (this.bl.y - this.bl.py) * al;
+    if (this.bl.ow >= 0) {
+      const owP = this.pl[this.bl.ow];
+      if (owP && !owP.off) {
+        const pol = interpolateOwnedBallPolar({
+          ownerPrevX: owP.px, ownerPrevY: owP.py,
+          ownerCurX: owP.x, ownerCurY: owP.y,
+          ballPrevX: this.bl.px, ballPrevY: this.bl.py,
+          ballCurX: this.bl.x, ballCurY: this.bl.y,
+          alpha: al,
+        });
+        bx = pol.x;
+        by = pol.y;
+      }
+    }
     let bz = this.bl.pz + (this.bl.z - this.bl.pz) * al;
     let rL = this.nRL; let rR = this.nRR; let isR = false; let rB = 0; let rB2 = 0; let rFr = 0;
 
@@ -6202,7 +7062,11 @@ export class ApexPitchEngine {
           continue;
         }
         px = p.px + (p.x - p.px) * al; py = p.py + (p.y - p.py) * al; pz = p.pz + (p.z - p.pz) * al;
-        fc = p.fac; st = p.state; hp = p.hP; hr = p.hR; hdR = p.hdR;
+        let dFac = p.fac - p.pFac;
+        while (dFac > Math.PI) dFac -= Math.PI * 2;
+        while (dFac < -Math.PI) dFac += Math.PI * 2;
+        fc = p.pFac + dFac * al;
+        st = p.state; hp = p.hP; hr = p.hR; hdR = p.hdR;
         str = p.str; bk = p.bicT; heel = p.heelT; par = p.parT; vx = p.vx; vy = p.vy; spd = Math.hypot(vx, vy);
         kA = p.kA; celT = p.celT; gkD = p.gkD; kdT = p.kdT; feintT = p.feintT;
         kickStyle = p.kickStyle; skillType = p.skillType; skillT = p.skillT;
@@ -6213,17 +7077,21 @@ export class ApexPitchEngine {
       const rx = wx(px); const rz = wz(py); const ry = wy(pz);
       let rX = 0; let rY = -fc; let rZ = 0; let yO = 0;
       if (st === SKN) { rX = kdT; yO = 0.25; }
-      else if (st === SSL) { rZ = 1.25; yO = 0.2; }
+      else if (st === SSL) {
+        const useSiSlideRig = !isR && Boolean(this.slideStates[i] && this.slideStates[i].phase !== 'NONE');
+        if (!useSiSlideRig) { rZ = 1.25; yO = 0.2; }
+      }
       else if (st === SDV) {
         rX = (gkD >= 0 ? 1 : -1) * (gkSaveType === 'FOOT_SAVE' ? 0.55 : 1.28);
         yO = gkSaveType === 'FOOT_SAVE' ? 0.16 : 0.45;
       }
       else if (bk > 0) { rZ = (1 - bk / 0.48) * 6.283; yO = 0.65; }
       const animT = isR ? this.rCur * 0.025 : this.M.t;
-      const useGkFc26 = !isR && p.ix === 0 && normalizeSiPhysicsConfig(this.cfg).betaSiPhysics;
+      const useGkFc26 = !isR && p.ix === 0;
       let gkShadowStretch = 0;
       if (useGkFc26) {
         const gkSt = this.gkAnimStates[p.tm];
+        const gkAnimCfg = normalizeSiAnimConfig(this.cfg);
         const gkOut = evaluateGKAnim(rg, gkSt, {
           dt: this.fc26AnimDt,
           animT,
@@ -6238,6 +7106,9 @@ export class ApexPitchEngine {
           posY: py,
           posZ: pz,
           state: st,
+          motionMatching: gkAnimCfg.betaSiMotionMatch,
+          motionWarping: gkAnimCfg.betaSiMotionMatch && gkAnimCfg.betaSiIK,
+          footLocking: gkAnimCfg.betaSiFootLock,
         });
         rX = gkOut.rX;
         rZ = gkOut.rZ;
@@ -6436,18 +7307,29 @@ export class ApexPitchEngine {
         }
       }
     }
+    this.resolveRenderFootBallCollisions(bx, by, bz, isR);
     if (!bSh) {
       this.shBar.style.display = 'none';
       this.shBar.classList.remove('is-sweet');
     }
     if (!stShown && this.stBar) this.stBar.style.display = 'none';
 
-    // Incoming pass landing ring
+    // Incoming pass landing ring (shrinks smoothly toward touchdown time on lofted passes)
     this.passRing.visible = !isR && this.M.pL.a && this.bl.ow < 0;
     if (this.passRing.visible) {
-      this.passRing.position.set(wx(this.M.pL.tx), 0.06, wz(this.M.pL.ty));
-      const s = 0.92 + Math.sin(this.M.t * 14) * 0.14;
-      this.passRing.scale.set(s, s, 1);
+      const L = this.M.pL;
+      this.passRing.position.set(wx(L.tx), 0.06, wz(L.ty));
+      const pMat = this.passRing.material as THREE.MeshBasicMaterial;
+      if (L.loft && L.dur > 0.05) {
+        const frac = clamp(L.remT / L.dur, 0, 1);
+        const s = 0.72 + frac * 0.85 + Math.sin(this.M.t * 16) * 0.04;
+        this.passRing.scale.set(s, s, 1);
+        pMat.color.setHex(frac < 0.22 ? 0x22d3ee : 0x38bdf8);
+      } else {
+        const s = 0.92 + Math.sin(this.M.t * 14) * 0.14;
+        this.passRing.scale.set(s, s, 1);
+        pMat.color.setHex(0x34d399);
+      }
     }
 
     // Shot-aim arc & target ring (ONLY visible while actively aiming/charging a kick!)
@@ -6761,6 +7643,33 @@ export class ApexPitchEngine {
       this._lastPartsAny = false;
     }
 
+    // Skid mark ground decals (object-pooled, fade out over 11.5–14.5 s)
+    let anySkid = false;
+    for (let i = 0; i < this.MAX_SKIDS; i++) if (this.skids[i].a) { anySkid = true; break; }
+    if (anySkid) {
+      for (let i = 0; i < this.MAX_SKIDS; i++) {
+        const sk = this.skids[i];
+        if (!sk.a) { this._m4.makeScale(0, 0, 0); this.skidMesh.setMatrixAt(i, this._m4); continue; }
+        const fade = clamp(sk.l / sk.ml, 0, 1);
+        this._eu.set(0, -sk.ang, 0);
+        this._q.setFromEuler(this._eu);
+        this._v.set(wx(sk.x), 0.022, wz(sk.y));
+        this._sc.set(sk.sx * (0.65 + 0.35 * fade), 1, sk.sz * (0.45 + 0.55 * fade));
+        this._m4.compose(this._v, this._q, this._sc);
+        this.skidMesh.setMatrixAt(i, this._m4);
+        this._cl.setHex(sk.c).lerp(this._skidFadeCol, (1 - fade) * 0.72);
+        this.skidMesh.setColorAt(i, this._cl);
+      }
+      this.skidMesh.instanceMatrix.needsUpdate = true;
+      if (this.skidMesh.instanceColor) this.skidMesh.instanceColor.needsUpdate = true;
+      this._lastSkidsAny = true;
+    } else if (this._lastSkidsAny) {
+      this._m4.makeScale(0, 0, 0);
+      for (let i = 0; i < this.MAX_SKIDS; i++) this.skidMesh.setMatrixAt(i, this._m4);
+      this.skidMesh.instanceMatrix.needsUpdate = true;
+      this._lastSkidsAny = false;
+    }
+
     // Flight trail (dirty-guarded)
     let anyTr = false;
     if (this.cfg.trl && !isR) {
@@ -6871,6 +7780,19 @@ export class ApexPitchEngine {
         round: Math.min(this.M.pen.kk[0], this.M.pen.kk[1]) + 1,
       },
       possessionTeam: this.bl.ow >= 0 ? this.pl[this.bl.ow].tm : this.bl.ltT,
+      carrierName:
+        this.bl.ow >= 0 && this.pl[this.bl.ow] && !this.pl[this.bl.ow].off
+          ? this.pl[this.bl.ow].name
+          : '',
+      carrierTeam:
+        this.bl.ow >= 0 && this.pl[this.bl.ow] && !this.pl[this.bl.ow].off
+          ? this.pl[this.bl.ow].tm
+          : -1,
+      activePlayerSpeedKmh: (() => {
+        const ap = this.pl[this.M.act[0]];
+        if (!ap || ap.off) return 0;
+        return Math.round(Math.hypot(ap.vx, ap.vy) * WS * 3.6 * 0.72 * 10) / 10;
+      })(),
       sidesSwapped: this.M.swp,
       matchReport:
         this.M.ph === 'HALFTIME' || this.M.ph === 'FULLTIME'

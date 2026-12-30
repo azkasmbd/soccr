@@ -358,23 +358,23 @@ export function applyRealisticKickPose(
 
     if (zone.id === 'LOW_POKE' && !isInstep) {
       out.hipLX = 0.06; out.hipLZ = 0.14 * w; out.kneeLZ = -0.24 * w;
-      out.hipRX = 0; out.hipRZ = -0.18 * w; out.kneeRZ = -0.32 * w;
+      out.hipRX = 0; out.hipRZ = -0.14 * w; out.kneeRZ = -0.26 * w;
       out.bootRZ = -8 * DEG * w; out.torsoPitch = 0.14 * w; out.spineYaw = -0.14 * w;
     } else if (isTrivela) {
-      out.hipLX = 0.14 * w; out.hipLZ = 0.28 * w; out.kneeLZ = -0.38 * w;
-      out.hipRX = 0.16 * w; out.hipRZ = -56 * DEG * w; out.kneeRZ = -92 * DEG * w;
-      out.bootRY = -38 * DEG * w; out.bootRX = 28 * DEG * w; out.bootRZ = -26 * DEG * w;
-      out.torsoRoll = -0.24 * w; out.spineYaw = -0.28 * w;
+      out.hipLX = 0.14 * w; out.hipLZ = 0.24 * w; out.kneeLZ = -0.34 * w;
+      out.hipRX = 0.14 * w; out.hipRZ = -28 * DEG * w; out.kneeRZ = -52 * DEG * w;
+      out.bootRY = -34 * DEG * w; out.bootRX = 24 * DEG * w; out.bootRZ = -22 * DEG * w;
+      out.torsoRoll = -0.22 * w; out.spineYaw = -0.26 * w;
     } else if (zone.id === 'FINESSE' || isFinesse) {
-      out.hipLX = 0.12 * w; out.hipLZ = 0.28 * w; out.kneeLZ = -0.36 * w;
-      out.hipRX = -0.26 * w; out.hipRZ = -50 * DEG * w; out.kneeRZ = -76 * DEG * w;
-      out.bootRY = 62 * DEG * w; out.bootRZ = -10 * DEG * w;
-      out.torsoRoll = -0.18 * w; out.spineYaw = -0.36 * w; out.torsoPitch = 0.10 * w;
+      out.hipLX = 0.12 * w; out.hipLZ = 0.24 * w; out.kneeLZ = -0.32 * w;
+      out.hipRX = -0.22 * w; out.hipRZ = -25 * DEG * w; out.kneeRZ = -44 * DEG * w;
+      out.bootRY = 54 * DEG * w; out.bootRZ = -10 * DEG * w;
+      out.torsoRoll = -0.16 * w; out.spineYaw = -0.32 * w; out.torsoPitch = 0.10 * w;
     } else {
-      out.hipLX = 0.10 * w; out.hipLZ = 0.34 * w; out.kneeLZ = -0.40 * w;
-      out.hipRX = -0.05; out.hipRZ = -65 * DEG * w; out.kneeRZ = -105 * DEG * w;
-      out.bootRZ = -48 * DEG * w;
-      out.torsoPitch = 0.22 * w; out.torsoRoll = -0.12 * w; out.spineYaw = -0.40 * w;
+      out.hipLX = 0.10 * w; out.hipLZ = 0.26 * w; out.kneeLZ = -0.34 * w;
+      out.hipRX = -0.04; out.hipRZ = -32 * DEG * w; out.kneeRZ = -58 * DEG * w;
+      out.bootRZ = -36 * DEG * w;
+      out.torsoPitch = 0.20 * w; out.torsoRoll = -0.10 * w; out.spineYaw = -0.34 * w;
     }
     out.armSpreadL = 0.36 + 0.34 * w; out.armSpreadR = 0.24 + 0.18 * w;
     out.armSwingL = 0.72 * w; out.armSwingR = -0.52 * w;

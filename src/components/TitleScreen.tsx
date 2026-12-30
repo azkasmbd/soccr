@@ -1,6 +1,7 @@
 import { Dumbbell, Maximize2, Minimize2, Palette, Play, Settings, Shield, Target, Trophy, Users, Wifi } from 'lucide-react';
 import { teamOvrSummary } from '../game/physics';
 import { formatKey, type Difficulty, type GameConfig, type KeyBindings, type TeamDef } from '../game/types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   cfg: GameConfig;
@@ -47,7 +48,7 @@ export function TitleScreen({
   const awaySum = teamOvrSummary(away);
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-8 pb-[max(16px,env(safe-area-inset-bottom))] select-none overflow-y-auto modal-scroll">
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-8 pt-[max(14px,env(safe-area-inset-top))] pl-[max(14px,env(safe-area-inset-left))] pr-[max(14px,env(safe-area-inset-right))] pb-[max(16px,env(safe-area-inset-bottom))] select-none overflow-y-auto overflow-x-hidden modal-scroll">
       {/* Subtle pure-CSS edge gradients for broadcast typography contrast (zero blur over WebGL) */}
       <div className="pointer-events-none fixed inset-x-0 top-0 h-36 bg-gradient-to-b from-[#040911]/88 via-[#040911]/42 to-transparent -z-10" />
       <div className="pointer-events-none fixed inset-x-0 bottom-0 h-52 bg-gradient-to-t from-[#040911]/92 via-[#040911]/48 to-transparent -z-10" />
@@ -79,11 +80,12 @@ export function TitleScreen({
         </div>
 
         {/* Minimal Right Utility Cluster */}
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={onOpenSquad}
-            className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#060c15]/92 hover:bg-emerald-500/20 border border-white/18 hover:border-emerald-400/80 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#060c15]/92 hover:bg-emerald-500/20 border border-white/18 hover:border-emerald-400/80 px-3 sm:px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Shield className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">Squad & Names</span>
@@ -92,7 +94,7 @@ export function TitleScreen({
           <button
             type="button"
             onClick={onOpenKit}
-            className="clip-tag min-h-[44px] flex items-center gap-1.5 bg-[#060c15]/92 hover:bg-emerald-500/20 border border-white/18 hover:border-emerald-400/80 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="clip-tag min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 bg-[#060c15]/92 hover:bg-emerald-500/20 border border-white/18 hover:border-emerald-400/80 px-3 sm:px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Palette className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">Kit Studio</span>
@@ -123,71 +125,73 @@ export function TitleScreen({
         <div className="pointer-events-auto flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           {/* Compact Fixture Strip & AI Diff */}
           <div className="flex flex-col gap-2">
-            <div className="clip-broadcast flex flex-wrap md:flex-nowrap items-center gap-2 sm:gap-3 bg-[#070d16]/94 border border-white/15 px-3.5 sm:px-4 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.52)]">
-              {/* Home team */}
-              <div className="flex items-center gap-2 shrink-0">
-                <span
-                  className="w-3.5 h-6 shrink-0 border border-white/30"
-                  style={{
-                    background: `linear-gradient(135deg, ${home.primary} 55%, ${home.secondary} 55%)`,
-                  }}
-                />
-                <div className="flex flex-col">
-                  <select
-                    aria-label="Home team"
-                    value={cfg.hId}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      onChangeTeams(next, next === cfg.aId ? cfg.hId : cfg.aId);
+            <div className="clip-broadcast flex flex-col sm:flex-row sm:flex-nowrap items-stretch sm:items-center gap-2 sm:gap-3 bg-[#070d16]/94 border border-white/15 px-3.5 sm:px-4 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.52)]">
+              <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-3 min-w-0">
+                {/* Home team */}
+                <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-none">
+                  <span
+                    className="w-3 h-6 shrink-0 border border-white/30"
+                    style={{
+                      background: `linear-gradient(135deg, ${home.primary} 55%, ${home.secondary} 55%)`,
                     }}
-                    className="bg-transparent text-base sm:text-sm font-bold text-white outline-none cursor-pointer pr-1 min-h-[32px]"
-                  >
-                    {teams.map((t) => (
-                      <option key={t.id} value={t.id} className="bg-[#0b131f] text-white">
-                        {t.code} · {t.name}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="font-display text-xs font-bold tracking-wider text-emerald-400 tabular-nums leading-none mt-0.5 whitespace-nowrap">
-                    OVR {homeSum.ovr} · GK {homeSum.gk}
-                  </span>
+                  />
+                  <div className="flex flex-col min-w-0">
+                    <select
+                      aria-label="Home team"
+                      value={cfg.hId}
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        onChangeTeams(next, next === cfg.aId ? cfg.hId : cfg.aId);
+                      }}
+                      className="bg-transparent text-sm font-bold text-white outline-none cursor-pointer pr-1 min-h-[32px] max-w-full truncate"
+                    >
+                      {teams.map((t) => (
+                        <option key={t.id} value={t.id} className="bg-[#0b131f] text-white">
+                          {t.code} · {t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-display text-[11px] sm:text-xs font-bold tracking-wider text-emerald-400 tabular-nums leading-none mt-0.5 whitespace-nowrap">
+                      OVR {homeSum.ovr} · GK {homeSum.gk}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <span className="font-display italic font-extrabold text-lg text-slate-400 px-1 shrink-0">VS</span>
+                <span className="font-display italic font-extrabold text-base sm:text-lg text-slate-400 px-0.5 sm:px-1 shrink-0">VS</span>
 
-              {/* Away team */}
-              <div className="flex items-center gap-2 shrink-0">
-                <span
-                  className="w-3.5 h-6 shrink-0 border border-white/30"
-                  style={{
-                    background: `linear-gradient(135deg, ${away.primary} 55%, ${away.secondary} 55%)`,
-                  }}
-                />
-                <div className="flex flex-col">
-                  <select
-                    aria-label="Away team"
-                    value={cfg.aId}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      onChangeTeams(next === cfg.hId ? cfg.aId : cfg.hId, next);
+                {/* Away team */}
+                <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-none">
+                  <span
+                    className="w-3 h-6 shrink-0 border border-white/30"
+                    style={{
+                      background: `linear-gradient(135deg, ${away.primary} 55%, ${away.secondary} 55%)`,
                     }}
-                    className="bg-transparent text-base sm:text-sm font-bold text-white outline-none cursor-pointer pr-1 min-h-[32px]"
-                  >
-                    {teams.map((t) => (
-                      <option key={t.id} value={t.id} className="bg-[#0b131f] text-white">
-                        {t.code} · {t.name}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="font-display text-xs font-bold tracking-wider text-slate-300 tabular-nums leading-none mt-0.5 whitespace-nowrap">
-                    OVR {awaySum.ovr} · GK {awaySum.gk}
-                  </span>
+                  />
+                  <div className="flex flex-col min-w-0">
+                    <select
+                      aria-label="Away team"
+                      value={cfg.aId}
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        onChangeTeams(next === cfg.hId ? cfg.aId : cfg.hId, next);
+                      }}
+                      className="bg-transparent text-sm font-bold text-white outline-none cursor-pointer pr-1 min-h-[32px] max-w-full truncate"
+                    >
+                      {teams.map((t) => (
+                        <option key={t.id} value={t.id} className="bg-[#0b131f] text-white">
+                          {t.code} · {t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-display text-[11px] sm:text-xs font-bold tracking-wider text-slate-300 tabular-nums leading-none mt-0.5 whitespace-nowrap">
+                      OVR {awaySum.ovr} · GK {awaySum.gk}
+                    </span>
+                  </div>
                 </div>
               </div>
 
               {/* Difficulty Switch */}
-              <div className="flex items-center gap-1 pl-2 sm:pl-3 border-l border-white/15 shrink-0">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1 pt-2 sm:pt-0 sm:pl-3 border-t sm:border-t-0 sm:border-l border-white/15 shrink-0">
                 {DIFFS.map((d) => {
                   const active = cfg.diff === d;
                   return (
@@ -259,7 +263,7 @@ export function TitleScreen({
             type="button"
             data-start="true"
             onClick={onStartSolo}
-            className="clip-broadcast group min-h-[54px] flex items-center justify-center gap-3 bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-[#04130d] px-10 py-3.5 sm:py-4 shadow-[0_12px_34px_rgba(16,185,129,0.42)] transition-all cursor-pointer shrink-0"
+            className="clip-broadcast group w-full lg:w-auto min-h-[54px] flex items-center justify-center gap-3 bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-[#04130d] px-8 sm:px-10 py-3.5 sm:py-4 shadow-[0_12px_34px_rgba(16,185,129,0.42)] transition-all cursor-pointer shrink-0"
           >
             <Play className="w-6 h-6 fill-current" />
             <span className="font-display italic font-extrabold text-3xl sm:text-4xl tracking-wider leading-none whitespace-nowrap">

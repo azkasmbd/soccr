@@ -297,6 +297,57 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
 }
 
+interface LaneSafety {
+  minClear: number;
+  interceptRisk: number;
+}
+
+function passLaneSafety(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  actors: SimpleActor[],
+  myTeam: number,
+  estPassSpeed = 520,
+): LaneSafety {
+  const abx = toX - fromX;
+  const aby = toY - fromY;
+  const abLen = Math.hypot(abx, aby) || 1;
+  const ab2 = abLen * abLen;
+  let minClear = 999;
+  let interceptRisk = 0;
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (o.off || o.tm === myTeam) continue;
+    const tCur = clamp(((o.x - fromX) * abx + (o.y - fromY) * aby) / ab2, 0, 1);
+    const dCur = Math.hypot(o.x - (fromX + abx * tCur), o.y - (fromY + aby * tCur));
+    if (dCur < minClear) minClear = dCur;
+
+    // Predict where defender moves by the time the ball arrives at their projection along the lane
+    const tBall = (tCur * abLen) / Math.max(260, estPassSpeed);
+    const predOx = o.x + o.vx * Math.min(0.65, tBall) * 0.8;
+    const predOy = o.y + o.vy * Math.min(0.65, tBall) * 0.8;
+    const tPred = clamp(((predOx - fromX) * abx + (predOy - fromY) * aby) / ab2, 0, 1);
+    const dPred = Math.hypot(predOx - (fromX + abx * tPred), predOy - (fromY + aby * tPred));
+    const dEff = Math.min(dCur, dPred);
+    if (dPred < minClear) minClear = dPred;
+
+    // Ignore defenders right behind the passer (t <= 0.04) or behind the target (t >= 0.99)
+    if (tCur > 0.04 && tCur < 0.99) {
+      const defMaxSpd = 175 + clamp(o.pac ?? 72, 50, 99) * 1.15;
+      const tDef = Math.max(0, dEff - 22) / defMaxSpd;
+      if (tDef <= tBall + 0.07) {
+        const margin = clamp(1 - tDef / Math.max(0.12, tBall + 0.07), 0, 1);
+        const bodyFactor = dEff < 36 ? 1.0 : dEff < 62 ? 0.65 : 0.35;
+        const r = clamp(margin * bodyFactor + (dEff < 32 ? 0.55 : 0), 0, 1);
+        if (r > interceptRisk) interceptRisk = r;
+      }
+    }
+  }
+  return { minClear, interceptRisk };
+}
+
 function laneClearanceFor(
   fromX: number,
   fromY: number,
@@ -304,15 +355,9 @@ function laneClearanceFor(
   toY: number,
   actors: SimpleActor[],
   myTeam: number,
+  estPassSpeed = 520,
 ): number {
-  let minDist = 999;
-  for (let i = 0; i < actors.length; i++) {
-    const o = actors[i];
-    if (o.off || o.tm === myTeam) continue;
-    const d = distToSegment(o.x, o.y, fromX, fromY, toX, toY);
-    if (d < minDist) minDist = d;
-  }
-  return minDist;
+  return passLaneSafety(fromX, fromY, toX, toY, actors, myTeam, estPassSpeed).minClear;
 }
 
 function nearestDefenderDist(x: number, y: number, actors: SimpleActor[], myTeam: number): number {
@@ -326,10 +371,276 @@ function nearestDefenderDist(x: number, y: number, actors: SimpleActor[], myTeam
   return minDist;
 }
 
+export interface PlanPassOptions {
+  /** Active gravity multiplier matching ballPhys(ball, dt, gravScale) (e.g., 0.76 in SI Beta mode). */
+  gravScale?: number;
+  /** Backspin lift applied in ballPhys for lofted chips/lobs (default 0.55 for kind === 'C'). */
+  backspin?: number;
+  /** Initial ball height in px at launch (matching ball.z passed to ballPhys). */
+  z0?: number;
+}
+
+const LOB_AIR_DRAG_RATE = -60 * Math.log(C.bl.aDrag);
+
+function computeLoftedFlightTime(
+  dist: number,
+  kind: PassKind,
+  pressDist = 999,
+  receiverSpeed = 0,
+  receiverRadialSpeed = 0,
+): number {
+  const safeDist = Math.max(40, dist);
+  // Smooth sub-linear curve proportional to distance (eliminates flat hang-time for short lobs
+  // and overly floaty moonballs for long switches across both SI Beta and Classic).
+  const baseT =
+    kind === 'TH'
+      ? clamp(0.28 + Math.sqrt(safeDist) * 0.0285, 0.40, 1.04)
+      : clamp(0.32 + Math.pow(safeDist, 0.545) * 0.0282, 0.54, 1.40);
+  const pressLift = kind === 'C' && pressDist < 115 ? (1 - pressDist / 115) * 0.07 : 0;
+  // Adaptive timing to receiver speed & run vector:
+  // - Stationary target: slightly crisper drop so defenders can't close down under a floater
+  // - Sprinting away: firmer/faster loft so lead distance doesn't balloon toward GK/byline
+  // - Checking short toward passer: firmer/faster loft to match closing gap
+  const sp = Math.max(0, receiverSpeed);
+  const staticTrim = sp < 55 ? -(1 - sp / 55) * 0.028 : 0;
+  const runRadTrim =
+    receiverRadialSpeed > 30
+      ? -clamp((receiverRadialSpeed - 30) / 260, 0, 1) * (kind === 'C' ? 0.115 : 0.075)
+      : receiverRadialSpeed < -30
+        ? -clamp((-receiverRadialSpeed - 30) / 260, 0, 1) * (kind === 'C' ? 0.085 : 0.06)
+        : 0;
+  return clamp(baseT + pressLift + staticTrim + runRadTrim, kind === 'TH' ? 0.36 : 0.48, kind === 'TH' ? 1.08 : 1.44);
+}
+
+/**
+ * Computes the minimum lob flight time required so the ball physically clears
+ * every opponent standing inside the pass corridor (`ball -> target`), matching
+ * the real `ballPhys` air-drag & backspin-lift arc. Returns `0` when the lane
+ * is clear so unobstructed lobs stay crisp and fast.
+ */
+function computeLobClearanceMinFlightTime(
+  ballX: number,
+  ballY: number,
+  toX: number,
+  toY: number,
+  kind: PassKind,
+  actors: SimpleActor[] | undefined,
+  myTeam: number,
+  gravScale: number,
+  backspin: number,
+  z0: number,
+): number {
+  if (!actors || actors.length === 0) return 0;
+  const dx = toX - ballX;
+  const dy = toY - ballY;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 48) return 0;
+  const dirX = dx / dist;
+  const dirY = dy / dist;
+  const gs = clamp(gravScale, 0.7, 1.8);
+  const bs = kind === 'C' ? Math.max(0, backspin) : 0;
+  const gEff = C.bl.grav * gs;
+  const gNet = Math.max(220, gEff - bs * 195);
+  const maxT = kind === 'TH' ? 1.32 : 1.78;
+  // In `ballCol3D`, body/chest blocks up to ~28px (d<=28) and head/jump blocks up to 56.25px (rM=2.25, d<=24).
+  const maxPasserEdge = Math.max(28, Math.min(dist - 24, dist * 0.90));
+  let neededT = 0;
+
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (o.off || o.tm === myTeam) continue;
+    // Check both current position and a light drift estimate so slow/closing blockers are always cleared
+    const sRaw = (o.x - ballX) * dirX + (o.y - ballY) * dirY;
+    const tEst = clamp(sRaw / 430, 0, 0.65);
+    const oxP = o.x + clamp(o.vx * tEst, -32, 32);
+    const oyP = o.y + clamp(o.vy * tEst, -32, 32);
+    const sPred = (oxP - ballX) * dirX + (oyP - ballY) * dirY;
+
+    const dPerpRaw = Math.abs((o.x - ballX) * (-dirY) + (o.y - ballY) * dirX);
+    const dPerpPred = Math.abs((oxP - ballX) * (-dirY) + (oyP - ballY) * dirX);
+    const usePred = sPred >= 22 && sPred <= maxPasserEdge && dPerpPred < dPerpRaw;
+    const s = usePred ? sPred : sRaw;
+    const dPerp = usePred ? dPerpPred : dPerpRaw;
+
+    if (s < 22 || s > maxPasserEdge || dPerp > 42) continue;
+
+    // Dead-center blockers need full head+margin clearance (63px > 56.25px collision ceiling);
+    // slightly off-center blockers taper smoothly to 46px.
+    const latFrac = clamp(1 - (dPerp - 20) / 22, 0, 1);
+    const reqZ = 46 + latFrac * 17;
+    const zNeed = Math.max(0, reqZ - Math.max(0, z0));
+    // Account for air drag making the ball reach `s` slightly earlier than `s/dist * T`
+    const uEff = clamp((s / dist) * 0.88, 0.09, 0.88);
+    const denom = Math.max(0.06, 0.5 * gNet * uEff * (1 - uEff));
+    const tCand = clamp(Math.sqrt(zNeed / denom), 0, maxT);
+    if (tCand > neededT) neededT = tCand;
+  }
+
+  // Exact discrete verification loop: ensure ballPhys z(s) truly clears every corridor blocker
+  if (neededT > 0) {
+    const dt = 1 / 60;
+    const aDragStep = Math.pow(C.bl.aDrag, dt * 60);
+    const gFricStep = Math.pow(C.bl.gFric, dt * 60);
+    for (let refine = 0; refine < 3; refine++) {
+      const sol = solveLobBallisticLaunch(dist, kind, 999, gs, bs, z0, 0, 0, neededT);
+      let worstDeficit = 0;
+      let z = Math.max(0, z0);
+      let cvz = sol.vz;
+      let spd = sol.flatSpd;
+      let range = 0;
+      let tick = 0;
+      // Record height samples as range advances
+      const maxChecks = actors.length;
+      while (tick < 220 && range <= dist) {
+        for (let i = 0; i < maxChecks; i++) {
+          const o = actors[i];
+          if (o.off || o.tm === myTeam) continue;
+          const s = (o.x - ballX) * dirX + (o.y - ballY) * dirY;
+          if (s < 22 || s > maxPasserEdge) continue;
+          const dPerp = Math.abs((o.x - ballX) * (-dirY) + (o.y - ballY) * dirX);
+          if (dPerp > 40) continue;
+          if (Math.abs(range - s) <= spd * dt * 0.65) {
+            const latFrac = clamp(1 - (dPerp - 20) / 20, 0, 1);
+            const reqZ = 46 + latFrac * 17;
+            const deficit = reqZ - z;
+            if (deficit > worstDeficit) worstDeficit = deficit;
+          }
+        }
+        const inAir = z > 2;
+        if (bs > 0.01 && inAir && spd > 80) cvz += bs * 195 * dt;
+        spd *= inAir ? aDragStep : gFricStep;
+        cvz -= gEff * dt;
+        z += cvz * dt;
+        range += spd * dt;
+        tick++;
+        if (z <= 0 && tick > 1) break;
+      }
+      if (worstDeficit <= 1.0 || neededT >= maxT) break;
+      neededT = clamp(neededT + clamp(worstDeficit * 0.012, 0.05, 0.22), neededT, maxT);
+    }
+  }
+
+  return neededT;
+}
+
+/**
+ * Exact discrete ballistic + air-drag + backspin-lift solver matching `ballPhys(ball, 1/60, gravScale)`
+ * tick-by-tick (including the `z > 2` backspin lift activation threshold), giving < 2 px landing error
+ * across all distances and gravity scales (SI Beta 0.76x, Classic 1.0x, Auto Normal 1.18x), while
+ * adapting arc flight time smoothly to distance, receiver velocity, and optional blocker-clearance floor.
+ */
+export function solveLobBallisticLaunch(
+  dist: number,
+  kind: PassKind,
+  pressDist = 999,
+  gravScale = 1,
+  backspin = 0.55,
+  z0 = 0,
+  receiverSpeed = 0,
+  receiverRadialSpeed = 0,
+  minFlightTime = 0,
+): { flatSpd: number; vz: number; flightTime: number } {
+  const gs = clamp(gravScale, 0.7, 1.8);
+  const bs = kind === 'C' ? Math.max(0, backspin) : 0;
+  const gEff = C.bl.grav * gs;
+  const gNet = Math.max(220, gEff - bs * 195);
+  const baseDesiredT = computeLoftedFlightTime(dist, kind, pressDist, receiverSpeed, receiverRadialSpeed);
+  const maxT = kind === 'TH' ? 1.32 : 1.78;
+  const desiredT = clamp(Math.max(baseDesiredT, minFlightTime), kind === 'TH' ? 0.36 : 0.48, maxT);
+  // Gravity-and-distance-aware vz bounds (NO hardcoded 210 floor that flattened short SI Beta lobs!).
+  const minVz = Math.max(kind === 'TH' ? 115 : 122, 0.5 * gNet * (kind === 'TH' ? 0.36 : 0.46));
+  const maxVz = kind === 'TH' ? 460 : 680;
+  const vz = clamp(
+    (0.5 * gNet * desiredT * desiredT - Math.max(0, z0)) / Math.max(0.24, desiredT),
+    minVz,
+    maxVz,
+  );
+
+  // Match `ballPhys(ball, 1/60, gravScale)` tick-by-tick with fixed-point refinement
+  // so air-drag and the `s2 > 80` backspin threshold are exact across all ranges.
+  const dt = 1 / 60;
+  const aDragStep = Math.pow(C.bl.aDrag, dt * 60);
+  const gFricStep = Math.pow(C.bl.gFric, dt * 60);
+  let estFlatSpd = clamp(dist / Math.max(0.32, desiredT * 0.87), 120, 920);
+  let flightTime = desiredT;
+  let flatSpd = estFlatSpd;
+
+  for (let pass = 0; pass < 6; pass++) {
+    let z = Math.max(0, z0);
+    let cvz = vz;
+    let spd = estFlatSpd;
+    let range = 0;
+    let exactT = 0;
+    for (let tick = 0; tick < 260; tick++) {
+      const inAir = z > 2;
+      if (bs > 0.01 && inAir && spd > 80) {
+        cvz += bs * 195 * dt;
+      }
+      const dm = inAir ? aDragStep : gFricStep;
+      spd *= dm;
+      cvz -= gEff * dt;
+      const nextZ = z + cvz * dt;
+      const stepDx = spd * dt;
+      if (nextZ <= 0 && tick > 0) {
+        range += stepDx;
+        exactT += dt;
+        break;
+      }
+      range += stepDx;
+      exactT += dt;
+      z = nextZ;
+    }
+    flightTime = Math.max(0.18, exactT);
+    const scale = range > 1 ? dist / range : 1;
+    flatSpd = clamp(estFlatSpd * scale, 100, 960);
+    if (Math.abs(flatSpd - estFlatSpd) < 0.08) break;
+    estFlatSpd = flatSpd;
+  }
+
+  return { flatSpd, vz, flightTime };
+}
+
+function predictLandingZoneSpace(
+  landX: number,
+  landY: number,
+  flightTime: number,
+  actors: SimpleActor[],
+  myTeam: number,
+  atkDir: number,
+): { minOppDist: number; gkClaimRisk: number; awayX: number; awayY: number } {
+  let minOppDist = 999;
+  let gkClaimRisk = 0;
+  let awayX = 0;
+  let awayY = 0;
+  const oppGoalX = atkDir === 1 ? FW : 0;
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (o.off || o.tm === myTeam) continue;
+    const tPred = Math.min(0.78, flightTime) * 0.72;
+    const ox = o.x + o.vx * tPred;
+    const oy = o.y + o.vy * tPred;
+    const d = Math.hypot(landX - ox, landY - oy);
+    if (d < minOppDist) {
+      minOppDist = d;
+      if (d > 1e-3) {
+        awayX = (landX - ox) / d;
+        awayY = (landY - oy) / d;
+      }
+    }
+    if (o.ix === 0 && Math.abs(landX - oppGoalX) < 250) {
+      const dGk = Math.hypot(landX - ox, landY - oy);
+      if (dGk < 88) {
+        gkClaimRisk = Math.max(gkClaimRisk, clamp((88 - dGk) / 88, 0, 1));
+      }
+    }
+  }
+  return { minOppDist, gkClaimRisk, awayX, awayY };
+}
+
 /**
  * Predicts where a teammate will be when the pass arrives using iterative
- * flight-time solving with the ball's real ground friction constant.
- * Adapts smoothly to sprint runs, lateral cuts, and checking back to feet.
+ * flight-time solving with the ball's real ground friction (ground/through)
+ * or exact discrete ballistic solver (lob/chip).
  */
 function predictReceiverPoint(
   ballX: number,
@@ -338,42 +649,85 @@ function predictReceiverPoint(
   kind: PassKind,
   atkDir: number,
   passSpeedBase: number,
+  pressDist = 999,
+  ballOpts?: PlanPassOptions,
+  actors?: SimpleActor[],
 ): { x: number; y: number; flightTime: number } {
   const K = -60 * Math.log(C.bl.gFric);
   const lofted = kind === 'C' || kind === 'TH';
-  const thrLead = kind === 'T' ? atkDir * 68 : 0;
   const sp = Math.hypot(mate.vx, mate.vy);
   const runDirX = sp > 25 ? mate.vx / sp : Math.cos(mate.fac);
   const runDirY = sp > 25 ? mate.vy / sp : Math.sin(mate.fac);
-  // Subtle lead boost when teammate is actively attacking forward space
   const isMovingForward = runDirX * atkDir > 0.2 && sp > 40;
-  const extraLead = kind === 'T' ? 44 : isMovingForward ? 20 : sp > 30 ? 10 : 0;
+  const oppGoalX = atkDir === 1 ? FW : 0;
+  const oppGoalDist = Math.abs(oppGoalX - mate.x);
+  // Scale through-ball lead realistically with goal proximity & runner speed so it NEVER overruns into GK/byline
+  const nearGoalScale = clamp((oppGoalDist - 90) / 150, 0.18, 1.0);
+  const thrLead = kind === 'T' ? atkDir * (34 * nearGoalScale) : 0;
+  const extraLead =
+    kind === 'T'
+      ? clamp(sp / 210, 0.12, 1.0) * 26 * nearGoalScale
+      : !lofted && isMovingForward && sp > 55
+        ? 16
+        : !lofted && sp > 38
+          ? 7
+          : 0;
 
   let lx = mate.x + thrLead;
   let ly = mate.y;
   let flightTime = 0.35;
+  const gs = clamp(ballOpts?.gravScale ?? 1, 0.7, 1.8);
+  const bs = kind === 'C' ? (ballOpts?.backspin ?? 0.55) : 0;
+  const z0 = ballOpts?.z0 ?? 0;
 
-  for (let it = 0; it < 6; it++) {
-    const d = Math.hypot(lx - ballX, ly - ballY);
+  for (let it = 0; it < 8; it++) {
+    const rdx = lx - ballX;
+    const rdy = ly - ballY;
+    const d = Math.hypot(rdx, rdy);
+    const rayX = d > 1e-3 ? rdx / d : atkDir;
+    const rayY = d > 1e-3 ? rdy / d : 0;
+    const recRad = mate.vx * rayX + mate.vy * rayY;
     if (lofted) {
-      // Account subtly for aerial drag so lofted passes land on stride
-      flightTime = clamp(d / 495, 0.36, 1.22);
+      const clearMinT = computeLobClearanceMinFlightTime(ballX, ballY, lx, ly, kind, actors, mate.tm, gs, bs, z0);
+      flightTime = solveLobBallisticLaunch(d, kind, pressDist, gs, bs, z0, sp, recRad, clearMinT).flightTime;
     } else {
-      const ratio = clamp((d * K) / Math.max(280, passSpeedBase), 0, 0.78);
+      const ratio = clamp((d * K) / Math.max(260, passSpeedBase), 0, 0.80);
       flightTime = -Math.log(1 - ratio) / K;
       flightTime = clamp(flightTime, 0.08, 1.45);
     }
-    // Soften lateral/edge lead near touchlines so wingers receive inside the pitch
-    const nearEdgeY = mate.y < 110 || mate.y > FH - 110 ? 0.55 : 1.0;
-    const nearEdgeX = mate.x < 110 || mate.x > FW - 110 ? 0.6 : 1.0;
-    lx = mate.x + mate.vx * flightTime * 0.96 * nearEdgeX + thrLead + runDirX * extraLead * nearEdgeX;
-    ly = mate.y + mate.vy * flightTime * 0.96 * nearEdgeY + runDirY * extraLead * 0.55 * nearEdgeY;
+    // Only damp lead when the receiver is actually moving TOWARD a touchline/byline
+    // (runners cutting back inside from the flank keep full true velocity lead!).
+    const movingOutY = (mate.y < 120 && mate.vy < -15) || (mate.y > FH - 120 && mate.vy > 15);
+    const movingOutX = (mate.x < 120 && mate.vx < -15) || (mate.x > FW - 120 && mate.vx > 15);
+    const edgeDampY = movingOutY ? 0.55 : 1.0;
+    const edgeDampX = movingOutX ? 0.55 : 1.0;
+    const velLeadMul = lofted ? 0.98 : kind === 'T' ? 0.92 : 0.96;
+    const nextX = mate.x + mate.vx * flightTime * velLeadMul * edgeDampX + thrLead + runDirX * extraLead * edgeDampX;
+    const nextY = mate.y + mate.vy * flightTime * velLeadMul * edgeDampY + runDirY * extraLead * (kind === 'T' ? 0.75 : 0.55) * edgeDampY;
+    if (lofted && it >= 2 && Math.hypot(nextX - lx, nextY - ly) < 0.35) {
+      lx = nextX;
+      ly = nextY;
+      break;
+    }
+    lx = nextX;
+    ly = nextY;
   }
 
-  // Keep target strictly inside the playable pitch margin
+  // Keep lobbed landing points safely inside touchlines so runners don't chase off-pitch
+  const pad = lofted ? 58 : kind === 'T' ? 52 : 46;
+  const cx = clamp(lx, pad, FW - pad);
+  const cy = clamp(ly, pad, FH - pad);
+  if (lofted) {
+    const cd = Math.hypot(cx - ballX, cy - ballY);
+    const cRayX = cd > 1e-3 ? (cx - ballX) / cd : atkDir;
+    const cRayY = cd > 1e-3 ? (cy - ballY) / cd : 0;
+    const cRad = mate.vx * cRayX + mate.vy * cRayY;
+    const clearMinT = computeLobClearanceMinFlightTime(ballX, ballY, cx, cy, kind, actors, mate.tm, gs, bs, z0);
+    flightTime = solveLobBallisticLaunch(cd, kind, pressDist, gs, bs, z0, sp, cRad, clearMinT).flightTime;
+  }
   return {
-    x: clamp(lx, 46, FW - 46),
-    y: clamp(ly, 46, FH - 46),
+    x: cx,
+    y: cy,
     flightTime,
   };
 }
@@ -382,9 +736,9 @@ function predictReceiverPoint(
  * Intelligent target-based pass selection:
  * - Decoupled from player body facing! Facing out-of-bounds will NEVER force a pass out-of-bounds.
  * - Uses player input stick (if held and pointing toward a valid region) as a strong tactical preference,
- *   while ALWAYS falling back to the highest-scoring open teammate in bounds if no one is in the narrow cone.
- * - Scores candidates by: directional intent, passing lane clearance (defender gap analysis),
- *   receiver openness, distance practicality, and forward progression.
+ *   while ALWAYS falling back to the highest-scoring open teammate in bounds if the aimed lane is blocked.
+ * - Scores candidates by: directional intent, dynamic passing-lane interception safety,
+ *   receiver openness/marking (plus landing-zone space & GK-claim risk for lofted passes), distance practicality, and forward progression.
  */
 export function planSmartPass(
   passer: SimpleActor,
@@ -397,6 +751,7 @@ export function planSmartPass(
   actors: SimpleActor[],
   fixedAngle: number | null = null,
   jitter = 0,
+  ballOpts?: PlanPassOptions,
 ): PassPlan {
   const pasN = (passer.pas - 50) / 49;
   const pSpMult = 0.94 + pasN * 0.22;
@@ -438,59 +793,86 @@ export function planSmartPass(
   let bestClearance = 200;
 
   const K = -60 * Math.log(C.bl.gFric);
-  const arriveBase = kind === 'T' ? 315 : 265;
+  const arriveBase = kind === 'T' ? 235 : 255;
+  const lofted = kind === 'C' || kind === 'TH';
 
-  for (let i = 0; i < actors.length; i++) {
-    const m = actors[i];
-    if (m.off || m.tm !== passer.tm || m.id === passer.id) continue;
+  const evalCandidate = (m: SimpleActor) => {
     const dx = m.x - passer.x;
     const dy = m.y - passer.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 42 || dist > 1250) continue;
-
-    // GK never passes backward behind own position
-    if (passer.ix === 0 && (m.x - passer.x) * atkDir < 15) continue;
-    // Slight penalty for passing back to GK unless intentional or close
+    if (dist < 42 || dist > 1250) return null;
+    if (passer.ix === 0 && (m.x - passer.x) * atkDir < 15) return null;
     const gkPenalty = m.ix === 0 ? (dist > 380 ? -180 : -65) : 0;
 
-    // Predict where teammate will be when ball arrives
-    const prelimSpd = clamp((arriveBase + dist * K) * pSpMult, 400, 860);
-    const pred = predictReceiverPoint(ballX, ballY, m, kind, atkDir, prelimSpd);
-
+    const prelimSpd = clamp((arriveBase + dist * K) * pSpMult, 360, 860);
+    const pred = predictReceiverPoint(ballX, ballY, m, kind, atkDir, prelimSpd, pressDist, ballOpts, actors);
     const pdx = pred.x - ballX;
     const pdy = pred.y - ballY;
     const pDist = Math.hypot(pdx, pdy) || 1;
     const dirDot = (pdx / pDist) * aimX + (pdy / pDist) * aimY;
     const ang = Math.acos(clamp(dirDot, -1, 1));
+    if (fixedAngle !== null && dirDot < 0.86) return null;
 
-    // Lane clearance & receiver openness
-    const laneClear = laneClearanceFor(ballX, ballY, pred.x, pred.y, actors, passer.tm);
+    const safety = passLaneSafety(ballX, ballY, pred.x, pred.y, actors, passer.tm, prelimSpd);
+    const laneClear = safety.minClear;
     const recOpen = nearestDefenderDist(pred.x, pred.y, actors, passer.tm);
 
-    // When manual fixedAngle is supplied (corner / throw-in / free kick), strictly honor the aimed corridor
-    if (fixedAngle !== null && dirDot < 0.86) continue;
-
-    // Directional intent score:
-    // If input clearly points out of bounds, relax directional weight so the ball smartly snaps to an open teammate!
-    const dirWeight = fixedAngle !== null ? 520 : hasInput && !inputPointsOut ? 390 : 120;
+    const dirWeight = fixedAngle !== null ? 520 : hasInput && !inputPointsOut ? (kind === 'C' ? 440 : 360) : 120;
     const dirScore = dirDot * dirWeight;
+    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.35) ? 140 : 0;
 
-    // Reward wide-open lane & receiver space; penalize blocked lane decisively (unless chip/lofted)
-    const blockPenalty =
-      kind === 'C' || kind === 'TH' ? Math.max(0, 30 - laneClear) * 1.0 : Math.max(0, 68 - laneClear) * 4.8;
-    const opennessScore = Math.min(recOpen, 185) * 0.78;
-    const forwardScore = ((pred.x - ballX) * atkDir) * (kind === 'T' ? 0.42 : 0.16);
-    const distPenalty = Math.max(0, dist - 520) * 0.25 + dist * 0.07;
-    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.35) ? 165 : 0;
+    let blockPenalty = 0;
+    let markPenalty = 0;
+    let opennessScore = 0;
+    if (lofted) {
+      // For lob/chip passes, analyze the predicted touchdown space & opponent GK claim risk!
+      const landSpace = predictLandingZoneSpace(pred.x, pred.y, pred.flightTime, actors, passer.tm, atkDir);
+      // Only penalize immediate take-off smothering (< 46px in front), since lobs clear mid-lane defenders
+      let takeoffBlock = 0;
+      for (let oi = 0; oi < actors.length; oi++) {
+        const op = actors[oi];
+        if (op.off || op.tm === passer.tm) continue;
+        const proj = ((op.x - ballX) * pdx + (op.y - ballY) * pdy) / (pDist * pDist);
+        if (proj > 0.02 && proj < 0.14) {
+          const dPerp = Math.hypot(op.x - (ballX + pdx * proj), op.y - (ballY + pdy * proj));
+          if (dPerp < 26) takeoffBlock = Math.max(takeoffBlock, (26 - dPerp) * 4.5);
+        }
+      }
+      blockPenalty = takeoffBlock + (fixedAngle === null ? landSpace.gkClaimRisk * 360 : 0);
+      markPenalty = landSpace.minOppDist < 48 ? 220 + (48 - landSpace.minOppDist) * 7.5 : Math.max(0, 82 - landSpace.minOppDist) * 2.8;
+      opennessScore = Math.min(landSpace.minOppDist, 220) * 1.15;
+    } else {
+      // Decisive anti-interception penalty so blocked lanes NEVER lose to blind stick direction
+      blockPenalty = (laneClear < 32 ? 680 + (32 - laneClear) * 14 : laneClear < 60 ? 220 + (60 - laneClear) * 16.4 : Math.max(0, 92 - laneClear) * 4.5)
+        + safety.interceptRisk * 560;
+      if (kind === 'T') {
+        const throughSpace = predictLandingZoneSpace(pred.x, pred.y, pred.flightTime, actors, passer.tm, atkDir);
+        blockPenalty += throughSpace.gkClaimRisk * 340;
+        markPenalty = Math.max(0, 74 - throughSpace.minOppDist) * 4.8;
+        opennessScore = Math.min(throughSpace.minOppDist, 220) * 1.1;
+      } else {
+        markPenalty = Math.max(0, 56 - recOpen) * 4.4;
+        opennessScore = Math.min(recOpen, 200) * 0.95;
+      }
+    }
+    const forwardScore = ((pred.x - ballX) * atkDir) * (kind === 'T' ? 0.40 : lofted ? 0.24 : 0.16);
+    const distPenalty = Math.max(0, dist - (lofted ? 660 : 520)) * 0.25 + dist * (lofted ? 0.04 : 0.07);
 
-    const score = dirScore + coneBonus + opennessScore + forwardScore - blockPenalty - distPenalty + gkPenalty;
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = m.id;
-      bestPredX = pred.x;
-      bestPredY = pred.y;
-      bestFlight = pred.flightTime;
-      bestClearance = laneClear;
+    const score = dirScore + coneBonus + opennessScore + forwardScore - blockPenalty - markPenalty - distPenalty + gkPenalty;
+    return { id: m.id, score, pred, laneClear };
+  };
+
+  for (let i = 0; i < actors.length; i++) {
+    const m = actors[i];
+    if (m.off || m.tm !== passer.tm || m.id === passer.id) continue;
+    const ev = evalCandidate(m);
+    if (ev && ev.score > bestScore) {
+      bestScore = ev.score;
+      bestId = ev.id;
+      bestPredX = ev.pred.x;
+      bestPredY = ev.pred.y;
+      bestFlight = ev.pred.flightTime;
+      bestClearance = ev.laneClear;
     }
   }
 
@@ -498,12 +880,14 @@ export function planSmartPass(
   // Tighter lane clearance, closer pressing defender, longer distance, or through-ball -> FASTER zip pass!
   const targetDist = Math.hypot(bestPredX - ballX, bestPredY - ballY) || 1;
   const tightLaneBoost = bestClearance < 55 ? 165 : bestClearance < 95 ? 95 : bestClearance < 140 ? 40 : 0;
-  const pressureBoost = pressDist < 68 ? 115 : pressDist < 120 ? 55 : 0;
-  const longBoost = targetDist > 500 ? 110 : targetDist > 340 ? 55 : 0;
-  const driven = kind !== 'C' && kind !== 'TH' && (tightLaneBoost >= 95 || pressureBoost >= 115 || targetDist > 420);
+  const pressureBoost = pressDist < 68 ? (kind === 'T' ? 45 : 115) : pressDist < 120 ? (kind === 'T' ? 22 : 55) : 0;
+  const longBoost = targetDist > 500 ? (kind === 'T' ? 45 : 110) : targetDist > 340 ? (kind === 'T' ? 22 : 55) : 0;
+  const driven = kind !== 'C' && kind !== 'TH' && kind !== 'T' && (tightLaneBoost >= 95 || pressureBoost >= 115 || targetDist > 420);
 
-  let speed = clamp((arriveBase + targetDist * K + tightLaneBoost + pressureBoost + longBoost) * pSpMult, 410, 920);
-  if (kind === 'T') speed = clamp(speed * 1.07, 460, 940);
+  let speed =
+    kind === 'T'
+      ? clamp(arriveBase + targetDist * K + Math.min(36, tightLaneBoost * 0.25) + pressureBoost, 340, 860)
+      : clamp((arriveBase + targetDist * K + tightLaneBoost + pressureBoost + longBoost) * pSpMult, 390, 920);
 
   // If fixedAngle (free kick/corner/throw-in), preserve manual direction cleanly when no teammate is inside corridor
   let finalX = bestPredX;
@@ -518,16 +902,34 @@ export function planSmartPass(
   if (bestId >= 0) {
     const mate = actors.find((a) => a.id === bestId);
     if (mate) {
-      const refined = predictReceiverPoint(ballX, ballY, mate, kind, atkDir, speed);
+      const refined = predictReceiverPoint(ballX, ballY, mate, kind, atkDir, speed, pressDist, ballOpts, actors);
       finalX = refined.x;
       finalY = refined.y;
       bestFlight = refined.flightTime;
-      bestClearance = laneClearanceFor(ballX, ballY, finalX, finalY, actors, passer.tm);
+      // Tight space-seeking offset only when a defender is tightly shadowing the touchdown spot
+      if (kind === 'C' && fixedAngle === null) {
+        const ls = predictLandingZoneSpace(finalX, finalY, bestFlight, actors, passer.tm, atkDir);
+        if (ls.minOppDist < 85 && (ls.awayX !== 0 || ls.awayY !== 0)) {
+          const shiftPx = clamp((85 - ls.minOppDist) * 0.42, 6, 14);
+          const candX = clamp(finalX + ls.awayX * shiftPx, 58, FW - 58);
+          const candY = clamp(finalY + ls.awayY * shiftPx, 58, FH - 58);
+          const lsCand = predictLandingZoneSpace(candX, candY, bestFlight, actors, passer.tm, atkDir);
+          if (lsCand.minOppDist > ls.minOppDist + 1.5 && lsCand.gkClaimRisk <= ls.gkClaimRisk) {
+            finalX = candX;
+            finalY = candY;
+          }
+        }
+      } else if (kind === 'T' && fixedAngle === null) {
+        // Re-solve exact ground-friction speed for the refined through-ball distance
+        const refDist = Math.hypot(finalX - ballX, finalY - ballY) || 1;
+        speed = clamp(arriveBase + refDist * K + Math.min(36, tightLaneBoost * 0.25) + pressureBoost, 340, 860);
+      }
+      bestClearance = laneClearanceFor(ballX, ballY, finalX, finalY, actors, passer.tm, speed);
     }
   }
 
-  // Tight skill-based error only when jitter > 0 (keeps passes crisp & unit tests deterministic)
-  const errScale = (1 - pasN) * 6.5 * jitter;
+  // Tight skill-based error only when jitter > 0 (keeps lobs pinpoint & unit tests deterministic)
+  const errScale = (1 - pasN) * (lofted ? 0.6 : kind === 'T' ? 2.0 : 4.2) * jitter;
   if (errScale > 0) {
     finalX = clamp(finalX + (Math.random() * 2 - 1) * errScale, 36, FW - 36);
     finalY = clamp(finalY + (Math.random() * 2 - 1) * errScale, 36, FH - 36);
@@ -542,13 +944,15 @@ export function planSmartPass(
   // Body orientation drives ENERGY / MOMENTUM / ANIMATION — NEVER target direction!
   const faceDot = Math.cos(passer.fac) * dirX + Math.sin(passer.fac) * dirY;
   const isBackheel = kind === 'G' && faceDot < -0.45 && dist < 340;
-  const energyMult = isBackheel ? 0.92 : faceDot < -0.35 ? 0.94 : faceDot > 0.5 ? 1.04 : 1.0;
-  speed = clamp(speed * energyMult, 390, 940);
+  if (!lofted && kind !== 'T') {
+    const energyMult = isBackheel ? 0.92 : faceDot < -0.35 ? 0.94 : faceDot > 0.5 ? 1.04 : 1.0;
+    speed = clamp(speed * energyMult, 390, 940);
+  }
 
-  // Subtle wrap/spin when bending around an opponent close to the lane
+  // Wrap/spin away from a defender close to the lane so tight ground passes bend past outstretched boots
+  // (Disabled for lofted and through passes so arrival accuracy stays exact!)
   let spin = 0;
-  if (bestClearance < 52 && kind !== 'TH' && !isBackheel) {
-    // Curve slightly away from the closest blocking defender
+  if (!lofted && kind !== 'T' && bestClearance < 74 && !isBackheel) {
     let closestOpp: SimpleActor | null = null;
     let cd = 999;
     for (let i = 0; i < actors.length; i++) {
@@ -562,29 +966,46 @@ export function planSmartPass(
     }
     if (closestOpp) {
       const cross = dirX * (closestOpp.y - ballY) - dirY * (closestOpp.x - ballX);
-      spin = clamp((cross >= 0 ? -0.55 : 0.55) * (0.6 + pasN * 0.6), -1.1, 1.1);
+      const tightMul = bestClearance < 42 ? 1.35 : 1.0;
+      spin = clamp((cross >= 0 ? -0.62 : 0.62) * tightMul * (0.65 + pasN * 0.6), -1.25, 1.25);
     }
   }
 
-  const lofted = kind === 'C' || kind === 'TH';
   let vx = 0;
   let vy = 0;
   let vz = 0;
   if (lofted) {
-    const tf = clamp(dist / 515, 0.42, 1.16);
-    vz = kind === 'TH' ? clamp(0.5 * C.bl.grav * tf, 150, 290) : 0.5 * C.bl.grav * tf;
-    const flatSpd = clamp(dist / Math.max(0.3, (2 * vz) / C.bl.grav), 180, 800);
-    vx = dirX * flatSpd + passer.vx * C.ct.momInh * 0.35;
-    vy = dirY * flatSpd + passer.vy * C.ct.momInh * 0.35;
+    // Exact discrete ballistic + air-drag + backspin-lift solver matching ballPhys(ball, 1/60, gravScale),
+    // synchronized with the chosen receiver's actual speed & radial run component!
+    const gravScale = clamp(ballOpts?.gravScale ?? 1, 0.7, 1.8);
+    const backspin = kind === 'C' ? (ballOpts?.backspin ?? 0.55) : 0;
+    const z0 = ballOpts?.z0 ?? 0;
+    let recSpd = 0;
+    let recRad = 0;
+    if (bestId >= 0) {
+      const recMate = actors.find((a) => a.id === bestId);
+      if (recMate) {
+        recSpd = Math.hypot(recMate.vx, recMate.vy);
+        recRad = recMate.vx * dirX + recMate.vy * dirY;
+      }
+    }
+    const clearMinT = computeLobClearanceMinFlightTime(ballX, ballY, finalX, finalY, kind, actors, passer.tm, gravScale, backspin, z0);
+    const lobSol = solveLobBallisticLaunch(dist, kind, pressDist, gravScale, backspin, z0, recSpd, recRad, clearMinT);
+    vz = lobSol.vz;
+    bestFlight = lobSol.flightTime;
+    vx = dirX * lobSol.flatSpd;
+    vy = dirY * lobSol.flatSpd;
+    speed = lobSol.flatSpd;
   } else {
-    // Compensate slight passer momentum so the ball stays true to the predicted intercept point
+    // Preserve exact solved launch speed for pinpoint through/ground delivery
     const leadSpeed = speed * (1 + Math.abs(spin) * 0.04);
     vx = dirX * leadSpeed;
     vy = dirY * leadSpeed;
-    vz = kind === 'T' ? 40 : driven ? 14 : 10;
+    vz = kind === 'T' ? 16 : driven ? 14 : 10;
   }
 
-  if (passer.ix === 0 && vx * atkDir < 200) {
+  // Keep solved lofted GK trajectories uncorrupted (only nudge flat/ground GK clearances forward)
+  if (!lofted && passer.ix === 0 && vx * atkDir < 200) {
     const tot = Math.hypot(vx, vy) || speed;
     vx = atkDir * Math.max(240, tot * 0.72);
     vy = clamp(vy, -tot * 0.7, tot * 0.7);

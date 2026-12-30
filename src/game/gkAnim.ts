@@ -69,6 +69,8 @@ export type GKDistKind =
 
 export type GKPhysPhase = 'SET' | 'PLANT' | 'FLIGHT' | 'LAND_SLIDE' | 'RECOVER';
 
+export type GKMotionState = 'READY' | 'SHUFFLE' | 'BACKPEDAL' | 'RUSH' | 'SET_DROP' | 'DIVE';
+
 interface ArmIKOut {
   shX: number;
   shZ: number;
@@ -170,9 +172,11 @@ export interface GKAnimState {
   spineYaw: number; spineYawVel: number;
   pelvisYaw: number; pelvisYawVel: number;
   shLX: number; shLXVel: number;
+  shLY: number; shLYVel: number;
   shLZ: number; shLZVel: number;
   elbL: number; elbLVel: number;
   shRX: number; shRXVel: number;
+  shRY: number; shRYVel: number;
   shRZ: number; shRZVel: number;
   elbR: number; elbRVel: number;
   hipLX: number; hipLXVel: number;
@@ -188,6 +192,9 @@ export interface GKAnimState {
   headRoll: number; headRollVel: number;
   diveShadowStretch: number;
   plantFootDebug: 'NORMAL' | 'LOCKED_BLUE' | 'AIR_WHITE';
+  gkMotionState: GKMotionState;
+  motionWarpBlend: number;
+  footLockedCount: number;
 }
 
 export function createGKAnimState(): GKAnimState {
@@ -205,12 +212,13 @@ export function createGKAnimState(): GKAnimState {
     rootRollX: 0, rootRollXVel: 0, rootPitchZ: 0, rootPitchZVel: 0, rootOffsetY: 0, rootOffsetYVel: 0,
     hipY: HUMAN_RIG_PROPORTIONS.hipHeightM - 0.125, hipYVel: 0, hipZ: 0, hipZVel: 0,
     torsoPitch: 0.22, torsoPitchVel: 0, torsoRoll: 0, torsoRollVel: 0, spineYaw: 0, spineYawVel: 0, pelvisYaw: 0, pelvisYawVel: 0,
-    shLX: 0.34, shLXVel: 0, shLZ: 0.44, shLZVel: 0, elbL: 1.08, elbLVel: 0,
-    shRX: -0.34, shRXVel: 0, shRZ: 0.44, shRZVel: 0, elbR: 1.08, elbRVel: 0,
+    shLX: 0.36, shLXVel: 0, shLY: -0.24, shLYVel: 0, shLZ: 0.36, shLZVel: 0, elbL: 0.88, elbLVel: 0,
+    shRX: -0.32, shRXVel: 0, shRY: 0.20, shRYVel: 0, shRZ: 0.40, shRZVel: 0, elbR: 0.94, elbRVel: 0,
     hipLX: 0.16, hipLXVel: 0, hipLZ: 0.40, hipLZVel: 0, kneeLZ: -0.68, kneeLZVel: 0, bootLZ: 0.14, bootLZVel: 0,
     hipRX: -0.16, hipRXVel: 0, hipRZ: 0.40, hipRZVel: 0, kneeRZ: -0.68, kneeRZVel: 0, bootRZ: 0.14, bootRZVel: 0,
     headYaw: 0, headYawVel: 0, headPitch: -0.10, headPitchVel: 0, headRoll: 0, headRollVel: 0,
     diveShadowStretch: 0, plantFootDebug: 'NORMAL',
+    gkMotionState: 'READY', motionWarpBlend: 0, footLockedCount: 2,
   };
 }
 
@@ -221,6 +229,7 @@ export function resetGKAnimState(st: GKAnimState): void {
   st.pushOffEmitPending = false; st.landingEmitPending = false; st.slideEmitPending = false;
   st.rootRollX = 0; st.rootRollXVel = 0; st.rootPitchZ = 0; st.rootPitchZVel = 0;
   st.rootOffsetY = 0; st.rootOffsetYVel = 0; st.diveShadowStretch = 0; st.plantFootDebug = 'NORMAL';
+  st.gkMotionState = 'READY'; st.motionWarpBlend = 0; st.footLockedCount = 2;
 }
 
 export function triggerGKSplitStep(st: GKAnimState): void {
@@ -377,8 +386,8 @@ export function triggerGKDistributionAnim(st: GKAnimState, kind: GKDistKind, sid
 export function formatGKDebugText(st: GKAnimState): string {
   const rollDeg = Math.round((st.rootRollX * 180) / Math.PI);
   const sign = rollDeg >= 0 ? '+' : '';
-  const foot = st.plantFootDebug === 'LOCKED_BLUE' ? 'LOCK' : st.plantFootDebug === 'AIR_WHITE' ? 'AIR' : 'GND';
-  return `GK [${st.phase}] roll ${sign}${rollDeg}° · ${foot}`;
+  const foot = st.plantFootDebug === 'LOCKED_BLUE' ? 'LOCK' : st.plantFootDebug === 'AIR_WHITE' ? 'AIR' : `L${st.footLockedCount}`;
+  return `GK [${st.gkMotionState}/${st.phase}] roll ${sign}${rollDeg}° · ${foot}`;
 }
 
 export interface GKAnimInput {
@@ -395,6 +404,12 @@ export interface GKAnimInput {
   posY: number;
   posZ: number;
   state: number;
+  /** Enable Motion Matching locomotion pose selection (default true). */
+  motionMatching?: boolean;
+  /** Enable Motion Warping toward predicted/live ball intercept target (default true). */
+  motionWarping?: boolean;
+  /** Enable world-space Foot Locking + 2-bone leg IK in set stance (default true). */
+  footLocking?: boolean;
 }
 
 export function evaluateGKAnim(
@@ -440,47 +455,145 @@ export function evaluateGKAnim(
   const liveBallLocY = clamp(inp.ballZ * WS, 0.10, 1.45);
   const liveBallLocZ = clamp(-bDxM * sinF + bDzM * cosF, -0.58, 0.58);
 
-  // Natural breathing + athletic glove-poise sway (eliminates statue stiffness!)
-  const breathe = Math.sin(inp.animT * 2.8) * 0.012;
-  const readyBounce = Math.sin(inp.animT * 5.2) * 0.014;
-  const handPoise = Math.sin(inp.animT * 3.4) * 0.055;
-  const handBounce = Math.cos(inp.animT * 5.2) * 0.035;
+  const useMotionMatch = inp.motionMatching !== false;
+  const useMotionWarp = inp.motionWarping !== false;
+  const enableFootLock = inp.footLocking !== false;
+
+  // Dynamic Motion Matching state classification driven by speed, direction & threat proximity
+  let mmState: GKMotionState = 'READY';
+  if (st.phase !== 'SET') {
+    mmState = 'DIVE';
+  } else if (useMotionMatch) {
+    if (vFwdMs > 1.35 && Math.abs(vFwdMs) >= Math.abs(vLatMs) * 0.85) mmState = 'RUSH';
+    else if (vFwdMs < -0.55 && Math.abs(vFwdMs) >= Math.abs(vLatMs) * 0.72) mmState = 'BACKPEDAL';
+    else if (Math.abs(vLatMs) > 0.35 || speedMs > 0.55) mmState = 'SHUFFLE';
+    else if (alert01 > 0.62) mmState = 'SET_DROP';
+    else mmState = 'READY';
+  } else {
+    mmState = speedMs > 0.55 ? 'SHUFFLE' : 'READY';
+  }
+  st.gkMotionState = mmState;
+  st.motionWarpBlend = 0;
+
+  // Natural breathing + offset asymmetric poise sway + live ball height/angle tracking
+  const breathe = Math.sin(inp.animT * 2.5) * 0.018;
+  const readyBounce = Math.sin(inp.animT * 4.8) * 0.022 + Math.sin(inp.animT * 2.1) * 0.010;
+  const weightSway = Math.sin(inp.animT * 1.9) * 0.026 * (1 - clamp(speedMs / 1.5, 0, 1));
+  const handWaveL = Math.sin(inp.animT * 3.1) * 0.14 + Math.cos(inp.animT * 1.8) * 0.06;
+  const handWaveR = Math.sin(inp.animT * 3.1 + 1.25) * 0.14 + Math.sin(inp.animT * 1.6 + 0.7) * 0.06;
+  const handBounceL = Math.cos(inp.animT * 4.8) * 0.085;
+  const handBounceR = Math.cos(inp.animT * 4.8 + 0.75) * 0.085;
+  const moveAmp = clamp(speedMs / 2.4, 0, 1);
+  const ballH01 = clamp((inp.ballZ - 6) / 68, 0, 1);
+  const trackLift = (ballH01 - 0.25) * 0.48 * (0.35 + 0.65 * alert01);
 
   let tRootRollX = 0;
   let tRootPitchZ = 0;
   let tRootOffsetY = 0;
-  let tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - 0.115 - 0.030 * alert01 + readyBounce;
-  let tHipZ = 0;
-  let tTorsoPitch = 0.22 + 0.06 * alert01 + breathe;
-  let tTorsoRoll = 0;
-  let tSpineYaw = 0;
-  let tPelvisYaw = 0;
+  let crouchDrop = 0.095 + 0.055 * alert01;
+  if (mmState === 'SET_DROP') crouchDrop = 0.145 + 0.04 * alert01;
+  else if (mmState === 'SHUFFLE') crouchDrop = 0.125 + 0.035 * alert01 + Math.abs(Math.sin(st.shufflePhase)) * 0.018;
+  else if (mmState === 'BACKPEDAL') crouchDrop = 0.115 + 0.03 * alert01;
+  else if (mmState === 'RUSH') crouchDrop = 0.055 + 0.02 * alert01;
 
-  let tHipLX = 0.17; let tHipLZ = 0.40; let tKneeLZ = -0.68; let tBootLZ = 0.14;
-  let tHipRX = -0.17; let tHipRZ = 0.40; let tKneeRZ = -0.68; let tBootRZ = 0.14;
+  let tHipY = HUMAN_RIG_PROPORTIONS.hipHeightM - crouchDrop + readyBounce;
+  let tHipZ = weightSway;
+  let tTorsoPitch =
+    mmState === 'RUSH'
+      ? 0.28 + Math.sin(st.shufflePhase) * 0.03
+      : mmState === 'BACKPEDAL'
+        ? 0.16 + 0.06 * alert01
+        : mmState === 'SET_DROP'
+          ? 0.30 + 0.05 * alert01
+          : 0.20 + 0.07 * alert01 + breathe;
+  let tTorsoRoll = weightSway * 1.4;
+  let tSpineYaw = Math.sin(inp.animT * 1.4) * 0.04;
+  let tPelvisYaw = -Math.sin(inp.animT * 1.4) * 0.03;
 
-  // Natural dynamic arms: poised in front-side of hips, shifting with movement & ball threat
-  const moveShuffleArm = Math.sin(st.shufflePhase) * 0.12 * clamp(speedMs / 2.2, 0, 1);
-  let tShLX = 0.30 + 0.14 * alert01 + handPoise * 0.4 + clamp(-vLatMs * 0.04, -0.08, 0.14);
-  let tShLZ = 0.48 + 0.16 * alert01 + handBounce + moveShuffleArm - vLatMs * 0.04;
-  let tElbL = 1.02 + 0.16 * alert01 + Math.sin(inp.animT * 3.4) * 0.07;
-  let tShRX = -(0.30 + 0.14 * alert01 + handPoise * 0.4 + clamp(vLatMs * 0.04, -0.08, 0.14));
-  let tShRZ = 0.48 + 0.16 * alert01 + handBounce - moveShuffleArm + vLatMs * 0.04;
-  let tElbR = 1.02 + 0.16 * alert01 - Math.sin(inp.animT * 3.4) * 0.07;
+  let tHipLX = 0.18; let tHipLZ = 0.42; let tKneeLZ = -0.72; let tBootLZ = 0.14;
+  let tHipRX = -0.18; let tHipRZ = 0.42; let tKneeRZ = -0.72; let tBootRZ = 0.14;
+
+  // Fluid, skeletal goalkeeper arms (wider athletic guard + active ball tracking + dynamic elbow articulation)
+  const shufArm = Math.sin(st.shufflePhase) * 0.28 * moveAmp;
+  const rushPump = mmState === 'RUSH' ? Math.sin(st.shufflePhase) * 0.54 * moveAmp : 0;
+  const latLeadL = clamp(-vLatMs * 0.11, -0.22, 0.32);
+  const latLeadR = clamp(vLatMs * 0.11, -0.22, 0.32);
+  const angBallArm = wrapAng(Math.atan2(inp.ballY - inp.posY, inp.ballX - inp.posX) - inp.facAng);
+  const ballBias = clamp(angBallArm * 0.28, -0.28, 0.28);
+  const nearLeft = ballBias < -0.02 ? -ballBias * 0.65 : 0;
+  const nearRight = ballBias > 0.02 ? ballBias * 0.65 : 0;
+
+  let tShLX = 0.42 + 0.18 * alert01 + handWaveL * 0.85 + latLeadL - ballBias * 0.45 + nearLeft * 0.22;
+  let tShLY = -0.24 - 0.14 * alert01 + handWaveL * 0.52 - ballBias * 0.30;
+  let tShLZ = clamp(0.36 + 0.18 * alert01 + trackLift + handBounceL + shufArm + rushPump - vLatMs * 0.065 + nearLeft * 0.26, 0.12, 1.38);
+  let tElbL = clamp(0.84 + 0.18 * alert01 - ballH01 * 0.24 + Math.sin(inp.animT * 3.1) * 0.16, 0.32, 1.55);
+
+  let tShRX = -(0.38 + 0.18 * alert01 + handWaveR * 0.85 + latLeadR + ballBias * 0.45 + nearRight * 0.22);
+  let tShRY = 0.20 + 0.14 * alert01 - handWaveR * 0.52 - ballBias * 0.30;
+  let tShRZ = clamp(0.40 + 0.18 * alert01 + trackLift + handBounceR - shufArm - rushPump + vLatMs * 0.065 + nearRight * 0.26, 0.12, 1.38);
+  let tElbR = clamp(0.88 + 0.18 * alert01 - ballH01 * 0.24 - Math.sin(inp.animT * 3.1 + 0.95) * 0.16, 0.32, 1.55);
+
+  if (mmState === 'SHUFFLE') {
+    // Wider expressive lateral balance arms when sliding across the goalmouth
+    tShLX += 0.20 * moveAmp;
+    tShRX -= 0.20 * moveAmp;
+    tShLZ = clamp(tShLZ + 0.08 * moveAmp + Math.abs(shufArm) * 0.25, 0.16, 1.45);
+    tShRZ = clamp(tShRZ + 0.08 * moveAmp + Math.abs(shufArm) * 0.25, 0.16, 1.45);
+    tElbL = clamp(tElbL - 0.18 * moveAmp, 0.34, 1.45);
+    tElbR = clamp(tElbR - 0.18 * moveAmp, 0.34, 1.45);
+  } else if (mmState === 'BACKPEDAL') {
+    tShLX += 0.24;
+    tShRX -= 0.24;
+    tShLZ = clamp(0.28 + 0.18 * alert01 + trackLift * 0.8 + shufArm * 0.9, 0.14, 1.35);
+    tShRZ = clamp(0.30 + 0.18 * alert01 + trackLift * 0.8 - shufArm * 0.9, 0.14, 1.35);
+    tElbL = 0.72 + handWaveL * 0.65;
+    tElbR = 0.76 + handWaveR * 0.65;
+  } else if (mmState === 'RUSH') {
+    // Natural sprint arm pump with dynamic elbows
+    tShLX = 0.26 + handWaveL * 0.45;
+    tShRX = -0.26 - handWaveR * 0.45;
+    tShLY = -0.14;
+    tShRY = 0.14;
+    tShLZ = 0.24 + rushPump;
+    tShRZ = 0.24 - rushPump;
+    tElbL = 1.15 - rushPump * 0.34;
+    tElbR = 1.15 + rushPump * 0.34;
+  } else if (mmState === 'SET_DROP') {
+    // Coiled shot-stopping guard: active forearms tracking ball height & angle
+    tShLX = 0.56 + handWaveL * 0.55 + nearLeft * 0.24;
+    tShRX = -(0.54 + handWaveR * 0.55 + nearRight * 0.24);
+    tShLY = -0.36 - ballBias * 0.25;
+    tShRY = 0.34 - ballBias * 0.25;
+    tShLZ = clamp(0.52 + trackLift + handBounceL * 0.85, 0.24, 1.48);
+    tShRZ = clamp(0.52 + trackLift + handBounceR * 0.85, 0.24, 1.48);
+    tElbL = clamp(0.92 - ballH01 * 0.28 + Math.sin(inp.animT * 4.2) * 0.12, 0.38, 1.48);
+    tElbR = clamp(0.94 - ballH01 * 0.28 + Math.cos(inp.animT * 4.2) * 0.12, 0.38, 1.48);
+  }
+
+  // Advance shuffle gait phase whenever moving or rotating dynamically
+  if (st.phase === 'SET' && st.distKind === 'NONE' && inp.state === 0) {
+    if (speedMs > 0.14 || Math.abs(rawYawRate) > 0.32) {
+      const rate = clamp(Math.max(speedMs / 0.72, Math.abs(rawYawRate) * 0.85), 2.1, 5.6);
+      st.shufflePhase = (st.shufflePhase + rate * Math.PI * dt) % (Math.PI * 2);
+    } else if (mmState === 'SET_DROP' || mmState === 'READY') {
+      st.shufflePhase = (st.shufflePhase + 0.55 * dt) % (Math.PI * 2);
+    }
+  }
 
   // === WORLD-SPACE FOOT LOCKING + CUBIC BEZIER SHUFFLE + 2-BONE LEG IK IN SET POSITION ===
   let useFootLockIK = false;
   let ikHipYDrop = tHipY;
 
-  if (st.phase === 'SET' && st.distKind === 'NONE' && inp.state === 0) {
+  if (st.phase === 'SET' && st.distKind === 'NONE' && inp.state === 0 && enableFootLock) {
     useFootLockIK = true;
+    const baseStanceWidth = mmState === 'SET_DROP' ? 0.225 : mmState === 'SHUFFLE' ? 0.21 : mmState === 'BACKPEDAL' ? 0.195 : 0.185;
     const jumpM = st.footInit ? Math.hypot(wxPos - st.prevWx, wzPos - st.prevWz) : 99;
     if (!st.footInit || jumpM > 1.2) {
       st.footInit = true;
       for (let i = 0; i < 2; i++) {
         const sSign = i === 0 ? -1 : 1;
-        const fx = wxPos + cosF * (i === 0 ? 0.03 : -0.03) + sideX * (sSign * 0.165);
-        const fz = wzPos + sinF * (i === 0 ? 0.03 : -0.03) + sideZ * (sSign * 0.165);
+        const fx = wxPos + cosF * (i === 0 ? 0.04 : -0.04) + sideX * (sSign * baseStanceWidth);
+        const fz = wzPos + sinF * (i === 0 ? 0.04 : -0.04) + sideZ * (sSign * baseStanceWidth);
         const f = st.feet[i];
         f.locked = true; f.wx = fx; f.wz = fz; f.curWx = fx; f.curWz = fz;
         f.swingStartX = fx; f.swingStartZ = fz; f.swingProg = 1; f.curLiftM = 0; f.curPitch = 0; f.lockBlend = 1;
@@ -489,76 +602,71 @@ export function evaluateGKAnim(
     st.prevWx = wxPos;
     st.prevWz = wzPos;
 
-    if (speedMs > 0.14 || Math.abs(rawYawRate) > 0.35) {
-      const rate = clamp(Math.max(speedMs / 0.85, Math.abs(rawYawRate) * 0.75), 1.8, 5.0);
-      st.shufflePhase = (st.shufflePhase + rate * Math.PI * dt) % (Math.PI * 2);
-    }
-
     const cS = Math.cos(st.shufflePhase);
     const vDirX = speedMs > 0.15 ? vxMs / speedMs : cosF;
     const vDirZ = speedMs > 0.15 ? vzMs / speedMs : sinF;
-    const stepLead = clamp(speedMs * 0.055, 0, 0.22);
-    const moving = speedMs > 0.18;
+    const stepLead = clamp(speedMs * (mmState === 'RUSH' ? 0.085 : 0.068), 0, 0.28);
+    const moving = speedMs > 0.16;
 
     const footLocX = [0, 0];
     const footLocY = [SOLE_OFFSET_M, SOLE_OFFSET_M];
-    const footLocZ = [-0.165, 0.165];
+    const footLocZ = [-baseStanceWidth, baseStanceWidth];
     const footPitch = [0, 0];
 
     for (let i = 0; i < 2; i++) {
       const f = st.feet[i];
       const sSign = i === 0 ? -1 : 1;
-      const sideWidth = 0.165 + 0.02 * alert01;
-      const idealWx = wxPos + vDirX * stepLead + cosF * (i === 0 ? 0.025 : -0.025) + sideX * (sSign * sideWidth);
-      const idealWz = wzPos + vDirZ * stepLead + sinF * (i === 0 ? 0.025 : -0.025) + sideZ * (sSign * sideWidth);
+      const sideWidth = baseStanceWidth + 0.025 * alert01;
+      const stagX = mmState === 'RUSH' ? 0 : i === 0 ? 0.035 : -0.035;
+      const idealWx = wxPos + vDirX * stepLead + cosF * stagX + sideX * (sSign * sideWidth);
+      const idealWz = wzPos + vDirZ * stepLead + sinF * stagX + sideZ * (sSign * sideWidth);
       const stanceSig = i === 0 ? -cS : cS;
       const distFromHip = Math.hypot(f.wx - wxPos, f.wz - wzPos);
       const distFromIdeal = Math.hypot(f.wx - idealWx, f.wz - idealWz);
       const other = st.feet[1 - i];
 
       if (!moving) {
-        // Standing alert or pivoting yaw to face ball across box
         if (!f.locked) {
-          f.swingProg = Math.min(1, f.swingProg + dt / 0.15);
+          f.swingProg = Math.min(1, f.swingProg + dt / 0.14);
           const u = f.swingProg;
           f.curWx = evalCubicBezier(f.swingStartX, f.swingStartX + (idealWx - f.swingStartX) * 0.25, f.swingStartX + (idealWx - f.swingStartX) * 0.75, idealWx, u);
           f.curWz = evalCubicBezier(f.swingStartZ, f.swingStartZ + (idealWz - f.swingStartZ) * 0.25, f.swingStartZ + (idealWz - f.swingStartZ) * 0.75, idealWz, u);
-          f.curLiftM = Math.sin(u * Math.PI) * 0.055;
-          f.curPitch = 0.10 * Math.sin(u * Math.PI);
+          f.curLiftM = Math.sin(u * Math.PI) * 0.062;
+          f.curPitch = 0.12 * Math.sin(u * Math.PI);
           f.lockBlend = 0;
           if (u >= 1) {
             f.locked = true; f.wx = idealWx; f.wz = idealWz;
             f.curWx = idealWx; f.curWz = idealWz; f.curLiftM = 0; f.curPitch = 0; f.lockBlend = 1;
           }
-        } else if (distFromIdeal > 0.20 && other.locked) {
+        } else if (distFromIdeal > 0.18 && other.locked) {
           f.locked = false; f.swingStartX = f.wx; f.swingStartZ = f.wz; f.swingProg = 0;
         } else {
           f.curWx = f.wx; f.curWz = f.wz; f.curLiftM = 0; f.curPitch = 0; f.lockBlend = 1;
         }
       } else {
-        // Moving along goal arc / rushing / retreating with true Foot Locking!
+        const liftThresh = mmState === 'SHUFFLE' ? 0.11 : 0.13;
         const shouldLift =
           f.locked &&
-          ((stanceSig < -0.05 && distFromIdeal > 0.14) ||
-            (distFromHip > 0.34 && (other.locked || other.swingProg > 0.6)));
+          ((stanceSig < -0.04 && distFromIdeal > liftThresh) ||
+            (distFromHip > 0.34 && (other.locked || other.swingProg > 0.55)));
         if (shouldLift) {
           f.locked = false; f.swingStartX = f.wx; f.swingStartZ = f.wz; f.swingProg = 0;
-        } else if (!f.locked && stanceSig > 0.10 && f.swingProg >= 0.45) {
+        } else if (!f.locked && stanceSig > 0.08 && f.swingProg >= 0.42) {
           f.locked = true; f.wx = f.curWx; f.wz = f.curWz; f.curLiftM = 0; f.lockBlend = 1;
         }
 
         if (f.locked) {
-          f.curWx = f.wx; f.curWz = f.wz; f.curLiftM = 0; f.curPitch = -0.06; f.lockBlend = 1;
+          f.curWx = f.wx; f.curWz = f.wz; f.curLiftM = 0; f.curPitch = -0.07; f.lockBlend = 1;
         } else {
-          const dur = clamp(0.18 - speedMs * 0.008, 0.12, 0.19);
+          const dur = clamp(0.17 - speedMs * 0.008, 0.11, 0.18);
           f.swingProg = Math.min(1, f.swingProg + dt / dur);
           const u = f.swingProg;
-          const destX = idealWx + vxMs * ((1 - u) * dur * 0.55);
-          const destZ = idealWz + vzMs * ((1 - u) * dur * 0.55);
+          const destX = idealWx + vxMs * ((1 - u) * dur * 0.58);
+          const destZ = idealWz + vzMs * ((1 - u) * dur * 0.58);
           f.curWx = evalCubicBezier(f.swingStartX, f.swingStartX + (destX - f.swingStartX) * 0.22, f.swingStartX + (destX - f.swingStartX) * 0.78, destX, u);
           f.curWz = evalCubicBezier(f.swingStartZ, f.swingStartZ + (destZ - f.swingStartZ) * 0.22, f.swingStartZ + (destZ - f.swingStartZ) * 0.78, destZ, u);
-          f.curLiftM = evalCubicBezier(0, 0.095, 0.105, 0, u) * clamp(speedMs / 2.2, 0.45, 1.0);
-          f.curPitch = u < 0.35 ? -0.18 * (1 - u / 0.35) : 0.14 * Math.sin(((u - 0.35) / 0.65) * Math.PI);
+          f.curLiftM = evalCubicBezier(0, 0.11, 0.12, 0, u) * clamp(speedMs / 2.0, 0.48, 1.0);
+          f.curPitch = u < 0.35 ? -0.20 * (1 - u / 0.35) : 0.16 * Math.sin(((u - 0.35) / 0.65) * Math.PI);
           f.lockBlend = 0;
           if (u >= 1) {
             f.locked = true; f.wx = f.curWx; f.wz = f.curWz; f.curLiftM = 0; f.curPitch = 0; f.lockBlend = 1;
@@ -566,26 +674,27 @@ export function evaluateGKAnim(
         }
       }
 
-      // Convert pinned/swing world coordinate to GK local frame (preventing cross-leg shuffle!)
       const dx = f.curWx - wxPos;
       const dz = f.curWz - wzPos;
-      footLocX[i] = clamp(dx * cosF + dz * sinF, -0.34, 0.34);
+      footLocX[i] = clamp(dx * cosF + dz * sinF, -0.38, 0.38);
       footLocY[i] = SOLE_OFFSET_M + f.curLiftM;
       const rawLz = -dx * sinF + dz * cosF;
-      footLocZ[i] = i === 0 ? clamp(rawLz, -0.42, -0.09) : clamp(rawLz, 0.09, 0.42);
+      footLocZ[i] = i === 0 ? clamp(rawLz, -0.46, -0.09) : clamp(rawLz, 0.09, 0.46);
       footPitch[i] = f.curPitch;
     }
 
-    // Weight shift + counter-rotation + micro split-step hop
+    st.footLockedCount = (st.feet[0].locked ? 1 : 0) + (st.feet[1].locked ? 1 : 0);
+
+    // Dynamic weight shift + athletic counter-rotation + micro split-step hop
     const stanceBal = st.feet[1].lockBlend - st.feet[0].lockBlend;
-    tHipZ = clamp(stanceBal * 0.025 + vLatMs * 0.008, -0.04, 0.04);
-    tTorsoRoll = clamp(-vLatMs * 0.036 + Math.sin(st.shufflePhase) * 0.035 * clamp(speedMs / 2.5, 0, 1), -0.18, 0.18);
-    tPelvisYaw = -Math.sin(st.shufflePhase) * 0.08 * clamp(speedMs / 2.5, 0, 1);
-    tSpineYaw = -tPelvisYaw * 0.7;
+    tHipZ = clamp(weightSway * 0.6 + stanceBal * 0.036 + vLatMs * 0.012, -0.055, 0.055);
+    tTorsoRoll = clamp(-vLatMs * 0.045 + Math.sin(st.shufflePhase) * 0.05 * moveAmp + weightSway * 1.1, -0.22, 0.22);
+    tPelvisYaw = -Math.sin(st.shufflePhase) * (mmState === 'SHUFFLE' ? 0.14 : 0.09) * moveAmp + (useMotionWarp ? ballBias * 0.35 : 0);
+    tSpineYaw = -tPelvisYaw * 0.65 + (useMotionWarp ? ballBias * 0.65 : 0);
 
     if (st.splitStepT > 0) {
       const u = 1 - st.splitStepT / st.splitStepDur;
-      tRootOffsetY = Math.sin(u * Math.PI) * 0.042;
+      tRootOffsetY = Math.sin(u * Math.PI) * 0.052;
       footLocY[0] = SOLE_OFFSET_M;
       footLocY[1] = SOLE_OFFSET_M;
     }
@@ -597,12 +706,29 @@ export function evaluateGKAnim(
     tHipRX = ikR.hipX; tHipRZ = ikR.hipZ; tKneeRZ = ikR.kneeZ; tBootRZ = ikR.bootZ;
   } else {
     st.footInit = false;
+    st.footLockedCount = 0;
+    if (st.phase === 'SET' && st.distKind === 'NONE' && inp.state === 0) {
+      // Unlocked dynamic procedural footwork fallback
+      const s = Math.sin(st.shufflePhase) * moveAmp;
+      const c = Math.cos(st.shufflePhase) * moveAmp;
+      const wide = mmState === 'SHUFFLE' ? 0.24 : 0.19;
+      tHipLX = wide + c * 0.12;
+      tHipRX = -wide - c * 0.12;
+      tHipLZ = 0.42 + s * (mmState === 'RUSH' ? 0.42 : 0.20);
+      tHipRZ = 0.42 - s * (mmState === 'RUSH' ? 0.42 : 0.20);
+      tKneeLZ = -0.74 - Math.max(0, -s) * 0.28;
+      tKneeRZ = -0.74 - Math.max(0, s) * 0.28;
+      tTorsoRoll = clamp(-vLatMs * 0.045 + s * 0.04, -0.22, 0.22);
+      tPelvisYaw = -s * 0.10;
+      tSpineYaw = s * 0.08 + (useMotionWarp ? ballBias * 0.65 : 0);
+    }
   }
 
   // Soft Catch Cushion (0.10-0.15 s elbows pull into chest)
   if (inp.hasBall && st.distKind === 'NONE' && st.phase === 'SET') {
     const cu = st.catchCushionT > 0 ? smooth01(st.catchCushionT / 0.14) : 0;
     tShLX = 0.18; tShRX = -0.18;
+    tShLY = -0.12; tShRY = 0.12;
     tShLZ = 0.44 - 0.12 * cu; tShRZ = 0.44 - 0.12 * cu;
     tElbL = 1.48 + 0.34 * cu; tElbR = 1.48 + 0.34 * cu;
     tTorsoPitch = 0.10 + 0.12 * cu;
@@ -651,24 +777,28 @@ export function evaluateGKAnim(
         tHipRX = -0.28; tHipRZ = 0.80; tKneeRZ = -1.24; tBootRZ = -0.18;
       }
 
-      const bX = Math.max(st.targetLocX, liveBallLocX * 0.45 + st.targetLocX * 0.55);
-      const bY = clamp(st.targetLocY * 0.5 + liveBallLocY * 0.5, 0.25, 1.35);
-      const bZ = clamp(liveBallLocZ * 0.5 + st.targetLocZ * 0.5, -0.52, 0.52);
+      const warpW = useMotionWarp ? clamp(1 - Math.abs(st.phaseTimer - 0.16) * 1.4, 0.35, 1.0) : 0;
+      st.motionWarpBlend = warpW;
+      const bX = warpW > 0 ? Math.max(st.targetLocX, liveBallLocX * (0.65 * warpW) + st.targetLocX * (1 - 0.65 * warpW)) : st.targetLocX;
+      const bY = clamp(st.targetLocY * (1 - 0.6 * warpW) + liveBallLocY * (0.6 * warpW), 0.22, 1.42);
+      const bZ = clamp(liveBallLocZ * (0.62 * warpW) + st.targetLocZ * (1 - 0.62 * warpW), -0.56, 0.56);
+      tShLY = -0.10 * warpW;
+      tShRY = 0.10 * warpW;
       if (isTop) {
         if (sd > 0) {
-          solveTwoBoneArmIK(bX * 0.78, Math.max(0.85, bY), -0.22, SH_Z_L, _armIKL);
-          tShLX = _armIKL.shX; tShLZ = _armIKL.shZ - recoil; tElbL = clamp(_armIKL.elb + recoil * 0.9, 0.22, 1.4);
-          tShRX = -0.45; tShRZ = 2.15; tElbR = 0.42;
+          solveTwoBoneArmIK(bX * 0.82, Math.max(0.88, bY), -0.20, SH_Z_L, _armIKL);
+          tShLX = _armIKL.shX; tShLZ = _armIKL.shZ - recoil; tElbL = clamp(_armIKL.elb + recoil * 0.9, 0.18, 1.35);
+          tShRX = -0.42; tShRZ = 2.15; tElbR = 0.40;
         } else {
-          solveTwoBoneArmIK(bX * 0.78, Math.max(0.85, bY), 0.22, SH_Z_R, _armIKR);
-          tShRX = _armIKR.shX; tShRZ = _armIKR.shZ - recoil; tElbR = clamp(_armIKR.elb + recoil * 0.9, 0.22, 1.4);
-          tShLX = 0.45; tShLZ = 2.15; tElbL = 0.42;
+          solveTwoBoneArmIK(bX * 0.82, Math.max(0.88, bY), 0.20, SH_Z_R, _armIKR);
+          tShRX = _armIKR.shX; tShRZ = _armIKR.shZ - recoil; tElbR = clamp(_armIKR.elb + recoil * 0.9, 0.18, 1.35);
+          tShLX = 0.42; tShLZ = 2.15; tElbL = 0.40;
         }
       } else {
-        solveTwoBoneArmIK(bX * 0.9, clamp(bY * 0.72, 0.35, 0.92), clamp(bZ - 0.13, -0.52, 0.15), SH_Z_L, _armIKL);
-        solveTwoBoneArmIK(bX * 0.9, clamp(bY * 0.72, 0.35, 0.92), clamp(bZ + 0.13, -0.15, 0.52), SH_Z_R, _armIKR);
-        tShLX = _armIKL.shX; tShLZ = Math.max(1.95, _armIKL.shZ) - recoil; tElbL = clamp(_armIKL.elb + 0.16 + recoil, 0.28, 1.5);
-        tShRX = _armIKR.shX; tShRZ = Math.max(1.95, _armIKR.shZ) - recoil; tElbR = clamp(_armIKR.elb + 0.16 + recoil, 0.28, 1.5);
+        solveTwoBoneArmIK(bX * 0.92, clamp(bY * 0.74, 0.34, 0.96), clamp(bZ - 0.13, -0.54, 0.15), SH_Z_L, _armIKL);
+        solveTwoBoneArmIK(bX * 0.92, clamp(bY * 0.74, 0.34, 0.96), clamp(bZ + 0.13, -0.15, 0.54), SH_Z_R, _armIKR);
+        tShLX = _armIKL.shX; tShLZ = Math.max(1.95, _armIKL.shZ) - recoil; tElbL = clamp(_armIKL.elb + 0.14 + recoil, 0.24, 1.45);
+        tShRX = _armIKR.shX; tShRZ = Math.max(1.95, _armIKR.shZ) - recoil; tElbR = clamp(_armIKR.elb + 0.14 + recoil, 0.24, 1.45);
       }
       st.diveShadowStretch = isFoot ? 0.35 : 0.95;
     } else if (st.phase === 'LAND_SLIDE') {
@@ -751,7 +881,7 @@ export function evaluateGKAnim(
   const tHeadRoll = clamp(-(tTorsoRoll + tRootRollX * 0.25) * 0.65, -0.24, 0.24);
 
   const hRoot = st.phase === 'RECOVER' ? 0.095 : st.phase === 'FLIGHT' ? 0.062 : 0.075;
-  const hArm = st.phase === 'FLIGHT' ? 0.050 : st.distKind === 'OVERARM_THROW' ? 0.058 : 0.072;
+  const hArm = st.phase === 'FLIGHT' ? 0.044 : st.distKind === 'OVERARM_THROW' ? 0.052 : 0.058;
   const hBody = 0.072;
 
   stepSpring(st.rootRollX, st.rootRollXVel, tRootRollX, hRoot, dt, _sp); st.rootRollX = _sp[0]; st.rootRollXVel = _sp[1];
@@ -765,9 +895,11 @@ export function evaluateGKAnim(
   stepSpring(st.pelvisYaw, st.pelvisYawVel, tPelvisYaw, hBody, dt, _sp); st.pelvisYaw = _sp[0]; st.pelvisYawVel = _sp[1];
 
   stepSpring(st.shLX, st.shLXVel, tShLX, hArm, dt, _sp); st.shLX = _sp[0]; st.shLXVel = _sp[1];
+  stepSpring(st.shLY, st.shLYVel, tShLY, hArm, dt, _sp); st.shLY = _sp[0]; st.shLYVel = _sp[1];
   stepSpring(st.shLZ, st.shLZVel, tShLZ, hArm, dt, _sp); st.shLZ = _sp[0]; st.shLZVel = _sp[1];
   stepSpring(st.elbL, st.elbLVel, tElbL, hArm, dt, _sp); st.elbL = _sp[0]; st.elbLVel = _sp[1];
   stepSpring(st.shRX, st.shRXVel, tShRX, hArm, dt, _sp); st.shRX = _sp[0]; st.shRXVel = _sp[1];
+  stepSpring(st.shRY, st.shRYVel, tShRY, hArm, dt, _sp); st.shRY = _sp[0]; st.shRYVel = _sp[1];
   stepSpring(st.shRZ, st.shRZVel, tShRZ, hArm, dt, _sp); st.shRZ = _sp[0]; st.shRZVel = _sp[1];
   stepSpring(st.elbR, st.elbRVel, tElbR, hArm, dt, _sp); st.elbR = _sp[0]; st.elbRVel = _sp[1];
 
@@ -813,9 +945,9 @@ export function evaluateGKAnim(
   rig.kneeR.rotation.set(0, 0, st.kneeRZ);
   rig.bootR.rotation.set(-st.hipRX * 0.7, 0, st.bootRZ);
 
-  rig.shoulderL.rotation.set(st.shLX, 0, st.shLZ);
+  rig.shoulderL.rotation.set(st.shLX, st.shLY, st.shLZ);
   rig.elbowL.rotation.z = st.elbL;
-  rig.shoulderR.rotation.set(st.shRX, 0, st.shRZ);
+  rig.shoulderR.rotation.set(st.shRX, st.shRY, st.shRZ);
   rig.elbowR.rotation.z = st.elbR;
 
   return {

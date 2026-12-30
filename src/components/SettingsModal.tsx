@@ -3,6 +3,7 @@ import { RotateCcw, Settings, Sparkles, Volume2, X } from 'lucide-react';
 import { SFX } from '../game/audio';
 import { COMMENTATOR } from '../game/commentary';
 import { AI_ASSIST_PRESETS } from '../game/physics';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   C,
   formatKey,
@@ -263,12 +264,13 @@ export function SettingsModal({
                         className="accent-emerald-400"
                       />
                     </label>
-                    <div className="sm:col-span-2 grid grid-cols-3 gap-1.5 pt-1">
+                    <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-[1fr_1.18fr_0.96fr_1.55fr] gap-1.5 pt-1">
                       {(
                         [
                           ['betaSiFootLock', 'Foot Lock', 'si-footlock-toggle'],
                           ['betaSiMotionMatch', 'Motion Match', 'si-motionmatch-toggle'],
                           ['betaSiIK', '2-Bone IK', 'si-ik-toggle'],
+                          ['betaSiTouchRollTouch', 'Touch-Roll-Touch', 'si-touchroll-toggle'],
                         ] as const
                       ).map(([key, label, tid]) => {
                         const on = siAnimCfg[key];
@@ -278,7 +280,7 @@ export function SettingsModal({
                             type="button"
                             data-testid={tid}
                             onClick={() => onUpdateConfig({ [key]: !on })}
-                            className={`px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
+                            className={`px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-colors whitespace-nowrap leading-tight ${
                               on
                                 ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
                                 : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
@@ -294,23 +296,43 @@ export function SettingsModal({
               </div>
 
               {/* Ball Speed & Gravity Tuning (Shifted range: 1.00x = 1.30x internal) */}
-              <div className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5">
+              <div
+                className={`flex flex-col gap-3 bg-[#0d1828] border p-3.5 transition-colors ${
+                  siCfg.betaSiPhysics ? 'border-emerald-400/35' : 'border-sky-400/25'
+                }`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-col">
-                    <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                      Ball Speed &amp; Gravity
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
+                        Ball Speed &amp; Gravity
+                      </span>
+                      {siCfg.betaSiPhysics && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-widest bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                          AUTO
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[10px] text-slate-400 mt-0.5">
-                      Default: AUTO · Speed 1.00x · Gravity 1.18x · Rasio 1 : 1.00
+                      {siCfg.betaSiPhysics
+                        ? 'SI Beta locked · Speed 0.80x : Gravity 0.76x (full shot power kept)'
+                        : 'Default: AUTO · Speed 1.00x · Gravity 1.18x · Ratio 1 : 1.00'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 })
-                      }
-                      className="px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
+                      disabled={siCfg.betaSiPhysics}
+                      onClick={() => {
+                        if (!siCfg.betaSiPhysics) {
+                          onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 });
+                        }
+                      }}
+                      className={`px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 ${
+                        siCfg.betaSiPhysics
+                          ? 'opacity-45 cursor-not-allowed'
+                          : 'hover:border-sky-400 hover:text-white cursor-pointer'
+                      }`}
                     >
                       Reset
                     </button>
@@ -319,18 +341,24 @@ export function SettingsModal({
                         <button
                           key={m}
                           type="button"
+                          disabled={siCfg.betaSiPhysics}
                           data-testid={`ball-mode-${m}`}
-                          onClick={() =>
+                          onClick={() => {
+                            if (siCfg.betaSiPhysics) return;
                             onUpdateConfig(
                               m === 'auto'
                                 ? { ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 }
                                 : { ballPhysMode: 'manual', ballSpeed: 1.0, ballRatio: 1.0, ballGravity: 1.18 },
-                            )
-                          }
-                          className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
-                            ballCfg.ballPhysMode === m
-                              ? 'bg-sky-400 text-[#04130d]'
-                              : 'text-slate-300 hover:text-white'
+                            );
+                          }}
+                          className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                            siCfg.betaSiPhysics
+                              ? m === 'auto'
+                                ? 'bg-emerald-400/80 text-[#04130d] cursor-not-allowed'
+                                : 'text-slate-500 opacity-50 cursor-not-allowed'
+                              : ballCfg.ballPhysMode === m
+                                ? 'bg-sky-400 text-[#04130d] cursor-pointer'
+                                : 'text-slate-300 hover:text-white cursor-pointer'
                           }`}
                         >
                           {m}
@@ -340,7 +368,14 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {ballCfg.ballPhysMode === 'auto' ? (
+                {siCfg.betaSiPhysics ? (
+                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-emerald-400/25 px-3 py-2.5">
+                    <span className="text-slate-300 font-semibold">Auto SI Ratio</span>
+                    <span className="font-display font-bold text-emerald-300 tabular-nums">
+                      0.80 : 0.76 (Speed 0.80x · Gravity 0.76x)
+                    </span>
+                  </div>
+                ) : ballCfg.ballPhysMode === 'auto' ? (
                   <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2.5">
                     <span className="text-slate-300 font-semibold">Auto Normal</span>
                     <span className="font-display font-bold text-emerald-300 tabular-nums">
@@ -373,7 +408,7 @@ export function SettingsModal({
                     </label>
                     <div className="flex flex-col gap-2 bg-[#08101c] border border-sky-400/20 p-2.5">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × rasio)</span>
+                        <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × ratio)</span>
                         <span className="font-display font-bold text-sky-300 tabular-nums">
                           {ballCfg.ballSpeedUi.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
                         </span>
@@ -415,7 +450,9 @@ export function SettingsModal({
                 )}
 
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  Skala normal 1.00x sudah digeser dari basis 1.30x agar terasa pas (range 0.50x–1.50x).
+                  {siCfg.betaSiPhysics
+                    ? 'Automatically locked to 0.80 : 0.76 while SI Beta Physics is active while preserving full shot power. Turn Beta off for manual control.'
+                    : 'Normal 1.00x scale is shifted from a 1.30x baseline for balanced pacing (range 0.50x–1.50x).'}
                 </p>
               </div>
 
@@ -498,7 +535,7 @@ export function SettingsModal({
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">
                       {weightAuto
-                        ? 'Otomatis terkunci ke Light (0.85x) selama mode Beta SI Physics aktif agar respons kaki dan gesekan tanah tetap natural. Matikan Beta untuk mengatur manual.'
+                        ? 'Automatically locked to Light (0.85x) while SI Beta Physics is enabled for crisp footwork and turf grip. Turn Beta off for manual control.'
                         : 'Higher weight adds heavier stride inertia and slightly calmer top speed while keeping cleat grip planted.'}
                     </p>
                   </div>
@@ -642,6 +679,7 @@ export function SettingsModal({
                     </button>
                   ))}
                 </div>
+                <PWAInstallButton className="self-start mt-1" />
               </div>
 
               {/* Audio & Commentator Voice */}
@@ -1537,23 +1575,23 @@ export function SettingsModal({
               <div className="bg-[#0d1828] border border-amber-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed flex flex-col gap-1.5">
                 <div>
                   <span className="font-bold uppercase tracking-wider text-amber-300">Desktop (Pro &amp; Practice):</span>{' '}
-                  <span className="font-mono text-white">E</span> 7 Skill Otomatis ·{' '}
-                  <span className="font-mono text-white">Space</span> Knock-On (beri celah dribble) ·{' '}
+                  <span className="font-mono text-white">E</span> 7 Smart Skills ·{' '}
+                  <span className="font-mono text-white">Space</span> Knock-On (dribble push) ·{' '}
                   <span className="font-mono text-white">F / LShift</span> Shield / Stand Tackle ·{' '}
                   <span className="font-mono text-white">Shoot + Pass</span> Fake Shot ·{' '}
                   <span className="font-mono text-white">Skill + Pass (M)</span> Cancel Skill ·{' '}
-                  <span className="font-mono text-white">R</span> Reset Bola (Practice)
+                  <span className="font-mono text-white">R</span> Reset Ball (Practice)
                 </div>
                 <div className="border-t border-white/10 pt-1.5">
-                  <span className="font-bold uppercase tracking-wider text-emerald-300">Daftar Singkatan Tombol Mobile:</span>{' '}
-                  <span className="font-mono text-white">SHOT</span> Shoot / Tackle (tahan &amp; geser ke <span className="text-rose-300 font-bold">✕</span> = Fake/Cancel) ·{' '}
+                  <span className="font-bold uppercase tracking-wider text-emerald-300">Mobile Button Guide:</span>{' '}
+                  <span className="font-mono text-white">SHOT</span> Shoot / Tackle (hold &amp; drag to <span className="text-rose-300 font-bold">✕</span> = Fake/Cancel) ·{' '}
                   <span className="font-mono text-white">PASS</span> Smart Pass / Skip Replay ·{' '}
                   <span className="font-mono text-white">THR</span> Through Ball ·{' '}
                   <span className="font-mono text-white">LOB</span> Chip / Cross / Slide ·{' '}
                   <span className="font-mono text-white">RUN</span> Sprint ·{' '}
-                  <span className="font-mono text-white">SW</span> Switch Pemain ·{' '}
-                  <span className="font-mono text-white">SKL</span> 7 Smart Skills (tahan &amp; geser ke <span className="text-rose-300 font-bold">✕</span> = Cancel) ·{' '}
-                  <span className="font-mono text-white">KO</span> Knock-On / Celah Dribble ·{' '}
+                  <span className="font-mono text-white">SW</span> Switch Player ·{' '}
+                  <span className="font-mono text-white">SKL</span> 7 Smart Skills (hold &amp; drag to <span className="text-rose-300 font-bold">✕</span> = Cancel) ·{' '}
+                  <span className="font-mono text-white">KO</span> Knock-On / Dribble Burst ·{' '}
                   <span className="font-mono text-white">SHD</span> Shield / Stand Tackle
                 </div>
               </div>
