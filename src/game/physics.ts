@@ -1,4 +1,12 @@
-import { C, type AIAssistLevel, type Difficulty, type PlayerRole, type PlayerRosterEntry, type TeamDef } from './types';
+import {
+  C,
+  zoomPctToDistanceScale,
+  type AIAssistLevel,
+  type Difficulty,
+  type PlayerRole,
+  type PlayerRosterEntry,
+  type TeamDef,
+} from './types';
 import type { KickStyle } from './postureDynamics';
 
 export const FDT = 1 / 60;
@@ -2951,6 +2959,485 @@ export function computeLegMotionPose(
   return out;
 }
 
+/**
+ * Pure ownership sanity check: immediately releases ghost possession when the carrier
+ * is knocked/sliding/off-pitch or the ball has physically separated out of foot reach.
+ */
+export function shouldReleaseStaleOwnership(params: {
+  ownerOff: boolean;
+  ownerState: number; // 0=SN, 1=SSL, 2=SKN, 3=SDV
+  ownerIsGk: boolean;
+  ownerNoT: number;
+  ownerActiveSkill: string;
+  distToOwnerPx: number;
+  ballRelZPx: number;
+}): boolean {
+  if (params.ownerOff || params.ownerState === 1 || params.ownerState === 2) return true;
+  if (params.ownerActiveSkill && params.ownerActiveSkill !== 'NONE') return false;
+  if (params.ownerIsGk) {
+    return params.distToOwnerPx > 58 || params.ballRelZPx > 50;
+  }
+  return params.distToOwnerPx > 46 || params.ballRelZPx > 34 || params.ownerNoT > 0.04;
+}
 
+/**
+ * Pure manual player-switch target selector:
+ * - Jumps straight to the teammate closest to the predicted ball if much closer than current.
+ * - Otherwise cycles cleanly to the next-closest teammate around the ball.
+ */
+export function selectManualSwitchTarget(params: {
+  currentId: number;
+  currentDistToBallPx: number;
+  candidates: Array<{ id: number; x: number; y: number }>;
+  ballPredX: number;
+  ballPredY: number;
+  cyclingActive?: boolean;
+}): number {
+  const { currentId, currentDistToBallPx, candidates, ballPredX, ballPredY, cyclingActive = false } = params;
+  if (candidates.length === 0) return -1;
+  let closestId = -1;
+  let closestDist = 1e9;
+  let nextOutId = -1;
+  let nextOutDist = 1e9;
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (c.id === currentId) continue;
+    const d = Math.hypot(c.x - ballPredX, c.y - ballPredY);
+    if (d < closestDist) {
+      closestDist = d;
+      closestId = c.id;
+    }
+    if (currentDistToBallPx >= 0 && d >= currentDistToBallPx - 2 && d < nextOutDist) {
+      nextOutDist = d;
+      nextOutId = c.id;
+    }
+  }
+  if (closestId < 0) return -1;
+  if (cyclingActive) {
+    return nextOutId >= 0 ? nextOutId : closestId;
+  }
+  if (currentDistToBallPx < 0 || closestDist + 14 < currentDistToBallPx) {
+    return closestId;
+  }
+  return nextOutId >= 0 ? nextOutId : closestId;
+}
 
+export function canManualSwitchPlayer(params: {
+  currentId: number;
+  playerTeam: number;
+  ballOwnerId: number;
+  ballOwnerTeam: number;
+  takenByOther: boolean;
+}): boolean {
+  if (params.ballOwnerId >= 0) {
+    if (params.ballOwnerId === params.currentId) return false;
+    if (params.ballOwnerTeam === params.playerTeam && !params.takenByOther) return false;
+  }
+  return true;
+}
 
+/**
+ * Pure auto-switch gating when a teammate holds the ball:
+ * whenever our team wins/holds the ball (and that player is not already taken by another human slot),
+ * snap control cleanly onto the ball carrier so the user always controls the player on the ball.
+ */
+export function shouldAutoSnapToTeammateOwner(params: {
+  curId: number;
+  ownerId: number;
+  ownerIsGk: boolean;
+  manualGraceT: number;
+  lastSnapOwnerId: number;
+  manualLeftOwnerId?: number;
+  takenByOther: boolean;
+}): { snapToOwner: boolean; nextLastSnapOwnerId: number } {
+  if (params.ownerId < 0) {
+    return { snapToOwner: false, nextLastSnapOwnerId: -1 };
+  }
+  if (params.ownerIsGk) {
+    return {
+      snapToOwner: !params.takenByOther && params.curId !== params.ownerId,
+      nextLastSnapOwnerId: params.ownerId,
+    };
+  }
+  if (!params.takenByOther && params.curId !== params.ownerId) {
+    return { snapToOwner: true, nextLastSnapOwnerId: params.ownerId };
+  }
+  return { snapToOwner: false, nextLastSnapOwnerId: params.ownerId };
+}
+
+export interface BroadcastCameraOperatorState {
+  focusX: number;
+  focusY: number;
+  panVx: number;
+  panVy: number;
+  prevBallVx: number;
+  prevBallVy: number;
+  kickLagT: number;
+  initialized: boolean;
+}
+
+export function createBroadcastCameraOperatorState(ballX = FW * 0.5, ballY = FH * 0.5): BroadcastCameraOperatorState {
+  return {
+    focusX: ballX,
+    focusY: ballY,
+    panVx: 0,
+    panVy: 0,
+    prevBallVx: 0,
+    prevBallVy: 0,
+    kickLagT: 0,
+    initialized: false,
+  };
+}
+
+/**
+ * Simulates realistic broadcast camera operator tracking:
+ * - Steady-state: tracks right onto the ball (`focus === ball`) so the ball stays centered.
+ * - Sudden kicks / rapid ball accelerations: introduces brief natural operator reaction lag
+ *   so the ball shifts slightly off-center before smoothly re-centering back to the spot.
+ */
+export function stepBroadcastCameraOperator(
+  state: BroadcastCameraOperatorState,
+  params: {
+    ballX: number;
+    ballY: number;
+    ballVx: number;
+    ballVy: number;
+    dt: number;
+    snap?: boolean;
+  },
+): BroadcastCameraOperatorState {
+  const { ballX, ballY, ballVx, ballVy } = params;
+  const gap = Math.hypot(ballX - state.focusX, ballY - state.focusY);
+  if (params.snap || !state.initialized || gap > 280) {
+    state.focusX = ballX;
+    state.focusY = ballY;
+    state.panVx = ballVx;
+    state.panVy = ballVy;
+    state.prevBallVx = ballVx;
+    state.prevBallVy = ballVy;
+    state.kickLagT = 0;
+    state.initialized = true;
+    return state;
+  }
+
+  const totalDt = clamp(params.dt, 0, 0.05);
+  if (totalDt <= 0) return state;
+
+  const dvx = ballVx - state.prevBallVx;
+  const dvy = ballVy - state.prevBallVy;
+  const dvMag = Math.hypot(dvx, dvy);
+  const accelMag = dvMag / Math.max(totalDt, 1 / 120);
+  if (dvMag > 85 || accelMag > 950) {
+    const burst = clamp(Math.max(dvMag / 540, accelMag / 4800), 0.16, 0.42);
+    state.kickLagT = Math.max(state.kickLagT, burst);
+  } else {
+    state.kickLagT = Math.max(0, state.kickLagT - totalDt);
+  }
+  state.prevBallVx = ballVx;
+  state.prevBallVy = ballVy;
+
+  // Integrate in small substeps so spring behavior stays identical across 60Hz/120Hz/variable FPS
+  const steps = totalDt > 1 / 75 ? 2 : 1;
+  const h = totalDt / steps;
+  const lag01 = clamp(state.kickLagT / 0.36, 0, 1);
+  // Under sudden impulse, velocity feed-forward momentarily drops so operator pan lags naturally,
+  // then ramps back to 1.0 so steady-state offset returns cleanly to 0 (dead-center on ball).
+  const ff = 1 - 0.62 * lag01;
+  const omega = 9.2 - 1.8 * lag01;
+  const zeta = 0.88;
+
+  for (let i = 0; i < steps; i++) {
+    const ex = ballX - state.focusX;
+    const ey = ballY - state.focusY;
+    const evx = ballVx * ff - state.panVx;
+    const evy = ballVy * ff - state.panVy;
+    const ax = omega * omega * ex + 2 * zeta * omega * evx;
+    const ay = omega * omega * ey + 2 * zeta * omega * evy;
+    state.panVx += ax * h;
+    state.panVy += ay * h;
+    state.focusX += state.panVx * h;
+    state.focusY += state.panVy * h;
+  }
+
+  // Clamp peak operator lag offset so the ball never strays too far from screen center even on rockets
+  const maxLagPx = 112;
+  const curLagX = state.focusX - ballX;
+  const curLagY = state.focusY - ballY;
+  const curLagMag = Math.hypot(curLagX, curLagY);
+  if (curLagMag > maxLagPx) {
+    const sc = maxLagPx / curLagMag;
+    state.focusX = ballX + curLagX * sc;
+    state.focusY = ballY + curLagY * sc;
+  }
+  return state;
+}
+
+export interface PlayerBallCameraFrameResult {
+  cx: number;
+  cy: number;
+  cz: number;
+  lx: number;
+  ly: number;
+  lz: number;
+  focusX: number;
+  focusY: number;
+  distM: number;
+}
+
+const CAM_WS = 0.04;
+
+function evalCamPoseForDist(
+  lx: number,
+  ly: number,
+  lz: number,
+  pr: number,
+  dB: number,
+  e2e: boolean,
+  atkDir: number,
+): { cx: number; cy: number; cz: number; lx: number; ly: number; lz: number } {
+  if (e2e) {
+    return {
+      cx: lx - atkDir * Math.cos(pr) * dB * 0.78,
+      cy: Math.max(4.5, Math.sin(pr) * dB * 0.72),
+      cz: lz,
+      lx: lx + atkDir * 6.5,
+      ly,
+      lz,
+    };
+  }
+  return {
+    cx: lx,
+    cy: Math.max(5.5, Math.sin(pr) * dB),
+    cz: lz + Math.cos(pr) * dB,
+    lx,
+    ly,
+    lz,
+  };
+}
+
+function pointsFitInsideCameraNdc(
+  pose: { cx: number; cy: number; cz: number; lx: number; ly: number; lz: number },
+  points: Array<{ x: number; y: number; z: number }>,
+  fovDeg: number,
+  aspect: number,
+  marginH: number,
+  marginV: number,
+): boolean {
+  const fx = pose.lx - pose.cx;
+  const fy = pose.ly - pose.cy;
+  const fz = pose.lz - pose.cz;
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  const fwdX = fx / fLen;
+  const fwdY = fy / fLen;
+  const fwdZ = fz / fLen;
+
+  // right = normalize(fwd x worldUp(0,1,0)) = normalize(-fwdZ, 0, fwdX)
+  const rxRaw = -fwdZ;
+  const rzRaw = fwdX;
+  const rLen = Math.hypot(rxRaw, rzRaw) || 1;
+  const rightX = rxRaw / rLen;
+  const rightZ = rzRaw / rLen;
+
+  // up = right x fwd
+  const upX = -rightZ * fwdY;
+  const upY = rightZ * fwdX - rightX * fwdZ;
+  const upZ = rightX * fwdY;
+
+  const halfTanV = Math.tan((fovDeg * Math.PI) / 360);
+  const halfTanH = halfTanV * Math.max(0.35, aspect);
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const dx = pt.x - pose.cx;
+    const dy = pt.y - pose.cy;
+    const dz = pt.z - pose.cz;
+    const zCam = dx * fwdX + dy * fwdY + dz * fwdZ;
+    if (zCam <= 1.2) return false;
+    const xCam = dx * rightX + dz * rightZ;
+    const yCam = dx * upX + dy * upY + dz * upZ;
+    const ndcX = Math.abs(xCam / (zCam * halfTanH));
+    const ndcY = Math.abs(yCam / (zCam * halfTanV));
+    if (ndcX > marginH || ndcY > marginV) return false;
+  }
+  return true;
+}
+
+/**
+ * Computes broadcast / dynamic / end-to-end camera target & distance:
+ * - Spot center stays locked on the ball (or lagged human camera-operator ball spot `lookX/lookY`).
+ * - Zooms out/in ONLY as needed around that ball-centered spot so active controlled player(s)
+ *   and the ball stay visible inside the viewport.
+ */
+export function computePlayerBallCameraFrame(params: {
+  ballX: number;
+  ballY: number;
+  ballZ: number;
+  ballVx: number;
+  ballVy: number;
+  players: Array<{ x: number; y: number; z?: number }>;
+  camPreset: string;
+  pitchDeg: number;
+  zoomPct: number;
+  e2e: boolean;
+  atkDir: number;
+  aspect: number;
+  fovDeg: number;
+  lookX?: number;
+  lookY?: number;
+  fieldW?: number;
+  fieldH?: number;
+}): PlayerBallCameraFrameResult {
+  const fieldW = params.fieldW ?? FW;
+  const fieldH = params.fieldH ?? FH;
+  const hw = fieldW * 0.5;
+  const hh = fieldH * 0.5;
+
+  const tX = params.lookX ?? params.ballX;
+  const tY = params.lookY ?? params.ballY;
+
+  const clampMinX = params.e2e ? 90 : 76;
+  const clampMinY = 58;
+  const fClampedX = clamp(tX, clampMinX, fieldW - clampMinX);
+  const fClampedY = clamp(tY, clampMinY, fieldH - clampMinY);
+  const lxBase = (fClampedX - hw) * CAM_WS;
+  const lzBase = (fClampedY - hh) * CAM_WS;
+  const lyBase = 0.7;
+
+  const zoomDistScale = zoomPctToDistanceScale(params.zoomPct);
+  const px = 1 - Math.min(1, Math.min(params.ballX, fieldW - params.ballX) / (fieldW * 0.48));
+  const portraitZoom = params.aspect < 1.0 ? 1.22 : 1.0;
+  const dBase =
+    46 *
+    zoomDistScale *
+    portraitZoom *
+    (1 - px * (params.camPreset === 'Dynamic Tele' ? 0.18 : 0.1));
+
+  const pr = params.pitchDeg * 0.017453;
+
+  // Build world-space target points to keep strictly inside frame: ball + every active controlled player (feet + head)
+  const worldTargets: Array<{ x: number; y: number; z: number }> = [
+    {
+      x: (params.ballX - hw) * CAM_WS,
+      y: Math.max(0.22, params.ballZ * CAM_WS + 0.22),
+      z: (params.ballY - hh) * CAM_WS,
+    },
+  ];
+  for (let i = 0; i < params.players.length; i++) {
+    const p = params.players[i];
+    const wxP = (p.x - hw) * CAM_WS;
+    const wzP = (p.y - hh) * CAM_WS;
+    const py0 = (p.z ?? 0) * CAM_WS;
+    worldTargets.push({ x: wxP, y: py0, z: wzP });
+    worldTargets.push({ x: wxP, y: py0 + 1.85, z: wzP });
+  }
+
+  let chosenDist = dBase;
+  if (worldTargets.length > 1) {
+    const dMax = Math.max(dBase, 118);
+    const fitsAtBase = pointsFitInsideCameraNdc(
+      evalCamPoseForDist(lxBase, lyBase, lzBase, pr, dBase, params.e2e, params.atkDir),
+      worldTargets,
+      params.fovDeg,
+      params.aspect,
+      0.82,
+      0.78,
+    );
+    if (!fitsAtBase) {
+      let lo = dBase;
+      let hi = dMax;
+      const fitsAtMax = pointsFitInsideCameraNdc(
+        evalCamPoseForDist(lxBase, lyBase, lzBase, pr, hi, params.e2e, params.atkDir),
+        worldTargets,
+        params.fovDeg,
+        params.aspect,
+        0.82,
+        0.78,
+      );
+      if (!fitsAtMax) {
+        chosenDist = dMax;
+      } else {
+        for (let iter = 0; iter < 11; iter++) {
+          const mid = (lo + hi) * 0.5;
+          const poseMid = evalCamPoseForDist(lxBase, lyBase, lzBase, pr, mid, params.e2e, params.atkDir);
+          if (pointsFitInsideCameraNdc(poseMid, worldTargets, params.fovDeg, params.aspect, 0.82, 0.78)) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        chosenDist = hi;
+      }
+    }
+  }
+
+  const finalPose = evalCamPoseForDist(lxBase, lyBase, lzBase, pr, chosenDist, params.e2e, params.atkDir);
+  return {
+    ...finalPose,
+    focusX: tX,
+    focusY: tY,
+    distM: chosenDist,
+  };
+}
+
+export interface PassAimLatchState {
+  active: boolean;
+  hadInput: boolean;
+  aimX: number;
+  aimY: number;
+  elapsedS: number;
+}
+
+export function createPassAimLatchState(): PassAimLatchState {
+  return { active: false, hadInput: false, aimX: 0, aimY: 0, elapsedS: 0 };
+}
+
+export function latchPassAimDirection(state: PassAimLatchState, mx: number, my: number): void {
+  const len = Math.hypot(mx, my);
+  state.active = true;
+  state.hadInput = len > 0.2;
+  state.aimX = len > 0.2 ? mx / len : 0;
+  state.aimY = len > 0.2 ? my / len : 0;
+  state.elapsedS = 0;
+}
+
+/**
+ * Decides whether a newly switched human pass receiver should auto-track the
+ * solved pass landing spot (`true`) vs yield to manual steering (`false`).
+ * Keeps auto-tracking engaged while lingering pass-aim keys remain held so
+ * receivers never drift off lob/through landing targets, yielding once keys
+ * are released or intentionally steered in a new direction.
+ */
+export function resolvePassReceiverAutoTrack(
+  state: PassAimLatchState,
+  mx: number,
+  my: number,
+  dt: number,
+): boolean {
+  const len = Math.hypot(mx, my);
+  const mov = len > 0.2;
+  state.elapsedS += Math.max(0, dt);
+
+  if (!mov) {
+    state.active = false;
+    return true;
+  }
+  if (!state.active) {
+    return false;
+  }
+  if (!state.hadInput) {
+    if (state.elapsedS >= 0.10) {
+      state.active = false;
+      return false;
+    }
+    return true;
+  }
+
+  const nx = mx / len;
+  const ny = my / len;
+  const dot = nx * state.aimX + ny * state.aimY;
+  if (state.elapsedS >= 0.18 && dot < 0.65) {
+    state.active = false;
+    return false;
+  }
+  return true;
+}

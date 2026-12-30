@@ -110,6 +110,7 @@ export interface GameConfig {
   pitch: number;
   zoom: number;
   lerp: number;
+  camPctV2?: boolean;
   diff: Difficulty;
   aiAssist: AIAssistLevel;
   weight: number;
@@ -296,10 +297,10 @@ export const C = {
   ref: { foulR: 16, grace: 0.48, yc: 0.16, rc: 0.02, adv: 2.0 },
   ai: { react: 0.14, mark: 62, passCd: 1.05, gkDive: 520 },
   camPresets: {
-    Broadcast: { p: 54, z: 0.98, l: 0.09, e2e: 0 },
-    'Dynamic Tele': { p: 38, z: 0.82, l: 0.14, e2e: 0 },
-    'End-to-End': { p: 46, z: 0.94, l: 0.12, e2e: 1 },
-    'Top-Down Classic': { p: 78, z: 1.06, l: 0.14, e2e: 0 },
+    Broadcast: { p: 54, z: 42, l: 79, e2e: 0 },
+    'Dynamic Tele': { p: 38, z: 64, l: 58, e2e: 0 },
+    'End-to-End': { p: 46, z: 48, l: 67, e2e: 1 },
+    'Top-Down Classic': { p: 78, z: 28, l: 58, e2e: 0 },
   } as Record<CameraPreset, { p: number; z: number; l: number; e2e: number }>,
   defaultKeys: {
     p1: {
@@ -371,9 +372,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   halfDur: 180,
   qual: 'High',
   shd: true,
-  shadowQual: 'High',
+  shadowQual: 'Med',
   texDetail: 'Sharp',
-  bloom: true,
+  bloom: false,
   bloomStr: 0.34,
   bloomThr: 0.9,
   exposure: 1.04,
@@ -394,8 +395,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   aId: 0,
   camP: 'Broadcast',
   pitch: 54,
-  zoom: 0.98,
-  lerp: 0.09,
+  zoom: 42,
+  lerp: 79,
+  camPctV2: true,
   diff: 'Hard',
   aiAssist: 'Pro',
   weight: 1.28,
@@ -508,6 +510,67 @@ export function normalizeSiAnimConfig(
       typeof cfg.betaSiTouchRollTouch === 'boolean'
         ? cfg.betaSiTouchRollTouch
         : DEFAULT_CONFIG.betaSiTouchRollTouch,
+  };
+}
+
+export const CAM_ZOOM_DIST_MIN = 0.36; // 100% Zoom (very close action view)
+export const CAM_ZOOM_DIST_MAX = 1.36; // 0% Zoom (widest tactical view)
+export const CAM_LERP_MIN = 0.04; // 100% Smoothing (smoothest)
+export const CAM_LERP_MAX = 0.28; // 0% Smoothing (snappiest)
+
+export function zoomPctToDistanceScale(zoomPct: number): number {
+  const pct = Number.isFinite(zoomPct) ? Math.min(100, Math.max(0, zoomPct)) : 42;
+  return CAM_ZOOM_DIST_MAX - (pct / 100) * (CAM_ZOOM_DIST_MAX - CAM_ZOOM_DIST_MIN);
+}
+
+export function distanceScaleToZoomPct(distScale: number): number {
+  if (!Number.isFinite(distScale)) return 42;
+  const pct = ((CAM_ZOOM_DIST_MAX - distScale) / (CAM_ZOOM_DIST_MAX - CAM_ZOOM_DIST_MIN)) * 100;
+  return Math.round(Math.min(100, Math.max(0, pct)));
+}
+
+export function smoothPctToLerpRate(smoothPct: number): number {
+  const pct = Number.isFinite(smoothPct) ? Math.min(100, Math.max(0, smoothPct)) : 79;
+  return CAM_LERP_MAX - (pct / 100) * (CAM_LERP_MAX - CAM_LERP_MIN);
+}
+
+export function lerpRateToSmoothPct(lerpRate: number): number {
+  if (!Number.isFinite(lerpRate)) return 79;
+  const pct = ((CAM_LERP_MAX - lerpRate) / (CAM_LERP_MAX - CAM_LERP_MIN)) * 100;
+  return Math.round(Math.min(100, Math.max(0, pct)));
+}
+
+export function normalizeCameraConfig(cfg: Partial<GameConfig>): {
+  zoomPct: number;
+  smoothPct: number;
+  zoomDistScale: number;
+  lerpRate: number;
+} {
+  const rawZ = cfg.zoom;
+  const rawL = cfg.lerp;
+  let zoomPct: number;
+  if (typeof rawZ !== 'number' || !Number.isFinite(rawZ)) {
+    zoomPct = DEFAULT_CONFIG.zoom;
+  } else if (!cfg.camPctV2 && rawZ > 0.25 && rawZ <= 2.5) {
+    zoomPct = distanceScaleToZoomPct(rawZ);
+  } else {
+    zoomPct = Math.round(Math.min(100, Math.max(0, rawZ)));
+  }
+
+  let smoothPct: number;
+  if (typeof rawL !== 'number' || !Number.isFinite(rawL)) {
+    smoothPct = DEFAULT_CONFIG.lerp;
+  } else if (!cfg.camPctV2 && rawL > 0 && rawL <= 0.6) {
+    smoothPct = lerpRateToSmoothPct(rawL);
+  } else {
+    smoothPct = Math.round(Math.min(100, Math.max(0, rawL)));
+  }
+
+  return {
+    zoomPct,
+    smoothPct,
+    zoomDistScale: zoomPctToDistanceScale(zoomPct),
+    lerpRate: smoothPctToLerpRate(smoothPct),
   };
 }
 

@@ -18,34 +18,44 @@ import {
   AI_ASSIST_PRESETS,
   ballPhys,
   canAttemptStandSteal,
+  canManualSwitchPlayer,
   clampSetPieceAngle,
   computeAIPassTimings,
   computeGKProfile,
   computeLegMotionPose,
   computeMaxSpeed,
+  computePlayerBallCameraFrame,
   computePlayerMass,
   computeSetPieceLaunch,
   computeShotAimPreview,
   computeShotBaseForce,
   computeSweetSpotZone,
   computeTeammateTacticalDecision,
+  createBroadcastCameraOperatorState,
+  createPassAimLatchState,
   FW,
   FH,
   GT,
   HH,
   HW,
   isShotSweetSpot,
+  latchPassAimDirection,
   ovrOf,
   planGKDistribution,
   planSmartPass,
   predictGKIntercept,
   resolveBallPostCylinder,
+  resolvePassReceiverAutoTrack,
+  selectManualSwitchTarget,
   SHOT_SWEET_MAX,
   SHOT_SWEET_MAX_DIST,
   SHOT_SWEET_MIN,
+  shouldAutoSnapToTeammateOwner,
+  shouldReleaseStaleOwnership,
   simToLine,
   solveLaunch,
   solveLobBallisticLaunch,
+  stepBroadcastCameraOperator,
   stepWeightedVelocity,
   teamOvrSummary,
   traceBallArc,
@@ -95,12 +105,16 @@ import { fieldToRadar } from './radar';
 import {
   DEFAULT_CONFIG,
   DEFAULT_TEAMS,
+  lerpRateToSmoothPct,
   normalizeAudioConfig,
   normalizeBetaPosture,
+  normalizeCameraConfig,
   normalizeGraphicsConfig,
   normalizeSiAnimConfig,
   SI_BETA_AUTO_BALL_GRAVITY,
   SI_BETA_AUTO_BALL_SPEED_UI,
+  smoothPctToLerpRate,
+  zoomPctToDistanceScale,
 } from './types';
 import {
   BACKWARD_FAST_THRESHOLD,
@@ -4197,4 +4211,287 @@ test('r19 adaptive lob height dynamically clears opponents standing in front wit
   assert.ok(Math.abs(sidePlan.vz - openPlan.vz) < 1e-3, `Off-lane opponent should not inflate lob vz (${sidePlan.vz.toFixed(2)} vs ${openPlan.vz.toFixed(2)})`);
 });
 
+test('r20 ghost-ownership reconciliation, loose-ball retention, manual player switching, and auto-snap respect manual control', () => {
+  // 1) Ghost ownership releases immediately if ball drifts >46px away, rises overhead, or carrier is knocked/sliding/cooldown
+  assert.equal(
+    shouldReleaseStaleOwnership({
+      ownerOff: false, ownerState: 0, ownerIsGk: false, ownerNoT: 0, ownerActiveSkill: 'NONE',
+      distToOwnerPx: 22, ballRelZPx: 2,
+    }),
+    false,
+    'Active dribble at foot (22px) should keep ownership',
+  );
+  assert.equal(
+    shouldReleaseStaleOwnership({
+      ownerOff: false, ownerState: 0, ownerIsGk: false, ownerNoT: 0, ownerActiveSkill: 'NONE',
+      distToOwnerPx: 54, ballRelZPx: 0,
+    }),
+    true,
+    'Detached ball (>46px) must release ghost ownership so teammates/opponents can recover it',
+  );
+  assert.equal(
+    shouldReleaseStaleOwnership({
+      ownerOff: false, ownerState: 0, ownerIsGk: false, ownerNoT: 0.18, ownerActiveSkill: 'NONE',
+      distToOwnerPx: 25, ballRelZPx: 0,
+    }),
+    true,
+    'Carrier on post-kick noT cooldown must not keep ghost ownership',
+  );
+  assert.equal(
+    shouldReleaseStaleOwnership({
+      ownerOff: false, ownerState: 0, ownerIsGk: false, ownerNoT: 0, ownerActiveSkill: 'RAINBOW_FLICK',
+      distToOwnerPx: 30, ballRelZPx: 42,
+    }),
+    false,
+    'Active aerial skill animation should hold ownership until skill release tick',
+  );
+
+  // 2) Manual switch is BLOCKED while controlled player / our team holds the ball, allowed when loose or opponent has it
+  assert.equal(
+    canManualSwitchPlayer({ currentId: 6, playerTeam: 0, ballOwnerId: 6, ballOwnerTeam: 0, takenByOther: false }),
+    false,
+    'Controlled ball carrier must NOT be allowed to manually switch away while holding the ball',
+  );
+  assert.equal(
+    canManualSwitchPlayer({ currentId: 5, playerTeam: 0, ballOwnerId: 6, ballOwnerTeam: 0, takenByOther: false }),
+    false,
+    'Team in possession must keep control locked onto team ball carrier',
+  );
+  assert.equal(
+    canManualSwitchPlayer({ currentId: 5, playerTeam: 0, ballOwnerId: -1, ballOwnerTeam: -1, takenByOther: false }),
+    true,
+    'Manual switch must work freely on loose balls',
+  );
+  assert.equal(
+    canManualSwitchPlayer({ currentId: 5, playerTeam: 0, ballOwnerId: 10, ballOwnerTeam: 1, takenByOther: false }),
+    true,
+    'Manual switch must work freely when opponent holds the ball',
+  );
+
+  // Auto-snap onto any teammate holding/receiving the ball
+  const newRec = shouldAutoSnapToTeammateOwner({
+    curId: 5, ownerId: 6, ownerIsGk: false, manualGraceT: 0, lastSnapOwnerId: -1, takenByOther: false,
+  });
+  assert.equal(newRec.snapToOwner, true, 'Teammate winning/holding the ball must auto-snap human control onto ball carrier');
+
+  const duringLooseGraceWin = shouldAutoSnapToTeammateOwner({
+    curId: 5, ownerId: 6, ownerIsGk: false, manualGraceT: 0.35, lastSnapOwnerId: 6, takenByOther: false,
+  });
+  assert.equal(duringLooseGraceWin.snapToOwner, true, 'Even right after off-ball switch, teammate gaining ball auto-snaps onto carrier');
+  assert.equal(duringLooseGraceWin.nextLastSnapOwnerId, 6);
+
+  // 3) Manual switch jumps to nearest teammate when far, cycles outward on repeated Q (cyclingActive: true) without bouncing back to closest
+  const swToClosest = selectManualSwitchTarget({
+    currentId: 1,
+    currentDistToBallPx: 310,
+    ballPredX: 500,
+    ballPredY: 400,
+    candidates: [
+      { id: 2, x: 550, y: 400 }, // 50px
+      { id: 3, x: 820, y: 400 }, // 320px
+    ],
+  });
+  assert.equal(swToClosest, 2, 'Manual switch from far player should jump directly to nearest teammate (id=2)');
+
+  const swCycle = selectManualSwitchTarget({
+    currentId: 2,
+    currentDistToBallPx: 50,
+    ballPredX: 500,
+    ballPredY: 400,
+    candidates: [
+      { id: 4, x: 610, y: 400 }, // 110px
+      { id: 3, x: 820, y: 400 }, // 320px
+    ],
+  });
+  assert.equal(swCycle, 4, 'Manual switch from closest player should cycle outward to second-nearest teammate (id=4)');
+
+  const swRepeatCycle = selectManualSwitchTarget({
+    currentId: 4,
+    currentDistToBallPx: 110,
+    ballPredX: 500,
+    ballPredY: 400,
+    cyclingActive: true,
+    candidates: [
+      { id: 2, x: 540, y: 400 }, // 40px (closer)
+      { id: 3, x: 690, y: 400 }, // 190px (next outward!)
+    ],
+  });
+  assert.equal(swRepeatCycle, 3, 'Repeated manual switch while cyclingActive must advance outward (id=3) instead of bouncing back to closest id=2');
+
+  // 4) Owned close-control dribble stays contained even after gentle nudge out to 1.45m or slow-stop
+  const rollQ = { x: 0, y: 0, z: 0, w: 1 };
+  const nudged = runZeroLagFootBallTick({
+    dt: 1 / 60, simTime: 1.0,
+    playerX: 10, playerY: 10, playerVx: 3.5, playerVy: 0,
+    playerFacRad: 0, stridePhase: 0.4,
+    inputDirX: 1, inputDirY: 0, moveAngRad: 0, playerSpeedMs: 3.5,
+    ballX: 11.42, ballY: 10.1, ballZ: 0, ballVx: 2.0, ballVy: 0,
+    ballRadiusM: 0.21, rollingFrictionMu: 0.065,
+    activeFoot: 1, dominantFoot: 1, preferredSurface: 'inside', slowingOrStopping: false,
+    ringContainmentM: 0.92, prevShoeWorld: { x: 10.5, y: 10, z: 0.08 }, prevIkWeight: 0.5, contactCd: 0, rollQuat: rollQ,
+  });
+  assert.ok(nudged.distPlayerToBallM < 1.38, `Ring containment should reel nudged ball back toward foot, got ${nudged.distPlayerToBallM.toFixed(3)}m`);
+});
+
+test('r21 broadcast camera centers on the ball, zooms out/in only to keep controlled player visible, and exhibits natural human lag on kicks', () => {
+  const projectNdc = (
+    frame: ReturnType<typeof computePlayerBallCameraFrame>,
+    pxWorld: number,
+    pyWorld: number,
+    pzWorld: number,
+    fovDeg: number,
+    aspect: number,
+  ) => {
+    const fx = frame.lx - frame.cx;
+    const fy = frame.ly - frame.cy;
+    const fz = frame.lz - frame.cz;
+    const fLen = Math.hypot(fx, fy, fz) || 1;
+    const fwdX = fx / fLen; const fwdY = fy / fLen; const fwdZ = fz / fLen;
+    const rLen = Math.hypot(-fwdZ, fwdX) || 1;
+    const rx = -fwdZ / rLen; const rz = fwdX / rLen;
+    const ux = -rz * fwdY; const uy = rz * fwdX - rx * fwdZ; const uz = rx * fwdY;
+    const dx = pxWorld - frame.cx; const dy = pyWorld - frame.cy; const dz = pzWorld - frame.cz;
+    const zCam = dx * fwdX + dy * fwdY + dz * fwdZ;
+    const halfTanV = Math.tan((fovDeg * Math.PI) / 360);
+    const halfTanH = halfTanV * aspect;
+    return {
+      zCam,
+      ndcX: (dx * rx + dz * rz) / (zCam * halfTanH),
+      ndcY: (dx * ux + dy * uy + dz * uz) / (zCam * halfTanV),
+    };
+  };
+
+  // 1) Controlled player and ball separated: spot stays centered on BALL (`focusX === bX, ballNdcX ≈ 0`) while zoom adjusts so BOTH stay inside NDC [-0.85, +0.85]
+  const scenarios = [
+    { label: 'broadcast-16x9-split', pX: 360, pY: 280, bX: 820, bY: 460, preset: 'Broadcast', pitch: 54, zoomPct: 90, e2e: false, aspect: 16 / 9, fov: 42 },
+    { label: 'dyn-tele-100pct-pass', pX: 420, pY: 500, bX: 780, bY: 260, preset: 'Dynamic Tele', pitch: 38, zoomPct: 100, e2e: false, aspect: 16 / 9, fov: 42 },
+    { label: 'portrait-mobile-split', pX: 500, pY: 260, bX: 760, bY: 520, preset: 'Broadcast', pitch: 54, zoomPct: 75, e2e: false, aspect: 0.46, fov: 58.6 },
+    { label: 'e2e-deep-ball', pX: 420, pY: 340, bX: 860, bY: 440, preset: 'End-to-End', pitch: 46, zoomPct: 65, e2e: true, aspect: 16 / 9, fov: 42 },
+  ];
+  for (const sc of scenarios) {
+    const frame = computePlayerBallCameraFrame({
+      ballX: sc.bX, ballY: sc.bY, ballZ: 12, ballVx: 180, ballVy: 0,
+      players: [{ x: sc.pX, y: sc.pY, z: 0 }],
+      camPreset: sc.preset, pitchDeg: sc.pitch, zoomPct: sc.zoomPct,
+      e2e: sc.e2e, atkDir: 1, aspect: sc.aspect, fovDeg: sc.fov,
+    });
+    assert.equal(frame.focusX, sc.bX, `${sc.label} spot focusX must stay on the ball`);
+    assert.equal(frame.focusY, sc.bY, `${sc.label} spot focusY must stay on the ball`);
+    const ballNdc = projectNdc(frame, (sc.bX - HW) * 0.04, 12 * 0.04 + 0.22, (sc.bY - HH) * 0.04, sc.fov, sc.aspect);
+    const pHeadNdc = projectNdc(frame, (sc.pX - HW) * 0.04, 1.85, (sc.pY - HH) * 0.04, sc.fov, sc.aspect);
+    assert.ok(ballNdc.zCam > 1.2 && Math.abs(ballNdc.ndcX) <= 0.85 && Math.abs(ballNdc.ndcY) <= 0.82, `${sc.label} ball out of frame: ${JSON.stringify(ballNdc)}`);
+    if (!sc.e2e) {
+      assert.ok(Math.abs(ballNdc.ndcX) < 0.06, `${sc.label} ball should remain horizontally centered, got ndcX=${ballNdc.ndcX.toFixed(3)}`);
+    }
+    assert.ok(pHeadNdc.zCam > 1.2 && Math.abs(pHeadNdc.ndcX) <= 0.85 && Math.abs(pHeadNdc.ndcY) <= 0.82, `${sc.label} player out of frame: ${JSON.stringify(pHeadNdc)}`);
+  }
+
+  // 1b) Pass in flight: once ball is passed, active player switches to target receiver ONLY, so even at 100% zoom the receiver enters the frame immediately
+  const passReceiverFrame = computePlayerBallCameraFrame({
+    ballX: 480, ballY: 360, ballZ: 24, ballVx: 360, ballVy: -80,
+    players: [{ x: 860, y: 240, z: 0 }],
+    camPreset: 'Broadcast', pitchDeg: 54, zoomPct: 100,
+    e2e: false, atkDir: 1, aspect: 16 / 9, fovDeg: 42,
+  });
+  assert.equal(passReceiverFrame.focusX, 480, 'Mid-flight pass camera spot stays centered on ball');
+  const midPassBallNdc = projectNdc(passReceiverFrame, (480 - HW) * 0.04, 24 * 0.04 + 0.22, (360 - HH) * 0.04, 42, 16 / 9);
+  const midPassRecNdc = projectNdc(passReceiverFrame, (860 - HW) * 0.04, 1.85, (240 - HH) * 0.04, 42, 16 / 9);
+  assert.ok(Math.abs(midPassBallNdc.ndcX) < 0.06, `Mid-flight ball stays centered, got ${midPassBallNdc.ndcX.toFixed(3)}`);
+  assert.ok(midPassRecNdc.zCam > 1.2 && Math.abs(midPassRecNdc.ndcX) <= 0.85 && Math.abs(midPassRecNdc.ndcY) <= 0.82, `Pass target receiver must immediately fit inside frame, got ${JSON.stringify(midPassRecNdc)}`);
+
+  // 2) Percentage Zoom: higher % => closer camera, and 100% reaches tight close-up (~16.6m)
+  const dScale20 = zoomPctToDistanceScale(20);
+  const dScale52 = zoomPctToDistanceScale(52);
+  const dScale100 = zoomPctToDistanceScale(100);
+  assert.ok(dScale100 < dScale52 && dScale52 < dScale20, `Higher zoom % must zoom closer: 100%=${dScale100}, 52%=${dScale52}, 20%=${dScale20}`);
+
+  const closeFarCam = computePlayerBallCameraFrame({
+    ballX: 660, ballY: 400, ballZ: 0, ballVx: 0, ballVy: 0,
+    players: [{ x: 645, y: 400, z: 0 }],
+    camPreset: 'Broadcast', pitchDeg: 54, zoomPct: 15, e2e: false, atkDir: 1, aspect: 16 / 9, fovDeg: 42,
+  });
+  const closeTightCam = computePlayerBallCameraFrame({
+    ballX: 660, ballY: 400, ballZ: 0, ballVx: 0, ballVy: 0,
+    players: [{ x: 645, y: 400, z: 0 }],
+    camPreset: 'Broadcast', pitchDeg: 54, zoomPct: 100, e2e: false, atkDir: 1, aspect: 16 / 9, fovDeg: 42,
+  });
+  assert.ok(closeTightCam.distM <= 18.5, `100% zoom must deliver genuine close-up (<=18.5m), got ${closeTightCam.distM.toFixed(1)}m`);
+  assert.ok(closeTightCam.distM < closeFarCam.distM, `100% zoom (${closeTightCam.distM.toFixed(1)}m) must be closer than 15% zoom (${closeFarCam.distM.toFixed(1)}m)`);
+
+  // 3) Human broadcast camera operator reaction lag: centered when steady, lags briefly behind sudden kick, then catches back up cleanly
+  const op = createBroadcastCameraOperatorState(500, 400);
+  stepBroadcastCameraOperator(op, { ballX: 500, ballY: 400, ballVx: 0, ballVy: 0, dt: 1 / 60, snap: true });
+  let bx = 500;
+  const by = 400;
+  let peakLag = 0;
+  // Simulate hard kick at 620 px/s for 0.16s -> operator naturally trails slightly so ball offsets gently from center
+  for (let i = 0; i < 10; i++) {
+    bx += 620 * (1 / 60);
+    stepBroadcastCameraOperator(op, { ballX: bx, ballY: by, ballVx: 620, ballVy: 0, dt: 1 / 60 });
+    peakLag = Math.max(peakLag, bx - op.focusX);
+  }
+  assert.ok(peakLag >= 18 && peakLag <= 115, `Sudden kick should cause natural bounded operator lag (18..115px), got ${peakLag.toFixed(1)}px`);
+  // Continue tracking steady flight for ~1.1s -> operator smoothly catches up back onto ball center
+  for (let i = 0; i < 66; i++) {
+    bx += 220 * (1 / 60);
+    stepBroadcastCameraOperator(op, { ballX: bx, ballY: by, ballVx: 220, ballVy: 0, dt: 1 / 60 });
+  }
+  const settledErr = Math.hypot(bx - op.focusX, by - op.focusY);
+  assert.ok(settledErr < 8, `Camera operator must re-center cleanly onto the ball after burst, got ${settledErr.toFixed(2)}px offset`);
+
+  // 4) Percentage Smoothing + Legacy migration + v2 round-trip + non-heavy defaults
+  const lerpLowSmooth = smoothPctToLerpRate(15);
+  const lerpMidSmooth = smoothPctToLerpRate(60);
+  const lerpHighSmooth = smoothPctToLerpRate(95);
+  assert.ok(lerpHighSmooth < lerpMidSmooth && lerpMidSmooth < lerpLowSmooth, `Higher smoothing % must reduce follow stiffness: 95%=${lerpHighSmooth}, 60%=${lerpMidSmooth}, 15%=${lerpLowSmooth}`);
+
+  const migrated = normalizeCameraConfig({ zoom: 0.94, lerp: 0.09 });
+  assert.equal(migrated.zoomPct, 42);
+  assert.equal(migrated.smoothPct, 79);
+  assert.equal(normalizeCameraConfig({ zoom: 0.36, lerp: 0.09 }).zoomPct, 100);
+  const zeroPct = normalizeCameraConfig({ zoom: 0, lerp: 1, camPctV2: true });
+  assert.equal(zeroPct.zoomPct, 0);
+  assert.equal(zeroPct.smoothPct, 1);
+  assert.equal(normalizeCameraConfig({ camP: 'Broadcast', zoom: DEFAULT_CONFIG.zoom, lerp: DEFAULT_CONFIG.lerp, camPctV2: true }).zoomPct, C.camPresets.Broadcast.z);
+  assert.equal(lerpRateToSmoothPct(0.04), 100);
+  assert.equal(DEFAULT_CONFIG.bloom, false, 'Default graphics config must skip multi-pass bloom overhead');
+  assert.equal(DEFAULT_CONFIG.shadowQual, 'Med', 'Default shadow quality should stay at balanced Med for 60+ FPS');
+});
+
+test('r22 pass-aim latch preserves lob/pass receiver auto-tracking while pass-aim keys stay held and yields on release or re-aim', () => {
+  const latch = createPassAimLatchState();
+  // User held W+D while firing a lob pass
+  latchPassAimDirection(latch, 1, -1);
+
+  // Continuing to hold W+D for 0.40s during flight keeps auto-tracking locked onto the lob landing spot
+  for (let i = 0; i < 24; i++) {
+    assert.equal(
+      resolvePassReceiverAutoTrack(latch, 1, -1, 1 / 60),
+      true,
+      'Holding the same pass-aim direction must not pull the switched receiver off the lob landing spot',
+    );
+  }
+
+  // Releasing stick to neutral keeps auto-tracking active AND disarms the latch
+  assert.equal(resolvePassReceiverAutoTrack(latch, 0, 0, 1 / 60), true);
+  assert.equal(latch.active, false);
+
+  // Pressing a fresh manual direction after releasing yields full manual control of the receiver
+  assert.equal(
+    resolvePassReceiverAutoTrack(latch, -1, 0, 1 / 60),
+    false,
+    'Fresh directional input after releasing pass-aim must yield manual control',
+  );
+
+  // Re-aiming sharply (>50 deg) after initial 0.18s kick grace also hands over manual control
+  latchPassAimDirection(latch, 1, 0);
+  for (let i = 0; i < 12; i++) {
+    assert.equal(resolvePassReceiverAutoTrack(latch, 1, 0, 1 / 60), true);
+  }
+  assert.equal(
+    resolvePassReceiverAutoTrack(latch, 0, 1, 1 / 60),
+    false,
+    'Intentionally changing stick angle after pass launch should yield manual receiver control',
+  );
+});
 

@@ -22,6 +22,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_TEAMS,
   normalizeAudioConfig,
+  normalizeCameraConfig,
   type CupMatch,
   type CupState,
   type Difficulty,
@@ -80,8 +81,13 @@ function loadSavedState(): {
         roster: saved.roster.map((r, ri) => ({ ...def.roster[ri], ...r })),
       };
     });
+    const mergedCfg: GameConfig = { ...DEFAULT_CONFIG, ...(parsed.cfg || {}) };
+    const camNorm = normalizeCameraConfig(mergedCfg);
+    mergedCfg.zoom = camNorm.zoomPct;
+    mergedCfg.lerp = camNorm.smoothPct;
+    mergedCfg.camPctV2 = true;
     return {
-      cfg: { ...DEFAULT_CONFIG, ...(parsed.cfg || {}) },
+      cfg: mergedCfg,
       teams: mergedTeams,
       keys: {
         p1: { ...C.defaultKeys.p1, ...(parsed.keys?.p1 || {}) },
@@ -733,7 +739,7 @@ export default function App() {
           onRadarMount={handleRadarMount}
           onCycleCam={() => {
             const p = engineRef.current?.cycleCamera();
-            if (p) setCfg((prev) => ({ ...prev, camP: p, ...{ pitch: C.camPresets[p].p, zoom: C.camPresets[p].z, lerp: C.camPresets[p].l } }));
+            if (p) setCfg((prev) => ({ ...prev, camP: p, pitch: C.camPresets[p].p, zoom: C.camPresets[p].z, lerp: C.camPresets[p].l, camPctV2: true }));
           }}
           onCycleMood={() => {
             const m = engineRef.current?.cycleMood();

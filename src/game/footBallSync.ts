@@ -1660,7 +1660,7 @@ export function runZeroLagFootBallTick(inp: ZeroLagTickInput): ZeroLagTickOutput
   // - During pass-reception trap (isTrapping), ensures left/right foot cleanly cushions & controls ball in front
   // - During active dribbling, prevents accidental ball loss on tight cuts, sprints, 180-deg turns, or stops
   const ringCapM = inp.ringContainmentM ?? 0;
-  if (noAutoRelease && ringCapM > 0 && !isIdle && distStart <= ringCapM + 0.45) {
+  if (noAutoRelease && ringCapM > 0 && !isIdle && distStart <= ringCapM + 0.65) {
     const relX0 = curX - inp.playerX;
     const relY0 = curY - inp.playerY;
     const relFwdFac = relX0 * cosF + relY0 * sinF;
@@ -1794,7 +1794,10 @@ export function runZeroLagFootBallTick(inp: ZeroLagTickInput): ZeroLagTickOutput
   if (isIdle) {
     // Idle: player stands completely still on both feet with zero hovering/twitching,
     // and the ball orbits cleanly around the outside arc to sit directly in front of the toes!
-    if (ballSpdStart < 0.45 && inp.ballZ <= 0.08 && distStart < 0.95) {
+    const idleSpdCap = noAutoRelease ? 0.75 : 0.45;
+    const idleZCap = noAutoRelease ? 0.16 : 0.08;
+    const idleDistCap = noAutoRelease ? Math.max(0.98, ringCapM + 0.25) : 0.95;
+    if (ballSpdStart < idleSpdCap && inp.ballZ <= idleZCap && distStart < idleDistCap) {
       const relXNow = curX - inp.playerX;
       const relYNow = curY - inp.playerY;
       const locFwdNow = relXNow * cosF + relYNow * sinF;

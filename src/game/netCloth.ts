@@ -264,10 +264,36 @@ export class GoalNetCloth {
       this.energyTimer -= dt;
     }
 
-    // Subtle stadium breeze keeps nets alive even while calm
+    // Put settled nets to sleep when ball is far away and breeze energy has decayed (0 GPU uploads during midfield play)
+    if (!ballNear && this.energyTimer <= 0) {
+      if (this.asleep) return;
+      let maxDeltaSq = 0;
+      for (let i = 0; i < this.count; i++) {
+        const o = i * 3;
+        const dx = this.pos[o] - this.rest[o];
+        const dy = this.pos[o + 1] - this.rest[o + 1];
+        const dz = this.pos[o + 2] - this.rest[o + 2];
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq > maxDeltaSq) maxDeltaSq = dSq;
+      }
+      if (maxDeltaSq < 0.00015) {
+        this.pos.set(this.rest);
+        this.prev.set(this.rest);
+        for (let pIdx = 0; pIdx < this.panels.length; pIdx++) {
+          const p = this.panels[pIdx];
+          const arr = p.posAttr.array as Float32Array;
+          const srcStart = p.offset * 3;
+          arr.set(this.pos.subarray(srcStart, srcStart + arr.length), 0);
+          p.posAttr.needsUpdate = true;
+        }
+        this.asleep = true;
+        return;
+      }
+    }
+
     const breezeActive = !this.asleep && this.energyTimer > 0;
     const bSpd = Math.hypot(ballVx, ballVy, ballVz);
-    const windAmp = breezeActive ? 0.55 : 0.18;
+    const windAmp = breezeActive ? 0.55 : 0.04;
     const gravY = -5.2; // light realistic nylon net drape
     const damping = 0.945;
     const dt2 = dt * dt;

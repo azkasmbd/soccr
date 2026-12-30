@@ -11,6 +11,7 @@ import {
   normalizeAudioConfig,
   normalizeBallConfig,
   normalizeBetaGfxConfig,
+  normalizeCameraConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
   normalizeSiAnimConfig,
@@ -72,10 +73,11 @@ export function SettingsModal({
   const siCfg = normalizeSiPhysicsConfig(cfg);
   const siAnimCfg = normalizeSiAnimConfig(cfg);
   const ballCfg = normalizeBallConfig(cfg);
+  const camCfg = normalizeCameraConfig(cfg);
 
   const applyPreset = (preset: CameraPreset) => {
     const p = C.camPresets[preset];
-    onUpdateConfig({ camP: preset, pitch: p.p, zoom: p.z, lerp: p.l });
+    onUpdateConfig({ camP: preset, pitch: p.p, zoom: p.z, lerp: p.l, camPctV2: true });
   };
 
   const applyQualityPreset = (q: 'Low' | 'Medium' | 'High') => {
@@ -96,7 +98,7 @@ export function SettingsModal({
         shadowQual: 'Med',
         shd: true,
         texDetail: 'Sharp',
-        bloom: true,
+        bloom: false,
         bloomStr: 0.24,
         bloomThr: 0.94,
         renderScale: 0.9,
@@ -109,7 +111,7 @@ export function SettingsModal({
         shadowQual: 'High',
         shd: true,
         texDetail: 'Sharp',
-        bloom: true,
+        bloom: false,
         bloomStr: 0.34,
         bloomThr: 0.9,
         renderScale: 1.0,
@@ -584,30 +586,32 @@ export function SettingsModal({
                 <label className="flex flex-col gap-1 text-xs">
                   <div className="flex justify-between">
                     <span className="text-slate-300 font-semibold">Zoom</span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">{cfg.zoom.toFixed(2)}x</span>
+                    <span data-testid="cam-zoom-pct" className="font-display font-bold text-emerald-300 tabular-nums">{camCfg.zoomPct}%</span>
                   </div>
                   <input
                     type="range"
-                    min={0.68}
-                    max={1.3}
-                    step={0.02}
-                    value={cfg.zoom}
-                    onChange={(e) => onUpdateConfig({ zoom: Number(e.target.value) })}
+                    data-testid="cam-zoom-slider"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={camCfg.zoomPct}
+                    onChange={(e) => onUpdateConfig({ zoom: Number(e.target.value), camPctV2: true })}
                     className="pitch-slider"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
                   <div className="flex justify-between">
                     <span className="text-slate-300 font-semibold">Smoothing</span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">{cfg.lerp.toFixed(2)}</span>
+                    <span data-testid="cam-smooth-pct" className="font-display font-bold text-emerald-300 tabular-nums">{camCfg.smoothPct}%</span>
                   </div>
                   <input
                     type="range"
-                    min={0.04}
-                    max={0.28}
-                    step={0.01}
-                    value={cfg.lerp}
-                    onChange={(e) => onUpdateConfig({ lerp: Number(e.target.value) })}
+                    data-testid="cam-smooth-slider"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={camCfg.smoothPct}
+                    onChange={(e) => onUpdateConfig({ lerp: Number(e.target.value), camPctV2: true })}
                     className="pitch-slider"
                   />
                 </label>

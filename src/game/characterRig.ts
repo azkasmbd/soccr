@@ -636,11 +636,26 @@ export function buildPlayerRig(
   cardMesh.visible = false;
   torsoPivot.add(cardMesh);
 
-  root.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true;
-    }
-  });
+  // Only primary body silhouette meshes cast shadows (~12 vs ~38 draw calls per player = ~68% less shadow pass cost)
+  const shadowCasters = [
+    pelvis,
+    torso,
+    legL.hip.children[0],
+    legL.knee.children[1],
+    legL.boot.children[1],
+    legR.hip.children[0],
+    legR.knee.children[1],
+    legR.boot.children[1],
+    armL.shoulder.children[1],
+    armL.elbow.children[0],
+    armR.shoulder.children[1],
+    armR.elbow.children[0],
+    neckPivot.children[1],
+  ];
+  for (let i = 0; i < shadowCasters.length; i++) {
+    const m = shadowCasters[i];
+    if (m && (m as THREE.Mesh).isMesh) m.castShadow = true;
+  }
   scene.add(root);
 
   const shadowMesh = new THREE.Mesh(assets.shadowGeo, assets.blobMat);
