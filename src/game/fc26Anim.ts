@@ -487,36 +487,36 @@ export function evaluateFC26KickWarp(
   ballLocalZ: number,
   animState?: FC26PlayerAnimState,
   dtRaw = 1 / 60,
-  animT = 0,
+  _animT = 0,
 ): boolean {
   if (!animState) return false;
   const ks = animState.kick;
-  const dt = clamp(dtRaw, 0, 0.05);
+  const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 1 / 60, 0, 0.05);
+  const bLX = Number.isFinite(ballLocalX) ? ballLocalX : 0.45;
+  const bLY = Number.isFinite(ballLocalY) ? ballLocalY : 0;
+  const bLZ = Number.isFinite(ballLocalZ) ? ballLocalZ : 0;
+  const chSafe = clamp(Number.isFinite(chargeT) ? chargeT : 0.5, 0.08, 1.0);
+  const hipBase = Number.isFinite(baseHipY) ? baseHipY : HUMAN_RIG_PROPORTIONS.hipHeightM;
+
   if (style === 'HEADER' || style === 'BICYCLE') {
     if (ks.active) resetKickState(ks);
     return false;
   }
 
-  // [SMOOTH_RELEASE_KICK_V5]
-  // 1) Saat tombol Shoot ditahan: JANGAN lakukan ancang-ancang; biarkan pemain terus lari/sprint/idle mulus!
+  // [FIX_FREEZE_AND_SMOOTH_KICK_V7]
+  // Saat tombol Shoot ditahan -> hanya simpan power/posisi bola; pemain tetap berlari/sprint/idle normal!
   if (isCharging) {
     ks.wasCharging = true;
     ks.style = style || ks.style;
-    ks.latchedPower = clamp(Math.max(0.08, chargeT), 0.08, 1.0);
-    ks.warpedBallX = clamp(ballLocalX, 0.16, 0.78);
-    ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
-    ks.warpedBallZ = clamp(ballLocalZ, -0.30, 0.34);
+    ks.latchedPower = chSafe;
+    ks.warpedBallX = clamp(bLX, 0.16, 0.78);
+    ks.warpedBallY = clamp(bLY, 0, 0.42);
+    ks.warpedBallZ = clamp(bLZ, -0.30, 0.34);
     ks.active = false;
-    // Seed live locomotion agar transisi saat tombol dilepas 100% mulus tanpa 1-frame snap/stutter
-    ks.hipRZVal = animState.hipRZ;
-    ks.kneeRZVal = animState.kneeRZ;
-    ks.bootRZVal = animState.footPitchR;
-    ks.pelvisYawVal = animState.pelvisYaw;
-    ks.spineYawVal = animState.spineYaw;
-    ks.torsoPitchVal = animState.torsoPitch;
-    ks.torsoRollVal = animState.torsoRoll;
-    ks.armSpreadLVal = animState.armSpreadL;
-    ks.comDropVal = Math.max(0, baseHipY - animState.hipY);
+    ks.hipRZVal = animState.hipRZ; ks.kneeRZVal = animState.kneeRZ; ks.bootRZVal = animState.footPitchR;
+    ks.pelvisYawVal = animState.pelvisYaw; ks.spineYawVal = animState.spineYaw;
+    ks.torsoPitchVal = animState.torsoPitch; ks.torsoRollVal = animState.torsoRoll;
+    ks.armSpreadLVal = animState.armSpreadL; ks.comDropVal = Math.max(0, hipBase - animState.hipY);
     ks.hipRZVel = 0; ks.kneeRZVel = 0; ks.bootRZVel = 0;
     ks.pelvisYawVel = 0; ks.spineYawVel = 0; ks.torsoPitchVel = 0; ks.torsoRollVel = 0;
     ks.comDropVel = 0; ks.plantSinkVal = 0; ks.plantSinkVel = 0;
@@ -524,36 +524,34 @@ export function evaluateFC26KickWarp(
   }
 
   if (ks.wasCharging && kA <= 0.08) {
-    // Charge dibatalkan (fake shot/pass): keluar seketika tanpa pose tersangkut
     resetKickState(ks);
     return false;
   }
 
-  // 2) Saat tombol Shoot baru dilepas: aktifkan urutan pijakan kaki tumpu + miring badan IK + tendangan sesuai power bar
+  // Trigger transisi mulus begitu tombol Shoot dilepas (berlaku untuk pemain maupun AI!)
   if ((ks.wasCharging && kA > 0.08) || (kA > 0.28 && !ks.active)) {
     ks.wasCharging = false;
     ks.active = true;
     const pwRel = clamp(ks.latchedPower > 0.05 ? ks.latchedPower : 0.60, 0.10, 1.0);
     ks.latchedPower = pwRel;
     ks.style = style || ks.style;
-    ks.warpedBallX = clamp(ballLocalX, 0.18, 0.76);
-    ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
-    ks.warpedBallZ = clamp(ballLocalZ, -0.26, 0.34);
-    ks.microHoldTotal = 0;
-    ks.microHoldT = 0;
+    ks.warpedBallX = clamp(bLX, 0.18, 0.76);
+    ks.warpedBallY = clamp(bLY, 0, 0.42);
+    ks.warpedBallZ = clamp(bLZ, -0.26, 0.34);
+    ks.microHoldTotal = 0; ks.microHoldT = 0;
     ks.kickElapsed = 0;
     ks.kickTotalDur = 0.36 + pwRel * 0.18;
-    ks.brakeTotal = 0;
-    ks.brakeTimeLeft = 0;
+    ks.brakeTotal = 0; ks.brakeTimeLeft = 0;
 
-    // Seed dari pose lari/idle live jika tadi tidak lewat isCharging (mis. tap cepat)
     ks.hipRZVal = animState.hipRZ; ks.kneeRZVal = animState.kneeRZ; ks.bootRZVal = animState.footPitchR;
     ks.pelvisYawVal = animState.pelvisYaw; ks.spineYawVal = animState.spineYaw;
     ks.torsoPitchVal = animState.torsoPitch; ks.torsoRollVal = animState.torsoRoll;
-    ks.armSpreadLVal = animState.armSpreadL;
-    ks.comDropVal = Math.max(0, baseHipY - animState.hipY);
-    ks.plantSinkVal = 0;
-    ks.peakHipRX = ks.warpedBallZ < -0.07 ? -1 : 1; // +1 = kaki kanan menendang (kiri memijak), -1 = kaki kiri menendang (kanan memijak)
+    ks.armSpreadLVal = animState.armSpreadL; ks.comDropVal = Math.max(0, hipBase - animState.hipY);
+    ks.hipRZVel = 0; ks.kneeRZVel = 0; ks.bootRZVel = 0;
+    ks.pelvisYawVel = 0; ks.spineYawVel = 0; ks.torsoPitchVel = 0; ks.torsoRollVel = 0;
+    ks.comDropVel = 0; ks.plantSinkVal = 0; ks.plantSinkVel = 0;
+    // +1 = kaki kanan menendang (kiri memijak di kiri bola); -1 = kaki kiri menendang (kanan memijak di kanan bola)
+    ks.peakHipRX = ks.warpedBallZ < -0.07 ? -1 : 1;
   }
 
   if (!ks.active) return false;
@@ -577,33 +575,30 @@ export function evaluateFC26KickWarp(
   else if (isHeel) { contactPitch = 22 * DEG; }
   else if (isKnuckle) { contactPitch = -(0.34 + 0.11 * pw); }
 
-  // Kaki tumpu dipijakkan tepat di sebelah kiri (saat kanan menendang) atau kanan (saat kiri menendang) bola
   const plantWidthM = (isTrivela ? 0.29 + 0.08 * pw : 0.22 + 0.09 * pw) * kickSide;
   const plantX = clamp(ks.warpedBallX - (0.07 + 0.08 * pw), -0.26, 0.36);
   const plantZ = clamp(ks.warpedBallZ - plantWidthM, -0.45, 0.45);
-
-  // Kemiringan badan alami: miring menjauh ke sisi kaki tumpu (torsoRoll < 0 = miring kiri, > 0 = miring kanan)
   const targetLeanPitch = isChip ? 0.04 : isOvercharge ? -(0.14 + 0.14 * ((pw - 0.85) / 0.15)) : (0.10 + 0.14 * pw);
   const targetLeanRoll = -kickSide * (isFinesse ? 0.30 : isTrivela ? 0.34 : (0.14 + 0.18 * pw));
   const targetComDrop = ks.kickElapsed < 0.19 ? (0.035 + 0.045 * pw) : 0.015 * (1 - clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1));
   const targetPlantSink = ks.kickElapsed < 0.16 && pw >= 0.30 ? 0.018 * pw : 0;
 
   ks.kickElapsed += dt;
-  const loadDur = 0.072; // ancang-ancang singkat seketika setelah tombol dilepas
+  const loadDur = 0.072;
   const whipDur = 0.155 - pw * 0.015;
   const totalDur = Math.max(0.28, ks.kickTotalDur);
-  const hipYNow = baseHipY - ks.comDropVal;
+  const hipYNow = hipBase - ks.comDropVal;
   const cX = isHeel ? clamp(ks.warpedBallX - 0.18, -0.34, 0.16) : clamp(ks.warpedBallX, 0.18, 0.74);
   const cY = SOLE_OFFSET_M + clamp(ks.warpedBallY, 0, 0.42);
   const cZ = clamp(ks.warpedBallZ, -0.24, 0.34);
   const kickSocketZ = kickSide > 0 ? HIP_SOCKET_Z_R : HIP_SOCKET_Z_L;
   const plantSocketZ = kickSide > 0 ? HIP_SOCKET_Z_L : HIP_SOCKET_Z_R;
-  const contactIK = solveTwoBoneLegIK(cX, cY, cZ, hipYNow + HIP_SOCKET_Y_OFF, kickSocketZ, 0, _ikWarpKick);
+
+  // FIX UTAMA: gunakan HIP_SOCKET_Y_OFFSET (BUKAN HIP_SOCKET_Y_OFFSET yang menyebabkan ReferenceError & freeze!)
+  const contactIK = solveTwoBoneLegIK(cX, cY, cZ, hipYNow + HIP_SOCKET_Y_OFFSET, kickSocketZ, 0, _ikWarpKick);
 
   let kHipX = 0; let kHipZ = 0; let kKneeZ = -0.28; let kBootX = 0; let kBootY = 0; let kBootZ = 0;
-
   if (ks.kickElapsed <= loadDur) {
-    // Fase A: Setelah dilepas -> pijakkan kaki tumpu & tarik kaki penendang + miringkan badan sesuai power bar
     const u = smooth01(ks.kickElapsed / loadDur);
     const cockHipZ = isToe ? -0.18 * pw : -(0.28 + 0.44 * pw);
     const cockKneeZ = isToe ? -0.34 * pw : -(0.48 + 0.64 * pw);
@@ -620,13 +615,12 @@ export function evaluateFC26KickWarp(
     kBootX = contactRoll * u * 0.55; kBootY = contactYaw * u * 0.5; kBootZ = ks.bootRZVal;
     if (!ks.plantEmitted && u > 0.6) { ks.plantEmitted = true; ks.emitTurfPending = false; }
   } else if (ks.kickElapsed <= whipDur) {
-    // Fase B: Lecutan IK tepat menyentuh bola (power & kemiringan badan penuh)
     const u = clamp((ks.kickElapsed - loadDur) / Math.max(0.03, whipDur - loadDur), 0, 1);
     const uThigh = smooth01(u);
     const uKnee = smooth01(clamp((u - 0.12) / 0.88, 0, 1));
     ks.pelvisYawVal = expLerp(ks.pelvisYawVal, kickSide * (0.24 + 0.12 * pw), 28, dt);
     ks.spineYawVal = expLerp(ks.spineYawVal, kickSide * (0.24 * pw), 26, dt);
-    kHipX = ks.hipRZVal * 0 + (contactIK.hipX) * uThigh;
+    kHipX = contactIK.hipX * uThigh;
     kHipZ = ks.hipRZVal * (1 - uThigh) + contactIK.hipZ * uThigh;
     kKneeZ = ks.kneeRZVal * (1 - uKnee) + contactIK.kneeZ * uKnee;
     kBootX = contactRoll * uKnee; kBootY = contactYaw * uKnee;
@@ -637,7 +631,6 @@ export function evaluateFC26KickWarp(
     ks.headPitchVal = expLerp(ks.headPitchVal, -0.36, 26, dt);
     ks.headYawVal = expLerp(ks.headYawVal, clamp(-Math.atan2(cZ, Math.max(0.2, cX)), -0.6, 0.6), 24, dt);
   } else {
-    // Fase C: Follow-through proporsional dengan tenaga bar & kembali halus ke lari/idle
     const u = clamp((ks.kickElapsed - whipDur) / Math.max(0.08, totalDur - whipDur), 0, 1);
     const arc = Math.sin(u * Math.PI * 0.72);
     const fade = 1 - u * u;
@@ -660,63 +653,46 @@ export function evaluateFC26KickWarp(
   stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.045, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
   stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.045, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
 
-  // Blend-in & Blend-out halus (0% stutter dari sprint maupun saat kembali berlari!)
   const wIn = smooth01(ks.kickElapsed / 0.055);
   const wOut = smooth01((totalDur - ks.kickElapsed) / 0.095);
   const w = clamp(Math.min(wIn, wOut), 0, 1);
 
   const plantY = SOLE_OFFSET_M - ks.plantSinkVal;
-  const plantIK = solveTwoBoneLegIK(plantX, plantY, plantZ, hipYNow + HIP_SOCKET_Y_OFF, plantSocketZ, 0.0, _ikWarpPlant);
+  const plantIK = solveTwoBoneLegIK(plantX, plantY, plantZ, hipYNow + HIP_SOCKET_Y_OFFSET, plantSocketZ, 0.0, _ikWarpPlant);
 
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-  out.hipY = lerp(animState.hipY, baseHipY - ks.comDropVal, w);
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+  out.hipY = mix(animState.hipY, hipBase - ks.comDropVal, w);
   out.hipLPosZ = HIP_SOCKET_Z_L;
   out.hipRPosZ = HIP_SOCKET_Z_R;
 
   if (kickSide > 0) {
-    // Kiri memijak di sebelah bola, Kanan menendang
-    out.hipLX = lerp(animState.hipLX, plantIK.hipX, w);
-    out.hipLZ = lerp(animState.hipLZ, plantIK.hipZ, w);
-    out.kneeLZ = lerp(animState.kneeLZ, plantIK.kneeZ, w);
-    out.bootLX = lerp(animState.footRollL, plantIK.bootX, w);
-    out.bootLY = lerp(animState.footYawL, 0, w);
-    out.bootLZ = lerp(animState.footPitchL, plantIK.bootZ, w);
-
-    out.hipRX = lerp(animState.hipRX, kHipX, w);
-    out.hipRZ = lerp(animState.hipRZ, kHipZ, w);
-    out.kneeRZ = lerp(animState.kneeRZ, kKneeZ, w);
-    out.bootRX = lerp(animState.footRollR, kBootX, w);
-    out.bootRY = lerp(animState.footYawR, kBootY, w);
-    out.bootRZ = lerp(animState.footPitchR, kBootZ, w);
+    out.hipLX = mix(animState.hipLX, plantIK.hipX, w); out.hipLZ = mix(animState.hipLZ, plantIK.hipZ, w);
+    out.kneeLZ = mix(animState.kneeLZ, plantIK.kneeZ, w);
+    out.bootLX = mix(animState.footRollL, plantIK.bootX, w); out.bootLY = mix(animState.footYawL, 0, w); out.bootLZ = mix(animState.footPitchL, plantIK.bootZ, w);
+    out.hipRX = mix(animState.hipRX, kHipX, w); out.hipRZ = mix(animState.hipRZ, kHipZ, w);
+    out.kneeRZ = mix(animState.kneeRZ, kKneeZ, w);
+    out.bootRX = mix(animState.footRollR, kBootX, w); out.bootRY = mix(animState.footYawR, kBootY, w); out.bootRZ = mix(animState.footPitchR, kBootZ, w);
   } else {
-    // Kanan memijak di sebelah bola, Kiri menendang
-    out.hipRX = lerp(animState.hipRX, plantIK.hipX, w);
-    out.hipRZ = lerp(animState.hipRZ, plantIK.hipZ, w);
-    out.kneeRZ = lerp(animState.kneeRZ, plantIK.kneeZ, w);
-    out.bootRX = lerp(animState.footRollR, plantIK.bootX, w);
-    out.bootRY = lerp(animState.footYawR, 0, w);
-    out.bootRZ = lerp(animState.footPitchR, plantIK.bootZ, w);
-
-    out.hipLX = lerp(animState.hipLX, kHipX, w);
-    out.hipLZ = lerp(animState.hipLZ, kHipZ, w);
-    out.kneeLZ = lerp(animState.kneeLZ, kKneeZ, w);
-    out.bootLX = lerp(animState.footRollL, kBootX, w);
-    out.bootLY = lerp(animState.footYawL, kBootY, w);
-    out.bootLZ = lerp(animState.footPitchL, kBootZ, w);
+    out.hipRX = mix(animState.hipRX, plantIK.hipX, w); out.hipRZ = mix(animState.hipRZ, plantIK.hipZ, w);
+    out.kneeRZ = mix(animState.kneeRZ, plantIK.kneeZ, w);
+    out.bootRX = mix(animState.footRollR, plantIK.bootX, w); out.bootRY = mix(animState.footYawR, 0, w); out.bootRZ = mix(animState.footPitchR, plantIK.bootZ, w);
+    out.hipLX = mix(animState.hipLX, kHipX, w); out.hipLZ = mix(animState.hipLZ, kHipZ, w);
+    out.kneeLZ = mix(animState.kneeLZ, kKneeZ, w);
+    out.bootLX = mix(animState.footRollL, kBootX, w); out.bootLY = mix(animState.footYawL, kBootY, w); out.bootLZ = mix(animState.footPitchL, kBootZ, w);
   }
 
-  out.torsoPitch = lerp(animState.torsoPitch, ks.torsoPitchVal, w);
-  out.torsoRoll = lerp(animState.torsoRoll, ks.torsoRollVal, w);
-  out.pelvisYaw = lerp(animState.pelvisYaw, ks.pelvisYawVal, w);
-  out.spineYaw = lerp(animState.spineYaw, ks.spineYawVal, w);
-  out.armSpreadL = lerp(animState.armSpreadL, ks.armSpreadLVal, w);
-  out.armSpreadR = lerp(animState.armSpreadR, ks.armSpreadLVal * 0.72, w);
-  out.armSwingL = lerp(animState.armSwingL, kickSide > 0 ? 0.85 : -0.58, w);
-  out.armSwingR = lerp(animState.armSwingR, kickSide > 0 ? -0.58 : 0.85, w);
-  out.elbowBendL = lerp(animState.elbowBendL, 0.70, w);
-  out.elbowBendR = lerp(animState.elbowBendR, 0.62, w);
-  out.headYaw = lerp(animState.headYaw, ks.headYawVal, w);
-  out.headPitch = lerp(animState.headPitch, ks.headPitchVal, w);
+  out.torsoPitch = mix(animState.torsoPitch, ks.torsoPitchVal, w);
+  out.torsoRoll = mix(animState.torsoRoll, ks.torsoRollVal, w);
+  out.pelvisYaw = mix(animState.pelvisYaw, ks.pelvisYawVal, w);
+  out.spineYaw = mix(animState.spineYaw, ks.spineYawVal, w);
+  out.armSpreadL = mix(animState.armSpreadL, ks.armSpreadLVal, w);
+  out.armSpreadR = mix(animState.armSpreadR, ks.armSpreadLVal * 0.72, w);
+  out.armSwingL = mix(animState.armSwingL, kickSide > 0 ? 0.85 : -0.58, w);
+  out.armSwingR = mix(animState.armSwingR, kickSide > 0 ? -0.58 : 0.85, w);
+  out.elbowBendL = mix(animState.elbowBendL, 0.70, w);
+  out.elbowBendR = mix(animState.elbowBendR, 0.62, w);
+  out.headYaw = mix(animState.headYaw, ks.headYawVal, w);
+  out.headPitch = mix(animState.headPitch, ks.headPitchVal, w);
 
   if (ks.kickElapsed >= totalDur) {
     resetKickState(ks);

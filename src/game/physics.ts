@@ -743,6 +743,44 @@ function predictLandingZoneSpace(
  * flight-time solving with the ball's real ground friction (ground/through)
  * or exact discrete ballistic solver (lob/chip).
  */
+
+// [SPACE_ANALYSIS_PASS_V7] Hitung offset ruang kosong menjauhi bek terdekat & hindari jangkauan kiper
+function computeOpenSpaceShift(
+  x: number,
+  y: number,
+  actors: SimpleActor[],
+  myTeam: number,
+  atkDir: number,
+  maxShiftPx: number,
+): { ox: number; oy: number; oppDist: number; gkBlocked: boolean } {
+  let minOpp = 999;
+  let awayX = 0;
+  let awayY = 0;
+  let gkBlocked = false;
+  const oppGoalX = atkDir === 1 ? FW : 0;
+
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (o.off || o.tm === myTeam) continue;
+    const dx = x - o.x;
+    const dy = y - o.y;
+    const d = Math.hypot(dx, dy);
+    if (d < minOpp) {
+      minOpp = d;
+      if (d > 1e-3) { awayX = dx / d; awayY = dy / d; }
+    }
+    if (o.ix === 0 && Math.abs(x - oppGoalX) < 260 && d < 96) {
+      gkBlocked = true;
+    }
+  }
+  if (minOpp >= 120 || (awayX === 0 && awayY === 0)) {
+    return { ox: 0, oy: 0, oppDist: minOpp, gkBlocked };
+  }
+  const urgency = clamp((120 - minOpp) / 90, 0, 1);
+  const mag = maxShiftPx * urgency;
+  return { ox: awayX * mag, oy: awayY * mag, oppDist: minOpp, gkBlocked };
+}
+
 function predictReceiverPoint(
   ballX: number,
   ballY: number,
@@ -757,22 +795,23 @@ function predictReceiverPoint(
   const K = -60 * Math.log(C.bl.gFric);
   const lofted = kind === 'C' || kind === 'TH';
   const sp = Math.hypot(mate.vx, mate.vy);
-  const runDirX = sp > 25 ? mate.vx / sp : Math.cos(mate.fac);
-  const runDirY = sp > 25 ? mate.vy / sp : Math.sin(mate.fac);
-  const isMovingForward = runDirX * atkDir > 0.2 && sp > 40;
+  const runDirX = sp > 25 ? mate.vx / sp : atkDir;
+  const runDirY = sp > 25 ? mate.vy / sp : 0;
+  const isMovingForward = runDirX * atkDir > 0.18 && sp > 36;
   const oppGoalX = atkDir === 1 ? FW : 0;
   const oppGoalDist = Math.abs(oppGoalX - mate.x);
-  // Scale through-ball lead realistically with goal proximity & runner speed so it NEVER overruns into GK/byline
-  const nearGoalScale = clamp((oppGoalDist - 90) / 150, 0.18, 1.0);
-  const thrLead = kind === 'T' ? atkDir * (34 * nearGoalScale) : 0;
+
+  // [SPACE_ANALYSIS_PASS_V7] Through ball memimpin lebih nyata ke ruang depan tanpa masuk ke tangan kiper!
+  const nearGoalScale = clamp((oppGoalDist - 110) / 180, 0.18, 1.0);
+  const thrLead = kind === 'T' ? atkDir * ((48 + clamp(sp / 220, 0, 1) * 32) * nearGoalScale) : 0;
   const extraLead =
     kind === 'T'
-      ? clamp(sp / 210, 0.12, 1.0) * 26 * nearGoalScale
-      : !lofted && isMovingForward && sp > 55
-        ? 16
-        : !lofted && sp > 38
-          ? 7
-          : 0;
+      ? clamp(sp / 210, 0.15, 1.0) * 28 * nearGoalScale
+      : !lofted && isMovingForward && sp > 50
+      ? 18
+      : !lofted && sp > 35
+      ? 9
+      : 0;
 
   let lx = mate.x + thrLead;
   let ly = mate.y;
@@ -792,30 +831,37 @@ function predictReceiverPoint(
       const clearMinT = computeLobClearanceMinFlightTime(ballX, ballY, lx, ly, kind, actors, mate.tm, gs, bs, z0);
       flightTime = solveLobBallisticLaunch(d, kind, pressDist, gs, bs, z0, sp, recRad, clearMinT).flightTime;
     } else {
-      const ratio = clamp((d * K) / Math.max(260, passSpeedBase), 0, 0.80);
-      flightTime = -Math.log(1 - ratio) / K;
-      flightTime = clamp(flightTime, 0.08, 1.45);
+      const ratio = clamp((d * K) / Math.max(280, passSpeedBase), 0, 0.80);
+      flightTime = clamp(-Math.log(1 - ratio) / K, 0.08, 1.45);
     }
-    // Only damp lead when the receiver is actually moving TOWARD a touchline/byline
-    // (runners cutting back inside from the flank keep full true velocity lead!).
+
     const movingOutY = (mate.y < 120 && mate.vy < -15) || (mate.y > FH - 120 && mate.vy > 15);
     const movingOutX = (mate.x < 120 && mate.vx < -15) || (mate.x > FW - 120 && mate.vx > 15);
-    const edgeDampY = movingOutY ? 0.55 : 1.0;
-    const edgeDampX = movingOutX ? 0.55 : 1.0;
-    const velLeadMul = lofted ? 0.98 : kind === 'T' ? 0.92 : 0.96;
-    const nextX = mate.x + mate.vx * flightTime * velLeadMul * edgeDampX + thrLead + runDirX * extraLead * edgeDampX;
-    const nextY = mate.y + mate.vy * flightTime * velLeadMul * edgeDampY + runDirY * extraLead * (kind === 'T' ? 0.75 : 0.55) * edgeDampY;
-    if (lofted && it >= 2 && Math.hypot(nextX - lx, nextY - ly) < 0.35) {
-      lx = nextX;
-      ly = nextY;
-      break;
+    const edgeDampY = movingOutY ? 0.52 : 1.0;
+    const edgeDampX = movingOutX ? 0.52 : 1.0;
+    const velLeadMul = lofted ? 0.98 : kind === 'T' ? 0.95 : 0.96;
+
+    let nextX = mate.x + mate.vx * flightTime * velLeadMul * edgeDampX + thrLead + runDirX * extraLead * edgeDampX;
+    let nextY = mate.y + mate.vy * flightTime * velLeadMul * edgeDampY + runDirY * extraLead * (kind === 'T' ? 0.72 : 0.52) * edgeDampY;
+
+    // Geser titik tujuan ke ruang terbuka menjauhi bek terdekat (tanpa mendorong ke luar garis)
+    if (actors && actors.length > 0 && it >= 2) {
+      const maxShift = kind === 'T' ? 28 : lofted ? 30 : 18;
+      const shift = computeOpenSpaceShift(nextX, nextY, actors, mate.tm, atkDir, maxShift);
+      nextX += shift.ox;
+      nextY += shift.oy;
+      if (shift.gkBlocked && (kind === 'T' || lofted)) {
+        nextX -= atkDir * 36;
+      }
     }
-    lx = nextX;
-    ly = nextY;
+
+    if (lofted && it >= 2 && Math.hypot(nextX - lx, nextY - ly) < 0.4) {
+      lx = nextX; ly = nextY; break;
+    }
+    lx = nextX; ly = nextY;
   }
 
-  // Keep lobbed landing points safely inside touchlines so runners don't chase off-pitch
-  const pad = lofted ? 58 : kind === 'T' ? 52 : 46;
+  const pad = lofted ? 58 : kind === 'T' ? 54 : 52;
   const cx = clamp(lx, pad, FW - pad);
   const cy = clamp(ly, pad, FH - pad);
   if (lofted) {
@@ -826,11 +872,7 @@ function predictReceiverPoint(
     const clearMinT = computeLobClearanceMinFlightTime(ballX, ballY, cx, cy, kind, actors, mate.tm, gs, bs, z0);
     flightTime = solveLobBallisticLaunch(cd, kind, pressDist, gs, bs, z0, sp, cRad, clearMinT).flightTime;
   }
-  return {
-    x: cx,
-    y: cy,
-    flightTime,
-  };
+  return { x: cx, y: cy, flightTime };
 }
 
 /**
@@ -920,7 +962,9 @@ export function planSmartPass(
 
     const dirWeight = fixedAngle !== null ? 520 : hasInput && !inputPointsOut ? (kind === 'C' ? 440 : 360) : 120;
     const dirScore = dirDot * dirWeight;
-    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.35) ? 140 : 0;
+    const coneBonus = hasInput && !inputPointsOut && ang < C.ct.cone * (kind === 'T' ? 1.55 : 1.35) ? 145 : 0;
+    const spaceBias = computeOpenSpaceShift(pred.x, pred.y, actors, passer.tm, atkDir, 0);
+    const raceBonus = kind === 'T' ? (spaceBias.gkBlocked ? -260 : clamp((spaceBias.oppDist - 42) * 1.4, -80, 95)) : 0;
 
     let blockPenalty = 0;
     let markPenalty = 0;
@@ -959,7 +1003,7 @@ export function planSmartPass(
     const forwardScore = ((pred.x - ballX) * atkDir) * (kind === 'T' ? 0.40 : lofted ? 0.24 : 0.16);
     const distPenalty = Math.max(0, dist - (lofted ? 660 : 520)) * 0.25 + dist * (lofted ? 0.04 : 0.07);
 
-    const score = dirScore + coneBonus + opennessScore + forwardScore - blockPenalty - markPenalty - distPenalty + gkPenalty;
+    const score = dirScore + coneBonus + raceBonus + opennessScore + forwardScore - blockPenalty - markPenalty - distPenalty + gkPenalty;
     return { id: m.id, score, pred, laneClear };
   };
 

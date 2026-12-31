@@ -7896,7 +7896,7 @@ export class ApexPitchEngine {
   }
 
 
-  // === [CHARGE_BAR_SYNC_V6] Render pasti bar Shoot & Skill (saat sprint, lari biasa, maupun idle) ===
+  // === [CHARGE_BAR_SYNC_V7] Bar Shoot/Skill minimalis tepat di bawah kaki pemain ===
   private syncActionChargeBar(): void {
     if (!this.shBar || !this.shFill) return;
     if (this.M.mode === 'DEMO' || this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT') return;
@@ -7914,12 +7914,6 @@ export class ApexPitchEngine {
 
     const shootKeyHeld = Boolean(this.kDown[this.keys.p1.shoot] || this.vIn.sh);
     const skillKeyHeld = Boolean(this.skHeld || this.skMobHeld || this.kDown[this.keys.p1.skill]);
-    // [SKILL_HOLD_TICK_SAFETY_V6]
-    if (skillKeyHeld && !this.skMobHeld) { this.skHoldT = Math.min(1, Math.max(0.06, this.skHoldT + (1 / 60) * 1.45)); }
-    else if (!skillKeyHeld) { this.skHoldT = 0; }
-    if (shootKeyHeld && this.bl.ow === p.id && !p.isCh && this.localChT < 0.05) { this.localChT = 0.08; }
-    else if (shootKeyHeld && this.bl.ow === p.id) { this.localChT = Math.min(1, this.localChT + (1 / 60) * 1.7); }
-    else if (!shootKeyHeld && !p.isCh) { this.localChT = 0; }
     const ownOrClose = this.bl.ow === p.id || Math.hypot(this.bl.x - p.x, this.bl.y - p.y) <= 68;
     const isShootBar = Boolean(p.isCh || this.localIsCh || (shootKeyHeld && ownOrClose && this.M.ph === 'PLAYING'));
     const isSkillBar = Boolean(!isShootBar && skillKeyHeld && ownOrClose && this.M.ph === 'PLAYING');
@@ -7928,44 +7922,46 @@ export class ApexPitchEngine {
       return;
     }
 
-    // Pastikan shBar terpasang ke overlayEl (tampil paling atas tanpa ter-clip)
     if (!this.shBar.parentElement && this.overlayEl) {
       this.overlayEl.appendChild(this.shBar);
     }
 
-    this._v.set(wx(p.x), wy(p.z) + 2.38, wz(p.y));
+    // Proyeksi tepat di bawah sepatu pemain (+14px layar ke bawah, lebar 48px -> offset -24px)
+    this._v.set(wx(p.x), wy(p.z) + 0.02, wz(p.y));
     this._v.project(this.cam3D);
     if (this._v.z < -1 || this._v.z > 1) {
       this.shBar.style.display = 'none';
       return;
     }
-    const sx = clamp((this._v.x * 0.5 + 0.5) * this.vpW, 44, this.vpW - 44);
-    const sy = clamp((-this._v.y * 0.5 + 0.5) * this.vpH, 32, this.vpH - 28);
+    const sx = clamp((this._v.x * 0.5 + 0.5) * this.vpW, 34, this.vpW - 34);
+    const sy = clamp((-this._v.y * 0.5 + 0.5) * this.vpH + 14, 18, this.vpH - 22);
 
     this.shBar.style.display = 'block';
     this.shBar.style.opacity = '1';
     this.shBar.style.visibility = 'visible';
     this.shBar.style.overflow = 'visible';
     this.shBar.style.zIndex = '40';
-    this.shBar.style.transform = `translate3d(${Math.round(sx - 34)}px, ${Math.round(sy - 14)}px, 0)`;
+    this.shBar.style.width = '48px';
+    this.shBar.style.height = '4px';
+    this.shBar.style.transform = `translate3d(${Math.round(sx - 24)}px, ${Math.round(sy)}px, 0)`;
 
     if (isShootBar) {
-      const ch = clamp(Math.max(p.chT || 0, this.localChT || 0), 0.05, 1);
+      const ch = clamp(p.isCh ? p.chT : (this.localIsCh ? this.localChT : p.chT), 0.05, 1);
       const z = getShotBarZone(ch);
       this.shFill.style.width = `${Math.round(ch * 100)}%`;
       this.shFill.style.background = z.color;
-      this.shBar.style.borderColor = z.color;
+      this.shBar.style.borderColor = 'rgba(255,255,255,0.28)';
       if (this.shZoneLabelEl) {
-        this.shZoneLabelEl.textContent = z.label;
+        this.shZoneLabelEl.textContent = z.label.replace(' / POKE', '');
         this.shZoneLabelEl.style.color = z.color;
       }
     } else {
       const skCh = clamp(this.skMobHeld ? this.skMobDrag01 : this.skHoldT, 0.08, 1);
-      const label = skCh < 0.42 ? 'GOCEK' : skCh < 0.72 ? 'FLICK' : 'FLICK PASS';
+      const label = skCh < 0.42 ? 'GOCEK' : skCh < 0.72 ? 'FLICK' : 'PASS';
       const col = skCh < 0.42 ? '#e879f9' : skCh < 0.72 ? '#38bdf8' : '#34d399';
       this.shFill.style.width = `${Math.round(skCh * 100)}%`;
       this.shFill.style.background = col;
-      this.shBar.style.borderColor = col;
+      this.shBar.style.borderColor = 'rgba(255,255,255,0.28)';
       if (this.shZoneLabelEl) {
         this.shZoneLabelEl.textContent = label;
         this.shZoneLabelEl.style.color = col;
