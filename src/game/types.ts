@@ -669,3 +669,7 @@ export function formatKey(code: string): string {
   if (code === 'Tab') return 'Tab';
   return code.replace(/^Key/, '').replace(/^Numpad/, 'N');
 }
+
+export function normalizeBetaGfxConfig(cfg: Partial<GameConfig>) {
+  return normalizeGraphicsConfig(cfg);
+}
