@@ -942,17 +942,7 @@ export default function App() {
     startMs: number;
   } | null>(null);
 
-  const desktopRadialActive =
-    Boolean(cfg.betaRadialControls) &&
-    !isTitle &&
-    !loadingJob &&
-    Boolean(hud) &&
-    !isPaused &&
-    !showHalfTime &&
-    !showFullTime &&
-    modal === 'none' &&
-    hud?.phase === 'PLAYING' &&
-    hud?.mode !== 'DEMO';
+  const desktopRadialActive = false; // Beta Radial dibatasi khusus perangkat mobile
 
   const desktopStepPx = computeDesktopStepPx(cfg.radialSensitivity);
   const wheelOpacity = Math.min(1, Math.max(0.25, (cfg.radialOpacity ?? 92) / 100));
@@ -1201,7 +1191,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           p1Keys={keys.p1}
           showTouch={showTouchInMatch}
-          betaRadialControls={Boolean(cfg.betaRadialControls)}
+          betaRadialControls={isTouchCapable && Boolean(cfg.betaRadialControls)}
           onRadarMount={handleRadarMount}
           onCycleCam={() => {
             const p = engineRef.current?.cycleCamera();
@@ -1262,7 +1252,7 @@ export default function App() {
             isReplay={hud.isReplay}
             userHasBall={Boolean(hud.userHasBall)}
             isSetPiece={Boolean(hud.isSetPiece)}
-            betaRadialControls={Boolean(cfg.betaRadialControls)}
+            betaRadialControls={isTouchCapable && Boolean(cfg.betaRadialControls)}
             radialSensitivityPct={cfg.radialSensitivity}
             radialOpacityPct={cfg.radialOpacity}
             touchLayout={cfg.touchLayout}
