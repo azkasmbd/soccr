@@ -1323,7 +1323,7 @@ export function SettingsModal({
                     </div>
                     {KEY_ACTIONS.map((a) => {
                       const listening = remapping?.player === pl && remapping.action === a.key;
-                      const betaDisabled = pl === 'p1' && radialCfg.betaRadialControls && isRadialKeyDisabledInBeta(a.key);
+                      const betaDisabled = pl === 'p1' && (isTouchDevice && radialCfg.betaRadialControls) && isRadialKeyDisabledInBeta(a.key);
                       return (
                         <div key={a.key} className={`flex items-center justify-between py-0.5 text-xs ${betaDisabled ? 'opacity-45' : ''}`}>
                           <span className="text-slate-300 flex items-center gap-1.5">
