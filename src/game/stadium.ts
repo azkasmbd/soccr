@@ -2476,7 +2476,8 @@ export function buildStadium(
 
   
   // === PROCEDURAL_STADIUM_UPGRADE_V1_WIRE ===
-  __procBowl = createProceduralStadiumBowl({
+  try {
+    __procBowl = createProceduralStadiumBowl({
     scene,
     groups: { north: northGroup, south: southGroup, west: westGroup, east: eastGroup, nw: nwCorner, ne: neCorner, sw: swCorner, se: seCorner },
     legacyCrowdMeshes: [torsoMesh, headMesh],
@@ -2485,6 +2486,10 @@ export function buildStadium(
     isSoftwareGl,
     initialMood: __procBowlMood,
   });
+  } catch (err) {
+    console.error('[ProceduralStadiumBowl]', err);
+    __procBowl = null;
+  }
 
   return {
     sun,
@@ -2497,8 +2502,8 @@ export function buildStadium(
     flagPivots,
     netMeshes,
     netBasePos,
-    crowd: __procBowl.primaryCrowd,
-    crowdData: __procBowl.crowdData,
+    crowd: __procBowl ? __procBowl.primaryCrowd : new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial(), 0),
+    crowdData: __procBowl ? __procBowl.crowdData : [],
     pitchMat,
     postMat,
     applyMood: applyMoodWithBaseline,
