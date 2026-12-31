@@ -7896,13 +7896,10 @@ export class ApexPitchEngine {
   }
 
 
-  // === [CHARGE_BAR_SYNC_V8] Desain 3 bar seragam, tanpa tulisan, sekat pembeda, replace sprint ===
-  private _v8ShootLastActive = false;
-  private _v8ShootCh = 0;
-  private _v8SkillLastActive = false;
-  private _v8LastSyncMs = 0;
 
-  private _applyUnifiedBarStyle(el: HTMLDivElement): void {
+
+  // === [READONLY_BAR_RENDER_V9] MURNI read-only! TIDAK pernah memaksa p.isCh / skHeld / chT / skHoldT ===
+  private _applyUniformBarStyle(el: HTMLDivElement): void {
     el.style.width = '54px';
     el.style.height = '6px';
     el.style.background = 'rgba(6, 12, 21, 0.80)';
@@ -7916,14 +7913,14 @@ export class ApexPitchEngine {
 
   private _setBarTicks(pcts: readonly number[]): void {
     if (!this.shBar) return;
-    let ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v8-tick');
+    let ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v9-tick');
     if (ticks.length < 4) {
       for (let i = ticks.length; i < 4; i++) {
         const t = document.createElement('div');
-        t.className = 'v8-tick';
+        t.className = 'v9-tick';
         this.shBar.appendChild(t);
       }
-      ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v8-tick');
+      ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v9-tick');
     }
     for (let i = 0; i < ticks.length; i++) {
       if (i < pcts.length) {
@@ -7935,7 +7932,7 @@ export class ApexPitchEngine {
     }
   }
 
-  private syncActionChargeBar(): void {
+  private renderMinimalBars(): void {
     if (!this.shBar || !this.shFill) return;
     if (this.M.mode === 'DEMO' || this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT') return;
     if (this.M.ph !== 'PLAYING' && this.M.ph !== 'SET_PIECE') {
@@ -7943,10 +7940,6 @@ export class ApexPitchEngine {
       if (this.stBar) this.stBar.style.display = 'none';
       return;
     }
-
-    const nowMs = performance.now();
-    const dt = this._v8LastSyncMs > 0 ? clamp((nowMs - this._v8LastSyncMs) / 1000, 0.001, 0.05) : FDT;
-    this._v8LastSyncMs = nowMs;
 
     const pIdx = this.M.act[0];
     const p = pIdx >= 0 && pIdx < this.pl.length ? this.pl[pIdx] : null;
@@ -7956,45 +7949,9 @@ export class ApexPitchEngine {
       return;
     }
 
-    const ballOwner = this.bl.ow >= 0 && this.bl.ow < this.pl.length ? this.pl[this.bl.ow] : null;
-    const oppOwnsBall = Boolean(ballOwner && ballOwner.tm !== p.tm);
-    const distBall = Math.hypot(this.bl.x - p.x, this.bl.y - p.y);
-    const canActOnBall = !oppOwnsBall && (this.bl.ow === p.id || distBall <= 72);
-
-    const shootKeyHeld = Boolean(this.kDown[this.keys.p1.shoot] || this.vIn.sh);
-    const skillKeyHeld = Boolean(this.skHeld || this.skMobHeld || this.kDown[this.keys.p1.skill]);
-
-    const isShootBar = Boolean(p.isCh || this.localIsCh || (shootKeyHeld && canActOnBall && this.M.ph === 'PLAYING'));
-    if (isShootBar) {
-      if (p.isCh && p.chT > 0.02) {
-        this._v8ShootCh = clamp(p.chT, 0.04, 1);
-      } else if (this.localIsCh && this.localChT > 0.02) {
-        this._v8ShootCh = clamp(this.localChT, 0.04, 1);
-      } else {
-        this._v8ShootCh = clamp(this._v8ShootCh + C.ct.chRate * dt, 0.04, 1);
-      }
-      if (!p.isCh && shootKeyHeld && canActOnBall && this.M.ph === 'PLAYING' && this.M.mode !== 'ONLINE') {
-        p.isCh = true;
-        p.chT = this._v8ShootCh;
-      } else if (p.isCh && shootKeyHeld && p.chT < this._v8ShootCh) {
-        p.chT = this._v8ShootCh;
-      }
-      this._v8ShootLastActive = true;
-    } else if (this._v8ShootLastActive) {
-      this._v8ShootLastActive = false;
-      this._v8ShootCh = 0;
-    }
-
-    const isSkillBar = Boolean(!isShootBar && skillKeyHeld && canActOnBall && this.M.ph === 'PLAYING');
-    if (isSkillBar) {
-      if (!this.skMobHeld) {
-        this.skHoldT = clamp(this.skHoldT + dt * 1.45, 0.05, 1);
-        this.skHeld = true;
-      }
-      this._v8SkillLastActive = true;
-    } else if (this._v8SkillLastActive && !skillKeyHeld) {
-      this._v8SkillLastActive = false;
-    }
+    // Murni membaca state physics asli (cancel / selesai langsung menyembunyikan bar!)
+    const isShoot = Boolean(p.isCh || this.localIsCh);
+    const isSkill = Boolean(!isShoot && (this.skHeld || this.skMobHeld));
 
     this._v.set(wx(p.x), wy(p.z) + 0.02, wz(p.y));
     this._v.project(this.cam3D);
@@ -8012,24 +7969,23 @@ export class ApexPitchEngine {
     }
     if (this.shSweet) this.shSweet.style.display = 'none';
 
-    if (isShootBar || isSkillBar) {
+    if (isShoot || isSkill) {
       if (this.stBar) this.stBar.style.display = 'none';
-      if (!this.shBar.parentElement && this.overlayEl) this.overlayEl.appendChild(this.shBar);
-      this._applyUnifiedBarStyle(this.shBar);
+      this._applyUniformBarStyle(this.shBar);
       this.shBar.style.display = 'block';
       this.shBar.style.opacity = '1';
       this.shBar.style.visibility = 'visible';
       this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
 
-      if (isShootBar) {
-        const ch = clamp(p.isCh ? p.chT : this._v8ShootCh, 0.04, 1);
+      if (isShoot) {
+        const ch = clamp(p.isCh ? p.chT : this.localChT, 0, 1);
         const z = getShotBarZone(ch);
         this.shFill.style.width = `${Math.round(ch * 100)}%`;
         this.shFill.style.background = z.color;
         this.shFill.style.borderRadius = '2px';
         this._setBarTicks([30, 58, 80, 94]);
       } else {
-        const skCh = clamp(this.skMobHeld ? this.skMobDrag01 : this.skHoldT, 0.05, 1);
+        const skCh = clamp(this.skMobHeld ? this.skMobDrag01 : this.skHoldT, 0, 1);
         const col = skCh < 0.42 ? '#e879f9' : skCh < 0.72 ? '#38bdf8' : '#34d399';
         this.shFill.style.width = `${Math.round(skCh * 100)}%`;
         this.shFill.style.background = col;
@@ -8039,7 +7995,7 @@ export class ApexPitchEngine {
     } else {
       this.shBar.style.display = 'none';
       if (this.stBar && this.stBar.style.display !== 'none') {
-        this._applyUnifiedBarStyle(this.stBar);
+        this._applyUniformBarStyle(this.stBar);
         this.stBar.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
         if (this.stFill) this.stFill.style.borderRadius = '2px';
       }
@@ -9001,7 +8957,8 @@ export class ApexPitchEngine {
       this.renderer.render(this.scene, this.cam3D);
     }
   
-    this.syncActionChargeBar();
+
+    this.renderMinimalBars();
   }
 
   private pushHud(): void {
