@@ -210,7 +210,7 @@ export function computeProPosture(inp: ProPostureInput, out: ProPosturePose = cr
 
   // 2. Torso pitch (up to 25°), inward banking roll, & counter-rotating spineYaw
   const accelPitch = beta ? clamp(inp.hp * 0.55 + sp01 * (inp.hasBall ? 0.16 : 0.24), 0, MAX_TORSO_PITCH_RAD) : clamp(inp.hp * 0.35 + sp01 * 0.08, 0, 0.28);
-  out.torsoPitch = clamp(accelPitch * moveBlend + (inp.isCh ? 0.08 : 0) + (inp.shielding && beta ? 0.18 : 0), -0.32, MAX_TORSO_PITCH_RAD);
+  out.torsoPitch = clamp(accelPitch * moveBlend + 0 + (inp.shielding && beta ? 0.18 : 0), -0.32, MAX_TORSO_PITCH_RAD);
   out.torsoRoll = beta
     ? clamp(inp.hr * 0.68 + latNorm * 0.12 * moveBlend, -0.31, 0.31)
     : clamp(inp.hr * 0.45, -0.22, 0.22);

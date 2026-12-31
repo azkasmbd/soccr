@@ -492,47 +492,75 @@ export function evaluateFC26KickWarp(
   if (!animState) return false;
   const ks = animState.kick;
   const dt = clamp(dtRaw, 0, 0.05);
-
   if (style === 'HEADER' || style === 'BICYCLE') {
     if (ks.active) resetKickState(ks);
     return false;
   }
 
-  // [CHARGE_WAIT_THEN_KICK_ON_RELEASE_V4] Selama tombol ditahan, jangan ancang-ancang; isi bar saja!
+  // [SMOOTH_RELEASE_KICK_V5]
+  // 1) Saat tombol Shoot ditahan: JANGAN lakukan ancang-ancang; biarkan pemain terus lari/sprint/idle mulus!
   if (isCharging) {
-    ks.wasCharging = true; ks.style = style || ks.style;
+    ks.wasCharging = true;
+    ks.style = style || ks.style;
     ks.latchedPower = clamp(Math.max(0.08, chargeT), 0.08, 1.0);
     ks.warpedBallX = clamp(ballLocalX, 0.16, 0.78);
     ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
-    ks.warpedBallZ = clamp(ballLocalZ, -0.26, 0.34);
+    ks.warpedBallZ = clamp(ballLocalZ, -0.30, 0.34);
     ks.active = false;
+    // Seed live locomotion agar transisi saat tombol dilepas 100% mulus tanpa 1-frame snap/stutter
+    ks.hipRZVal = animState.hipRZ;
+    ks.kneeRZVal = animState.kneeRZ;
+    ks.bootRZVal = animState.footPitchR;
+    ks.pelvisYawVal = animState.pelvisYaw;
+    ks.spineYawVal = animState.spineYaw;
+    ks.torsoPitchVal = animState.torsoPitch;
+    ks.torsoRollVal = animState.torsoRoll;
+    ks.armSpreadLVal = animState.armSpreadL;
+    ks.comDropVal = Math.max(0, baseHipY - animState.hipY);
+    ks.hipRZVel = 0; ks.kneeRZVel = 0; ks.bootRZVel = 0;
+    ks.pelvisYawVel = 0; ks.spineYawVel = 0; ks.torsoPitchVel = 0; ks.torsoRollVel = 0;
+    ks.comDropVel = 0; ks.plantSinkVal = 0; ks.plantSinkVel = 0;
     return false;
-  } else if (ks.wasCharging && kA <= 0.08) {
-    // Shot or pass charge canceled: exit kick pose immediately with zero phantom follow-through or brake lock
+  }
+
+  if (ks.wasCharging && kA <= 0.08) {
+    // Charge dibatalkan (fake shot/pass): keluar seketika tanpa pose tersangkut
     resetKickState(ks);
     return false;
-  } else if ((ks.wasCharging && kA > 0.08) || (kA > 0.28 && !ks.active)) {
-    ks.wasCharging = false; ks.active = true;
-    const pwRel = clamp(ks.latchedPower > 0.05 ? ks.latchedPower : 0.62, 0.12, 1.0);
-    ks.latchedPower = pwRel; ks.style = style || ks.style;
+  }
+
+  // 2) Saat tombol Shoot baru dilepas: aktifkan urutan pijakan kaki tumpu + miring badan IK + tendangan sesuai power bar
+  if ((ks.wasCharging && kA > 0.08) || (kA > 0.28 && !ks.active)) {
+    ks.wasCharging = false;
+    ks.active = true;
+    const pwRel = clamp(ks.latchedPower > 0.05 ? ks.latchedPower : 0.60, 0.10, 1.0);
+    ks.latchedPower = pwRel;
+    ks.style = style || ks.style;
     ks.warpedBallX = clamp(ballLocalX, 0.18, 0.76);
     ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
-    ks.warpedBallZ = clamp(ballLocalZ, -0.18, 0.34);
-    ks.microHoldTotal = pwRel > 0.70 ? 0.02 + ((pwRel - 0.70) / 0.30) * 0.02 : 0;
-    ks.microHoldT = ks.microHoldTotal;
+    ks.warpedBallZ = clamp(ballLocalZ, -0.26, 0.34);
+    ks.microHoldTotal = 0;
+    ks.microHoldT = 0;
     ks.kickElapsed = 0;
-    ks.kickTotalDur = 0.34 + pwRel * 0.20;
-    ks.brakeTotal = pwRel > 0.35 ? 0.10 + (pwRel - 0.35) * 0.44 : 0;
+    ks.kickTotalDur = 0.36 + pwRel * 0.18;
+    ks.brakeTotal = 0;
     ks.brakeTimeLeft = 0;
-    ks.peakHipRX = ks.style === 'INSIDE_FOOT' || ks.style === 'FINESSE' ? -0.24 * pwRel : ks.style === 'OUTSIDE_FOOT' ? 0.16 * pwRel : -0.05;
-    ks.peakHipRZ = ks.hipRZVal; ks.peakKneeRZ = ks.kneeRZVal; ks.peakBootRZ = ks.bootRZVal;
-    ks.peakPelvisYaw = ks.pelvisYawVal; ks.peakSpineYaw = ks.spineYawVal;
+
+    // Seed dari pose lari/idle live jika tadi tidak lewat isCharging (mis. tap cepat)
+    ks.hipRZVal = animState.hipRZ; ks.kneeRZVal = animState.kneeRZ; ks.bootRZVal = animState.footPitchR;
+    ks.pelvisYawVal = animState.pelvisYaw; ks.spineYawVal = animState.spineYaw;
+    ks.torsoPitchVal = animState.torsoPitch; ks.torsoRollVal = animState.torsoRoll;
+    ks.armSpreadLVal = animState.armSpreadL;
+    ks.comDropVal = Math.max(0, baseHipY - animState.hipY);
+    ks.plantSinkVal = 0;
+    ks.peakHipRX = ks.warpedBallZ < -0.07 ? -1 : 1; // +1 = kaki kanan menendang (kiri memijak), -1 = kaki kiri menendang (kanan memijak)
   }
 
   if (!ks.active) return false;
 
-  const pw = clamp(ks.latchedPower, 0.08, 1.0);
+  const pw = clamp(ks.latchedPower, 0.10, 1.0);
   const effStyle = ks.style || style;
+  const kickSide: 1 | -1 = ks.peakHipRX < 0 ? -1 : 1;
   const isFinesse = effStyle === 'INSIDE_FOOT' || effStyle === 'FINESSE';
   const isTrivela = effStyle === 'OUTSIDE_FOOT';
   const isKnuckle = effStyle === 'KNUCKLEBALL' || effStyle === 'KNUCKLE';
@@ -541,170 +569,159 @@ export function evaluateFC26KickWarp(
   const isChip = effStyle === 'CHIP';
   const isOvercharge = pw > 0.85;
 
-  let contactYaw = 0; let contactRoll = 0; let contactPitch = -(0.30 + 0.15 * pw);
-  if (isFinesse) { contactYaw = 76 * DEG; contactRoll = 12 * DEG; contactPitch = -(0.18 + 0.14 * pw); }
-  else if (isTrivela) { contactYaw = -36 * DEG; contactRoll = 26 * DEG; contactPitch = -(0.30 + 0.12 * pw); }
+  let contactYaw = 0; let contactRoll = 0; let contactPitch = -(0.28 + 0.16 * pw);
+  if (isFinesse) { contactYaw = 72 * DEG * kickSide; contactRoll = 14 * DEG * kickSide; contactPitch = -(0.16 + 0.14 * pw); }
+  else if (isTrivela) { contactYaw = -34 * DEG * kickSide; contactRoll = 26 * DEG * kickSide; contactPitch = -(0.28 + 0.12 * pw); }
   else if (isToe) { contactPitch = -0.18 * (0.6 + 0.4 * pw); }
-  else if (isChip) { contactYaw = 14 * DEG; contactRoll = 6 * DEG; contactPitch = 18 * DEG; }
+  else if (isChip) { contactYaw = 14 * DEG * kickSide; contactRoll = 6 * DEG * kickSide; contactPitch = 18 * DEG; }
   else if (isHeel) { contactPitch = 22 * DEG; }
   else if (isKnuckle) { contactPitch = -(0.34 + 0.11 * pw); }
 
-  const plantSideSign = ballLocalZ < -0.05 ? 1 : -1;
-  const plantWidthM = (isTrivela ? 0.30 + 0.08 * pw : 0.24 + 0.10 * pw) * plantSideSign;
-  const plantX = clamp(ks.warpedBallX - (0.06 + 0.09 * pw), -0.26, 0.38);
-  const plantZ = clamp(ks.warpedBallZ + plantWidthM, -0.48, 0.42);
+  // Kaki tumpu dipijakkan tepat di sebelah kiri (saat kanan menendang) atau kanan (saat kiri menendang) bola
+  const plantWidthM = (isTrivela ? 0.29 + 0.08 * pw : 0.22 + 0.09 * pw) * kickSide;
+  const plantX = clamp(ks.warpedBallX - (0.07 + 0.08 * pw), -0.26, 0.36);
+  const plantZ = clamp(ks.warpedBallZ - plantWidthM, -0.45, 0.45);
 
-  const targetLeanPitch = isChip
-    ? 0.03
-    : isOvercharge
-      ? -(0.20 + 0.16 * ((pw - 0.85) / 0.15))
-      : pw < 0.42
-        ? 0.05 + pw * 0.10
-        : 0.16 + 0.12 * ((pw - 0.42) / 0.43);
-  const targetLeanRoll = (isFinesse ? 0.26 : isTrivela ? 0.30 : 0.20) * pw * plantSideSign;
+  // Kemiringan badan alami: miring menjauh ke sisi kaki tumpu (torsoRoll < 0 = miring kiri, > 0 = miring kanan)
+  const targetLeanPitch = isChip ? 0.04 : isOvercharge ? -(0.14 + 0.14 * ((pw - 0.85) / 0.15)) : (0.10 + 0.14 * pw);
+  const targetLeanRoll = -kickSide * (isFinesse ? 0.30 : isTrivela ? 0.34 : (0.14 + 0.18 * pw));
+  const targetComDrop = ks.kickElapsed < 0.19 ? (0.035 + 0.045 * pw) : 0.015 * (1 - clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1));
+  const targetPlantSink = ks.kickElapsed < 0.16 && pw >= 0.30 ? 0.018 * pw : 0;
 
-  const targetComDrop = isCharging || ks.microHoldT > 0 || ks.kickElapsed < 0.14
-    ? 0.04 + 0.04 * pw
-    : 0.02 * (1 - clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1));
-  const targetPlantSink = (isCharging && pw >= 0.32) || ks.microHoldT > 0 || ks.kickElapsed < 0.12
-    ? (pw >= 0.32 ? 0.020 + 0.005 * clamp((pw - 0.32) / 0.68, 0, 1) : 0)
-    : 0;
+  ks.kickElapsed += dt;
+  const loadDur = 0.072; // ancang-ancang singkat seketika setelah tombol dilepas
+  const whipDur = 0.155 - pw * 0.015;
+  const totalDur = Math.max(0.28, ks.kickTotalDur);
+  const hipYNow = baseHipY - ks.comDropVal;
+  const cX = isHeel ? clamp(ks.warpedBallX - 0.18, -0.34, 0.16) : clamp(ks.warpedBallX, 0.18, 0.74);
+  const cY = SOLE_OFFSET_M + clamp(ks.warpedBallY, 0, 0.42);
+  const cZ = clamp(ks.warpedBallZ, -0.24, 0.34);
+  const kickSocketZ = kickSide > 0 ? HIP_SOCKET_Z_R : HIP_SOCKET_Z_L;
+  const plantSocketZ = kickSide > 0 ? HIP_SOCKET_Z_L : HIP_SOCKET_Z_R;
+  const contactIK = solveTwoBoneLegIK(cX, cY, cZ, hipYNow + HIP_SOCKET_Y_OFF, kickSocketZ, 0, _ikWarpKick);
 
-  let hopM = 0;
+  let kHipX = 0; let kHipZ = 0; let kKneeZ = -0.28; let kBootX = 0; let kBootY = 0; let kBootZ = 0;
 
-  if (isCharging) {
-    const tCock = clamp(chargeT, 0.08, 1.0);
-    // Compact athletic backswing: hip ~13–31° back, knee ~22–52° bent (natural footballer wind-up)
-    const tHipRZ = isToe ? -0.18 * tCock : -(0.20 + 0.34 * tCock);
-    const tKneeRZ = isToe ? -0.32 * tCock : -(0.34 + 0.56 * tCock);
-    const tBootRZ = contactPitch * (0.45 + 0.55 * tCock);
-    const tPelYaw = -0.10 - 0.18 * tCock;
-    const tSpiYaw = -0.18 - 0.32 * tCock;
-    const tArmL = 0.60 + 0.25 * tCock;
-    const tHeadP = tCock < 0.55 ? 0.02 : -0.38;
-    const tHeadY = tCock < 0.55 ? 0.0 : clamp(-Math.atan2(ks.warpedBallZ, Math.max(0.2, ks.warpedBallX)), -0.6, 0.6);
-
-    stepSpring(ks.cockVal, ks.cockVel, tCock, 0.058, dt, _sp); ks.cockVal = _sp[0]; ks.cockVel = _sp[1];
-    stepSpring(ks.hipRZVal, ks.hipRZVel, tHipRZ, 0.062, dt, _sp); ks.hipRZVal = _sp[0]; ks.hipRZVel = _sp[1];
-    stepSpring(ks.kneeRZVal, ks.kneeRZVel, tKneeRZ, 0.058, dt, _sp); ks.kneeRZVal = _sp[0]; ks.kneeRZVel = _sp[1];
-    stepSpring(ks.bootRZVal, ks.bootRZVel, tBootRZ, 0.052, dt, _sp); ks.bootRZVal = _sp[0]; ks.bootRZVel = _sp[1];
-    stepSpring(ks.pelvisYawVal, ks.pelvisYawVel, tPelYaw, 0.055, dt, _sp); ks.pelvisYawVal = _sp[0]; ks.pelvisYawVel = _sp[1];
-    stepSpring(ks.spineYawVal, ks.spineYawVel, tSpiYaw, 0.068, dt, _sp); ks.spineYawVal = _sp[0]; ks.spineYawVel = _sp[1];
-    stepSpring(ks.armSpreadLVal, ks.armSpreadLVel, tArmL, 0.060, dt, _sp); ks.armSpreadLVal = _sp[0]; ks.armSpreadLVel = _sp[1];
-    stepSpring(ks.torsoPitchVal, ks.torsoPitchVel, targetLeanPitch, 0.065, dt, _sp); ks.torsoPitchVal = _sp[0]; ks.torsoPitchVel = _sp[1];
-    stepSpring(ks.torsoRollVal, ks.torsoRollVel, targetLeanRoll, 0.065, dt, _sp); ks.torsoRollVal = _sp[0]; ks.torsoRollVel = _sp[1];
-    stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.058, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
-    stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.055, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
-    stepSpring(ks.headPitchVal, ks.headPitchVel, tHeadP, 0.065, dt, _sp); ks.headPitchVal = _sp[0]; ks.headPitchVel = _sp[1];
-    stepSpring(ks.headYawVal, ks.headYawVel, tHeadY, 0.060, dt, _sp); ks.headYawVal = _sp[0]; ks.headYawVel = _sp[1];
-
-    if (!ks.plantEmitted && tCock >= 0.48) { ks.plantEmitted = true; ks.emitTurfPending = true; }
-    out.hipRX = isFinesse ? -0.24 * ks.cockVal : isTrivela ? 0.14 * ks.cockVal : -0.05 * ks.cockVal;
-    out.hipRZ = ks.hipRZVal; out.kneeRZ = ks.kneeRZVal;
-    out.bootRX = contactRoll * ks.cockVal * 0.65; out.bootRY = contactYaw * ks.cockVal * 0.55; out.bootRZ = ks.bootRZVal;
-  } else if (ks.microHoldT > 0) {
-    ks.microHoldT = Math.max(0, ks.microHoldT - dt);
-    const tremor = Math.sin(animT * 95) * 0.012;
-    out.hipRX = ks.peakHipRX; out.hipRZ = ks.peakHipRZ + tremor; out.kneeRZ = ks.peakKneeRZ - Math.abs(tremor);
-    out.bootRX = contactRoll * 0.85; out.bootRY = contactYaw * 0.78; out.bootRZ = ks.peakBootRZ;
-    ks.pelvisYawVal = ks.peakPelvisYaw; ks.spineYawVal = ks.peakSpineYaw;
-    ks.headPitchVal = expLerp(ks.headPitchVal, -0.40, 24, dt);
-  } else if (ks.kickElapsed < ks.kickTotalDur) {
-    ks.kickElapsed += dt;
-    const whipDur = 0.16 - pw * 0.02;
-    const tTotal = clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1);
-    const hipYNow = baseHipY - ks.comDropVal;
-    const cX = isHeel ? clamp(ks.warpedBallX - 0.18, -0.34, 0.16) : clamp(ks.warpedBallX, 0.18, 0.74);
-    const cY = SOLE_OFFSET_M + clamp(ks.warpedBallY, 0, 0.42);
-    const cZ = clamp(ks.warpedBallZ, -0.16, 0.34);
-    const contactIK = solveTwoBoneLegIK(cX, cY, cZ, hipYNow + HIP_SOCKET_Y_OFFSET, HIP_SOCKET_Z_R, 0, _ikWarpKick);
-
-    if (isOvercharge && tTotal > 0.24 && tTotal < 0.78) {
-      hopM = Math.sin(((tTotal - 0.24) / 0.54) * Math.PI) * 0.048 * ((pw - 0.85) / 0.15);
-    }
-
-    if (ks.kickElapsed <= whipDur) {
-      const u = clamp(ks.kickElapsed / whipDur, 0, 1);
-      const cockPhase = clamp(u / 0.36, 0, 1);
-      const swingPhase = smooth01(clamp((u - 0.30) / 0.70, 0, 1));
-      const cockHipZ = -(0.28 + 0.42 * pw) * Math.sin(cockPhase * Math.PI * 0.5);
-      const cockKneeZ = -(0.46 + 0.62 * pw) * Math.sin(cockPhase * Math.PI * 0.5);
-      ks.pelvisYawVal = (-0.18 * pw) * (1 - swingPhase) + (0.28 + 0.14 * pw) * swingPhase;
-      ks.spineYawVal = (-0.30 * pw) * (1 - swingPhase) + (0.28 * pw) * swingPhase;
-      out.hipRX = (isFinesse ? -0.24 * pw : -0.06) * (1 - swingPhase) + contactIK.hipX * swingPhase;
-      out.hipRZ = cockHipZ * (1 - swingPhase) + contactIK.hipZ * swingPhase;
-      out.kneeRZ = cockKneeZ * (1 - swingPhase) + contactIK.kneeZ * swingPhase;
-      out.bootRX = contactRoll * swingPhase; out.bootRY = contactYaw * swingPhase;
-      out.bootRZ = contactPitch * (0.45 + 0.55 * swingPhase);
-      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.64 + 0.22 * pw, 22, dt);
-      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, targetLeanPitch, 18, dt);
-      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll, 18, dt);
-      ks.headPitchVal = expLerp(ks.headPitchVal, -0.36, 24, dt);
-      ks.headYawVal = expLerp(ks.headYawVal, clamp(-Math.atan2(cZ, Math.max(0.2, cX)), -0.6, 0.6), 24, dt);
-    } else {
-      const u = clamp((ks.kickElapsed - whipDur) / Math.max(0.08, ks.kickTotalDur - whipDur), 0, 1);
-      const arc = Math.sin(u * Math.PI * 0.72);
-      const fade = 1 - u * u;
-      const followHipZ = isHeel ? -0.78 - 0.48 * pw : isToe ? 0.65 + 0.40 * pw : isChip ? 0.58 + 0.34 * pw : 0.74 + 0.84 * pw;
-      const followKneeZ = isHeel ? -0.58 : isToe ? -0.14 : isChip ? -0.34 : -0.18 - 0.14 * (1 - pw);
-      const followHipX = isFinesse ? -0.34 : isTrivela ? 0.24 : -0.14;
-      out.hipRX = contactIK.hipX * (1 - arc * 0.6) + followHipX * (arc * 0.6);
-      out.hipRZ = contactIK.hipZ * (1 - arc) + followHipZ * arc;
-      out.kneeRZ = contactIK.kneeZ * (1 - arc) + followKneeZ * arc;
-      out.bootRX = contactRoll * fade; out.bootRY = contactYaw * fade; out.bootRZ = contactPitch * fade;
-      ks.pelvisYawVal = expLerp(ks.pelvisYawVal, 0.30 * fade, 14, dt);
-      ks.spineYawVal = expLerp(ks.spineYawVal, 0.48 * fade, 12, dt);
-      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.60 * fade + 0.16, 12, dt);
-      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, isOvercharge ? -0.32 * fade : targetLeanPitch * fade, 10, dt);
-      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll * fade, 12, dt);
-      ks.headPitchVal = expLerp(ks.headPitchVal, 0.06 * (1 - fade), 10, dt);
-      ks.headYawVal = expLerp(ks.headYawVal, 0, 10, dt);
-    }
-
-    stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.065, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
-    stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.060, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
-
-    if (ks.kickElapsed >= ks.kickTotalDur) {
-      if (ks.brakeTotal > 0.04) ks.brakeTimeLeft = ks.brakeTotal;
-      else { resetKickState(ks); return false; }
-    }
-  } else if (ks.brakeTimeLeft > 0) {
-    ks.brakeTimeLeft = Math.max(0, ks.brakeTimeLeft - dt);
-    const bu = 1 - ks.brakeTimeLeft / Math.max(0.05, ks.brakeTotal);
-    const chop = Math.sin(bu * Math.PI * (1 + Math.round(pw * 2)));
-    const fade = 1 - bu;
-    out.hipRX = -0.05; out.hipRZ = 0.22 * chop * fade; out.kneeRZ = -0.45 * Math.abs(chop) * fade - 0.16;
-    out.bootRX = 0; out.bootRY = 0; out.bootRZ = 0.10 * fade;
-    ks.torsoPitchVal = expLerp(ks.torsoPitchVal, -0.08 * fade, 14, dt);
-    ks.torsoRollVal = expLerp(ks.torsoRollVal, 0, 12, dt);
-    ks.pelvisYawVal = expLerp(ks.pelvisYawVal, 0, 14, dt);
-    ks.spineYawVal = expLerp(ks.spineYawVal, 0, 12, dt);
-    ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.36 * fade + 0.14, 12, dt);
-    ks.comDropVal = expLerp(ks.comDropVal, 0.05 * fade, 12, dt);
-    ks.plantSinkVal = expLerp(ks.plantSinkVal, 0, 16, dt);
-    ks.headPitchVal = expLerp(ks.headPitchVal, 0.0, 12, dt);
-    if (ks.brakeTimeLeft <= 0) { resetKickState(ks); return false; }
+  if (ks.kickElapsed <= loadDur) {
+    // Fase A: Setelah dilepas -> pijakkan kaki tumpu & tarik kaki penendang + miringkan badan sesuai power bar
+    const u = smooth01(ks.kickElapsed / loadDur);
+    const cockHipZ = isToe ? -0.18 * pw : -(0.28 + 0.44 * pw);
+    const cockKneeZ = isToe ? -0.34 * pw : -(0.48 + 0.64 * pw);
+    stepSpring(ks.hipRZVal, ks.hipRZVel, cockHipZ, 0.026, dt, _sp); ks.hipRZVal = _sp[0]; ks.hipRZVel = _sp[1];
+    stepSpring(ks.kneeRZVal, ks.kneeRZVel, cockKneeZ, 0.026, dt, _sp); ks.kneeRZVal = _sp[0]; ks.kneeRZVel = _sp[1];
+    stepSpring(ks.bootRZVal, ks.bootRZVel, contactPitch * 0.75, 0.026, dt, _sp); ks.bootRZVal = _sp[0]; ks.bootRZVel = _sp[1];
+    stepSpring(ks.pelvisYawVal, ks.pelvisYawVel, -kickSide * (0.12 + 0.16 * pw), 0.028, dt, _sp); ks.pelvisYawVal = _sp[0]; ks.pelvisYawVel = _sp[1];
+    stepSpring(ks.spineYawVal, ks.spineYawVel, -kickSide * (0.20 + 0.24 * pw), 0.030, dt, _sp); ks.spineYawVal = _sp[0]; ks.spineYawVel = _sp[1];
+    stepSpring(ks.torsoPitchVal, ks.torsoPitchVel, targetLeanPitch, 0.032, dt, _sp); ks.torsoPitchVal = _sp[0]; ks.torsoPitchVel = _sp[1];
+    stepSpring(ks.torsoRollVal, ks.torsoRollVel, targetLeanRoll, 0.032, dt, _sp); ks.torsoRollVal = _sp[0]; ks.torsoRollVel = _sp[1];
+    stepSpring(ks.armSpreadLVal, ks.armSpreadLVel, 0.56 + 0.24 * pw, 0.030, dt, _sp); ks.armSpreadLVal = _sp[0]; ks.armSpreadLVel = _sp[1];
+    kHipX = -kickSide * (isFinesse ? 0.22 * pw : 0.05) * u;
+    kHipZ = ks.hipRZVal; kKneeZ = ks.kneeRZVal;
+    kBootX = contactRoll * u * 0.55; kBootY = contactYaw * u * 0.5; kBootZ = ks.bootRZVal;
+    if (!ks.plantEmitted && u > 0.6) { ks.plantEmitted = true; ks.emitTurfPending = false; }
+  } else if (ks.kickElapsed <= whipDur) {
+    // Fase B: Lecutan IK tepat menyentuh bola (power & kemiringan badan penuh)
+    const u = clamp((ks.kickElapsed - loadDur) / Math.max(0.03, whipDur - loadDur), 0, 1);
+    const uThigh = smooth01(u);
+    const uKnee = smooth01(clamp((u - 0.12) / 0.88, 0, 1));
+    ks.pelvisYawVal = expLerp(ks.pelvisYawVal, kickSide * (0.24 + 0.12 * pw), 28, dt);
+    ks.spineYawVal = expLerp(ks.spineYawVal, kickSide * (0.24 * pw), 26, dt);
+    kHipX = ks.hipRZVal * 0 + (contactIK.hipX) * uThigh;
+    kHipZ = ks.hipRZVal * (1 - uThigh) + contactIK.hipZ * uThigh;
+    kKneeZ = ks.kneeRZVal * (1 - uKnee) + contactIK.kneeZ * uKnee;
+    kBootX = contactRoll * uKnee; kBootY = contactYaw * uKnee;
+    kBootZ = contactPitch * (0.6 + 0.4 * uKnee);
+    ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.66 + 0.22 * pw, 22, dt);
+    ks.torsoPitchVal = expLerp(ks.torsoPitchVal, targetLeanPitch, 20, dt);
+    ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll, 20, dt);
+    ks.headPitchVal = expLerp(ks.headPitchVal, -0.36, 26, dt);
+    ks.headYawVal = expLerp(ks.headYawVal, clamp(-Math.atan2(cZ, Math.max(0.2, cX)), -0.6, 0.6), 24, dt);
   } else {
+    // Fase C: Follow-through proporsional dengan tenaga bar & kembali halus ke lari/idle
+    const u = clamp((ks.kickElapsed - whipDur) / Math.max(0.08, totalDur - whipDur), 0, 1);
+    const arc = Math.sin(u * Math.PI * 0.72);
+    const fade = 1 - u * u;
+    const followHipZ = isHeel ? -0.78 - 0.46 * pw : isToe ? 0.62 + 0.38 * pw : isChip ? 0.56 + 0.32 * pw : 0.72 + 0.86 * pw;
+    const followKneeZ = isHeel ? -0.58 : isToe ? -0.14 : isChip ? -0.34 : -0.18 - 0.14 * (1 - pw);
+    const followHipX = kickSide * (isFinesse ? -0.32 : isTrivela ? 0.24 : -0.14);
+    kHipX = contactIK.hipX * (1 - arc * 0.6) + followHipX * (arc * 0.6);
+    kHipZ = contactIK.hipZ * (1 - arc) + followHipZ * arc;
+    kKneeZ = contactIK.kneeZ * (1 - arc) + followKneeZ * arc;
+    kBootX = contactRoll * fade; kBootY = contactYaw * fade; kBootZ = contactPitch * fade;
+    ks.pelvisYawVal = expLerp(ks.pelvisYawVal, animState.pelvisYaw, 14, dt);
+    ks.spineYawVal = expLerp(ks.spineYawVal, animState.spineYaw, 12, dt);
+    ks.armSpreadLVal = expLerp(ks.armSpreadLVal, animState.armSpreadL, 12, dt);
+    ks.torsoPitchVal = expLerp(ks.torsoPitchVal, animState.torsoPitch, 12, dt);
+    ks.torsoRollVal = expLerp(ks.torsoRollVal, animState.torsoRoll, 12, dt);
+    ks.headPitchVal = expLerp(ks.headPitchVal, animState.headPitch, 12, dt);
+    ks.headYawVal = expLerp(ks.headYawVal, animState.headYaw, 12, dt);
+  }
+
+  stepSpring(ks.comDropVal, ks.comDropVel, targetComDrop, 0.045, dt, _sp); ks.comDropVal = _sp[0]; ks.comDropVel = _sp[1];
+  stepSpring(ks.plantSinkVal, ks.plantSinkVel, targetPlantSink, 0.045, dt, _sp); ks.plantSinkVal = _sp[0]; ks.plantSinkVel = _sp[1];
+
+  // Blend-in & Blend-out halus (0% stutter dari sprint maupun saat kembali berlari!)
+  const wIn = smooth01(ks.kickElapsed / 0.055);
+  const wOut = smooth01((totalDur - ks.kickElapsed) / 0.095);
+  const w = clamp(Math.min(wIn, wOut), 0, 1);
+
+  const plantY = SOLE_OFFSET_M - ks.plantSinkVal;
+  const plantIK = solveTwoBoneLegIK(plantX, plantY, plantZ, hipYNow + HIP_SOCKET_Y_OFF, plantSocketZ, 0.0, _ikWarpPlant);
+
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  out.hipY = lerp(animState.hipY, baseHipY - ks.comDropVal, w);
+  out.hipLPosZ = HIP_SOCKET_Z_L;
+  out.hipRPosZ = HIP_SOCKET_Z_R;
+
+  if (kickSide > 0) {
+    // Kiri memijak di sebelah bola, Kanan menendang
+    out.hipLX = lerp(animState.hipLX, plantIK.hipX, w);
+    out.hipLZ = lerp(animState.hipLZ, plantIK.hipZ, w);
+    out.kneeLZ = lerp(animState.kneeLZ, plantIK.kneeZ, w);
+    out.bootLX = lerp(animState.footRollL, plantIK.bootX, w);
+    out.bootLY = lerp(animState.footYawL, 0, w);
+    out.bootLZ = lerp(animState.footPitchL, plantIK.bootZ, w);
+
+    out.hipRX = lerp(animState.hipRX, kHipX, w);
+    out.hipRZ = lerp(animState.hipRZ, kHipZ, w);
+    out.kneeRZ = lerp(animState.kneeRZ, kKneeZ, w);
+    out.bootRX = lerp(animState.footRollR, kBootX, w);
+    out.bootRY = lerp(animState.footYawR, kBootY, w);
+    out.bootRZ = lerp(animState.footPitchR, kBootZ, w);
+  } else {
+    // Kanan memijak di sebelah bola, Kiri menendang
+    out.hipRX = lerp(animState.hipRX, plantIK.hipX, w);
+    out.hipRZ = lerp(animState.hipRZ, plantIK.hipZ, w);
+    out.kneeRZ = lerp(animState.kneeRZ, plantIK.kneeZ, w);
+    out.bootRX = lerp(animState.footRollR, plantIK.bootX, w);
+    out.bootRY = lerp(animState.footYawR, 0, w);
+    out.bootRZ = lerp(animState.footPitchR, plantIK.bootZ, w);
+
+    out.hipLX = lerp(animState.hipLX, kHipX, w);
+    out.hipLZ = lerp(animState.hipLZ, kHipZ, w);
+    out.kneeLZ = lerp(animState.kneeLZ, kKneeZ, w);
+    out.bootLX = lerp(animState.footRollL, kBootX, w);
+    out.bootLY = lerp(animState.footYawL, kBootY, w);
+    out.bootLZ = lerp(animState.footPitchL, kBootZ, w);
+  }
+
+  out.torsoPitch = lerp(animState.torsoPitch, ks.torsoPitchVal, w);
+  out.torsoRoll = lerp(animState.torsoRoll, ks.torsoRollVal, w);
+  out.pelvisYaw = lerp(animState.pelvisYaw, ks.pelvisYawVal, w);
+  out.spineYaw = lerp(animState.spineYaw, ks.spineYawVal, w);
+  out.armSpreadL = lerp(animState.armSpreadL, ks.armSpreadLVal, w);
+  out.armSpreadR = lerp(animState.armSpreadR, ks.armSpreadLVal * 0.72, w);
+  out.armSwingL = lerp(animState.armSwingL, kickSide > 0 ? 0.85 : -0.58, w);
+  out.armSwingR = lerp(animState.armSwingR, kickSide > 0 ? -0.58 : 0.85, w);
+  out.elbowBendL = lerp(animState.elbowBendL, 0.70, w);
+  out.elbowBendR = lerp(animState.elbowBendR, 0.62, w);
+  out.headYaw = lerp(animState.headYaw, ks.headYawVal, w);
+  out.headPitch = lerp(animState.headPitch, ks.headPitchVal, w);
+
+  if (ks.kickElapsed >= totalDur) {
     resetKickState(ks);
     return false;
   }
-
-  const finalHipY = baseHipY - ks.comDropVal + hopM;
-  out.hipY = finalHipY;
-  out.hipLPosZ = HIP_SOCKET_Z_L;
-  out.hipRPosZ = HIP_SOCKET_Z_R;
-  const plantY = SOLE_OFFSET_M - ks.plantSinkVal + hopM * 0.85;
-  const plantIK = solveTwoBoneLegIK(plantX, plantY, plantZ, finalHipY + HIP_SOCKET_Y_OFFSET, HIP_SOCKET_Z_L, 0, _ikWarpPlant);
-  out.hipLX = plantIK.hipX; out.hipLZ = plantIK.hipZ; out.kneeLZ = plantIK.kneeZ;
-  out.bootLX = plantIK.bootX; out.bootLY = 0; out.bootLZ = plantIK.bootZ;
-
-  out.torsoPitch = ks.torsoPitchVal; out.torsoRoll = ks.torsoRollVal;
-  out.pelvisYaw = ks.pelvisYawVal; out.spineYaw = ks.spineYawVal;
-  out.armSpreadL = ks.armSpreadLVal; out.armSpreadR = clamp(0.24 + 0.24 * pw, 0.20, 0.56);
-  out.armSwingL = 0.88 * clamp(ks.cockVal || pw, 0, 1);
-  out.armSwingR = -0.60 * clamp(ks.cockVal || pw, 0, 1);
-  out.elbowBendL = 0.68; out.elbowBendR = 0.58;
-  out.headPitch = ks.headPitchVal; out.headYaw = ks.headYawVal;
   return true;
 }
 

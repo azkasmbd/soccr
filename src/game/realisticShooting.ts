@@ -821,7 +821,7 @@ export function computeRealisticLocomotionPose(
 
   const hipBobOffset = (Math.abs(sL) * 0.042 * wFwd + Math.abs(sL) * 0.018 * wJok + Math.abs(sL) * 0.025 * wBack) * sp01 * moveBlend;
   out.hipBobOffset = hipBobOffset;
-  const crouchDrop = wJok * 0.075 * moveBlend + (inp.shielding ? 0.065 : 0) + (inp.isCh ? 0.04 : 0);
+  const crouchDrop = wJok * 0.075 * moveBlend + (inp.shielding ? 0.065 : 0) + 0;
   out.hipY = HUMAN_RIG_PROPORTIONS.hipHeightM + hipBobOffset - crouchDrop;
   out.pelvisYaw = -sL * 0.14 * sp01 * moveBlend;
   out.pelvisPitch = clamp(inp.hp * 0.12, -0.09, 0.09);
