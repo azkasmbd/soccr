@@ -198,7 +198,7 @@ select {
   }
 }
 
-/* === [UNIFIED_MINIMAL_BARS_V8] === */
+/* === [UNIFIED_MINIMAL_BARS_V9] === */
 .proj-shotbar {
   position: absolute;
   left: 0;
@@ -217,7 +217,7 @@ select {
   transform-origin: center;
 }
 .proj-shotbar.is-sweet {
-  border-color: rgba(255, 255, 255, 0.48);
+  border-color: rgba(255, 255, 255, 0.46);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 .proj-shotbar .fill {
@@ -233,12 +233,12 @@ select {
 .proj-shotbar .zone-tick {
   display: none !important;
 }
-.proj-shotbar .v8-tick {
+.proj-shotbar .v9-tick {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 1px;
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.80);
   pointer-events: none;
   z-index: 3;
 }
