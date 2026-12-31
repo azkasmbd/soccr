@@ -197,11 +197,11 @@ select {
   pointer-events: none;
   display: none;
   width: 68px;
-  height: 8px;
+  height: 9px;
   background: rgba(7, 13, 22, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.85);
-  overflow: hidden;
-  z-index: 5;
+  overflow: visible;
+  z-index: 40;
   transform-origin: center;
   clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
 }
