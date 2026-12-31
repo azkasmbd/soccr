@@ -207,6 +207,7 @@ export function SettingsModal({
               </div>
 
               {/* SI Physics & Dynamics Engine (Core Default Gameplay) */}
+{/* SI Physics & Dynamics Engine (Core Default Gameplay) */}
 <div
   data-testid="beta-si-physics-card"
   className="flex flex-col gap-2.5 bg-[#0d1828] border border-emerald-400/40 p-3.5"
