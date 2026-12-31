@@ -18,7 +18,6 @@ import {
   MOOD_NAMES,
   normalizeAudioConfig,
   normalizeBallConfig,
-  normalizeBetaGfxConfig,
   normalizeCameraConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
@@ -28,9 +27,6 @@ import {
   PRESET_NAMES,
   resolveEffectiveWeight,
   type AIAssistLevel,
-  type BetaAAMode,
-  type BetaGrassMode,
-  type BetaShadowMode,
   type CameraPreset,
   type GameConfig,
   type KeyBindings,
@@ -58,7 +54,7 @@ const KEY_ACTIONS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'pass', label: 'Smart Pass' },
   { key: 'through', label: 'Through' },
   { key: 'shoot', label: 'Shoot / Tackle' },
-  { key: 'chip', label: 'Slide Tackle' },
+  { key: 'chip', label: 'Lob Pass / Slide' },
   { key: 'sprint', label: 'Sprint' },
   { key: 'sw', label: 'Switch' },
   { key: 'skill', label: 'Skill (Tap/Hold)' },
@@ -79,7 +75,6 @@ export function SettingsModal({
   const [tab, setTab] = useState<'match' | 'graphics' | 'controls'>('match');
   const gfx = normalizeGraphicsConfig(cfg);
   const markerCfg = normalizeMarkerConfig(cfg);
-  const betaGfx = normalizeBetaGfxConfig(cfg);
   const siCfg = normalizeSiPhysicsConfig(cfg);
   const siAnimCfg = normalizeSiAnimConfig(cfg);
   const ballCfg = normalizeBallConfig(cfg);
@@ -211,102 +206,66 @@ export function SettingsModal({
                 </p>
               </div>
 
-              {/* Beta: FC 26 SI Physics & Dynamics Engine */}
-              <div
-                data-testid="beta-si-physics-card"
-                className="flex flex-col gap-2.5 bg-[#0d1828] border border-emerald-400/40 p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-emerald-400 text-[#04130d]">
-                      BETA
-                    </span>
-                    <span className="text-xs font-bold uppercase tracking-widest text-emerald-200 truncate">
-                      FC 26 SI Physics &amp; Dynamics
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="beta-si-physics-toggle"
-                    onClick={() => onUpdateConfig({ betaSiPhysics: !siCfg.betaSiPhysics })}
-                    className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                      siCfg.betaSiPhysics
-                        ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                        : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
-                    }`}
-                  >
-                    {siCfg.betaSiPhysics ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-300/85 leading-snug">
-                  Full SI-unit simulation (m, kg, s, N, rad): 60 Hz momentum-conserving player dynamics, centripetal lean spring-damper, stamina degradation (&lt;35%), and 240 Hz substepped ball aerodynamics (drag crisis, Magnus, knuckleball, spin-bounce coupling).
-                </p>
-                {siCfg.betaSiPhysics && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-white/10">
-                    <div className="flex items-center justify-between gap-2 bg-[#08101c] border border-white/10 px-2.5 py-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                        Pitch Surface
-                      </span>
-                      <div className="flex border border-white/15">
-                        {(['dry_grass', 'wet_grass'] as const).map((surf) => (
-                          <button
-                            key={surf}
-                            type="button"
-                            data-testid={`si-surface-${surf}`}
-                            onClick={() => onUpdateConfig({ siSurface: surf })}
-                            className={`px-2 py-0.5 text-[10px] font-bold uppercase cursor-pointer transition-colors ${
-                              siCfg.siSurface === surf
-                                ? 'bg-emerald-400 text-[#04130d]'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {surf === 'dry_grass' ? 'Dry' : 'Wet'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <label className="flex items-center justify-between gap-2 bg-[#08101c] border border-white/10 px-2.5 py-1.5 cursor-pointer">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                        Debug Vectors
-                      </span>
-                      <input
-                        type="checkbox"
-                        data-testid="beta-si-debug-toggle"
-                        checked={siCfg.betaSiDebug}
-                        onChange={(e) => onUpdateConfig({ betaSiDebug: e.target.checked })}
-                        className="accent-emerald-400"
-                      />
-                    </label>
-                    <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-[1fr_1.18fr_0.96fr_1.55fr] gap-1.5 pt-1">
-                      {(
-                        [
-                          ['betaSiFootLock', 'Foot Lock', 'si-footlock-toggle'],
-                          ['betaSiMotionMatch', 'Motion Match', 'si-motionmatch-toggle'],
-                          ['betaSiIK', '2-Bone IK', 'si-ik-toggle'],
-                          ['betaSiTouchRollTouch', 'Touch-Roll-Touch', 'si-touchroll-toggle'],
-                        ] as const
-                      ).map(([key, label, tid]) => {
-                        const on = siAnimCfg[key];
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            data-testid={tid}
-                            onClick={() => onUpdateConfig({ [key]: !on })}
-                            className={`px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-colors whitespace-nowrap leading-tight ${
-                              on
-                                ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
-                            }`}
-                          >
-                            {label}: {on ? 'ON' : 'OFF'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              {/* SI Physics & Dynamics Engine (Core Default Gameplay) */}
+<div
+  data-testid="beta-si-physics-card"
+  className="flex flex-col gap-2.5 bg-[#0d1828] border border-emerald-400/40 p-3.5"
+>
+  <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center gap-2 min-w-0">
+      <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-emerald-400 text-[#04130d]">
+        ACTIVE
+      </span>
+      <span className="text-xs font-bold uppercase tracking-widest text-emerald-200 truncate">
+        SI Physics &amp; Dynamics
+      </span>
+    </div>
+    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300/90 shrink-0">
+      Default Gameplay
+    </span>
+  </div>
+  <div className="grid grid-cols-1 gap-2 pt-1.5 border-t border-white/10">
+    <div className="grid grid-cols-2 sm:grid-cols-[1fr_1.18fr_0.96fr_1.55fr] gap-1.5">
+      {(
+        [
+          ['betaSiFootLock', 'Foot Lock', 'si-footlock-toggle'],
+          ['betaSiMotionMatch', 'Motion Match', 'si-motionmatch-toggle'],
+          ['betaSiIK', '2-Bone IK', 'si-ik-toggle'],
+          ['betaSiTouchRollTouch', 'Touch-Roll-Touch', 'si-touchroll-toggle'],
+        ] as const
+      ).map(([key, label, tid]) => {
+        const on = siAnimCfg[key];
+        return (
+          <button
+            key={key}
+            type="button"
+            data-testid={tid}
+            onClick={() => onUpdateConfig({ [key]: !on })}
+            className={`px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-colors whitespace-nowrap leading-tight ${
+              on
+                ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                : 'bg-[#08101c] text-slate-300 border-white/15 hover:border-white/40'
+            }`}
+          >
+            {label}: {on ? 'ON' : 'OFF'}
+          </button>
+        );
+      })}
+    </div>
+    <label className="flex items-center justify-between gap-2 bg-[#08101c] border border-white/10 px-2.5 py-1.5 cursor-pointer">
+      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+        Debug Vectors
+      </span>
+      <input
+        type="checkbox"
+        data-testid="beta-si-debug-toggle"
+        checked={siCfg.betaSiDebug}
+        onChange={(e) => onUpdateConfig({ betaSiDebug: e.target.checked })}
+        className="accent-emerald-400"
+      />
+    </label>
+  </div>
+</div>
 
               {/* Ball Speed & Gravity Tuning (Shifted range: 1.00x = 1.30x internal) */}
               <div
@@ -464,7 +423,7 @@ export function SettingsModal({
 
                 <p className="text-[11px] text-slate-400 leading-snug">
                   {siCfg.betaSiPhysics
-                    ? 'Automatically locked to 0.80 : 0.76 while SI Beta Physics is active while preserving full shot power. Turn Beta off for manual control.'
+                    ? 'Automatically locked to 0.80 : 0.76 under SI Physics gameplay while preserving full shot power. Locked automatically for SI Physics gameplay.'
                     : 'Normal 1.00x scale is shifted from a 1.30x baseline for balanced pacing (range 0.50x–1.50x).'}
                 </p>
               </div>
@@ -548,7 +507,7 @@ export function SettingsModal({
                     </div>
                     <p className="text-[11px] text-slate-400 leading-snug">
                       {weightAuto
-                        ? 'Automatically locked to Light (0.85x) while SI Beta Physics is enabled for crisp footwork and turf grip. Turn Beta off for manual control.'
+                        ? 'Automatically locked to Light (0.85x) under SI Physics gameplay for crisp footwork and turf grip. Locked automatically for SI Physics gameplay.'
                         : 'Higher weight adds heavier stride inertia and slightly calmer top speed while keeping cleat grip planted.'}
                     </p>
                   </div>
@@ -912,6 +871,79 @@ export function SettingsModal({
                 </div>
               </div>
 
+              {/* Ray Tracing + Volumetric Light & Ambient Occlusion */}
+              <div
+                data-testid="ray-tracing-card"
+                className="flex flex-col gap-3 bg-[#0d1828] border border-emerald-400/30 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="text-xs font-bold uppercase tracking-widest text-emerald-300 truncate">
+                      Ray Tracing
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="ray-tracing-toggle"
+                    onClick={() => onUpdateConfig({ rayTracing: !gfx.rayTracing })}
+                    className={`px-3.5 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors shrink-0 ${
+                      gfx.rayTracing
+                        ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                        : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
+                    }`}
+                  >
+                    {gfx.rayTracing ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-300/85 leading-snug">
+                  Enables stadium dome IBL reflections, grass clearcoat &amp; dew sheen, volumetric floodlight shafts, and soft PCF shadows with frustum culling active.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/10">
+                  <label className="flex flex-col gap-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-200 font-semibold">Ambient Occlusion</span>
+                      <span className="font-display font-bold text-emerald-300 tabular-nums">
+                        {Math.round(gfx.aoIntensity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="ao-intensity-slider"
+                      aria-label="Ambient Occlusion"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={gfx.aoIntensity}
+                      onChange={(e) => onUpdateConfig({ aoIntensity: Number(e.target.value) })}
+                      className="pitch-slider"
+                    />
+                  </label>
+
+                  <div className={`flex items-center justify-between gap-2 bg-[#08101c] border border-white/12 px-3 py-2 ${gfx.rayTracing ? '' : 'opacity-65'}`}>
+                    <div className="flex flex-col">
+                      <span className="text-xs font-semibold text-slate-200">Volumetric Light</span>
+                      <span className="text-[10px] text-slate-400">
+                        {gfx.rayTracing ? 'Stadium floodlight shafts' : 'Active with Ray Tracing ON'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="volumetric-light-toggle"
+                      onClick={() => onUpdateConfig({ volumetricLight: !gfx.volumetricLight })}
+                      className={`px-3 py-1 text-[11px] font-bold uppercase tracking-wider border cursor-pointer transition-colors shrink-0 ${
+                        gfx.volumetricLight
+                          ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
+                          : 'bg-[#0d1828] text-slate-300 border-white/20 hover:border-white/40'
+                      }`}
+                    >
+                      {gfx.volumetricLight ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Shadow Quality */}
               <div className="flex flex-col gap-2 bg-[#0d1828] border border-white/15 p-3.5">
                 <div className="flex items-center justify-between">
@@ -1094,7 +1126,7 @@ export function SettingsModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onUpdateConfig({ markerOpacity: 0.16, trailOpacity: 0.14 })}
+                    onClick={() => onUpdateConfig({ markerOpacity: 0.68, trailOpacity: 0.22 })}
                     className="px-2 py-0.5 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
                   >
                     Reset
@@ -1143,381 +1175,6 @@ export function SettingsModal({
                 </p>
               </div>
 
-              {/* Beta: Cinematic PBR Graphics Tuning */}
-              <div
-                data-testid="beta-gfx-card"
-                className="flex flex-col gap-3 bg-[#0d1828] border border-amber-400/40 p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 text-[10px] font-display font-extrabold uppercase tracking-widest bg-amber-400 text-[#090d14]">
-                      BETA
-                    </span>
-                    <span className="text-xs font-bold uppercase tracking-widest text-amber-200 truncate">
-                      Cinematic PBR Graphics
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {betaGfx.betaGfxEnabled && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig({
-                            betaToneExposure: 1.04,
-                            betaContactShadow: 0.56,
-                            betaKeyLightInt: 1.95,
-                            betaEnvIntensity: 0.85,
-                            betaShadowRes: 2048,
-                            betaShadowMode: 'soft',
-                            betaShadowBias: -0.00035,
-                            betaShadowRadius: 2.5,
-                            betaGrassMode: 'auto',
-                            betaGrassRoughness: 0.85,
-                            betaGrassNormal: 0.48,
-                            betaBloomThreshold: 1.08,
-                            betaBloomStrength: 0.22,
-                            betaAAMode: 'msaa4x',
-                            betaAniso: 16,
-                          })
-                        }
-                        className="px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-amber-400 hover:text-white cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="beta-gfx-toggle"
-                      onClick={() => onUpdateConfig({ betaGfxEnabled: !betaGfx.betaGfxEnabled })}
-                      className={`px-3 py-1 text-xs font-bold uppercase tracking-wider border cursor-pointer transition-colors ${
-                        betaGfx.betaGfxEnabled
-                          ? 'bg-amber-400 text-[#090d14] border-amber-300'
-                          : 'bg-[#08101c] text-slate-300 border-white/20 hover:border-white/40'
-                      }`}
-                    >
-                      {betaGfx.betaGfxEnabled ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-300/85 leading-snug">
-                  Manual override untuk ACESFilmic exposure, contact shadow sepatu/bola, key light + HDR IBL, shadow map 2048/4096, PBR rumput kering/basah, selective HDR bloom, serta AA (MSAA 4x / SMAA / SSAA) &amp; anisotropy.
-                </p>
-
-                {betaGfx.betaGfxEnabled && (
-                  <div className="flex flex-col gap-3 pt-2 border-t border-white/10">
-                    {/* 1. Tone Mapping & Exposure + 2. Contact Shadows */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">ACESFilmic Exposure</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaToneExposure.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.95}
-                          max={1.15}
-                          step={0.01}
-                          value={betaGfx.betaToneExposure}
-                          onChange={(e) => onUpdateConfig({ betaToneExposure: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">Contact Shadow (Sepatu/Bola)</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaContactShadow.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.45}
-                          max={0.65}
-                          step={0.01}
-                          value={betaGfx.betaContactShadow}
-                          onChange={(e) => onUpdateConfig({ betaContactShadow: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                    </div>
-
-                    {/* 3. Key Light + HDR IBL */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">Key Light Stadion</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaKeyLightInt.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={1.2}
-                          max={2.6}
-                          step={0.05}
-                          value={betaGfx.betaKeyLightInt}
-                          onChange={(e) => onUpdateConfig({ betaKeyLightInt: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">HDR Environment (IBL)</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaEnvIntensity.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.2}
-                          max={1.6}
-                          step={0.05}
-                          value={betaGfx.betaEnvIntensity}
-                          onChange={(e) => onUpdateConfig({ betaEnvIntensity: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                    </div>
-
-                    {/* 4. Shadow Map 2048/4096 + PCF Soft + Bias + Radius */}
-                    <div className="flex flex-col gap-2 bg-[#08101c] border border-white/10 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="font-bold uppercase tracking-wider text-slate-300">Shadow Map</span>
-                        <div className="flex items-center gap-1.5">
-                          {([2048, 4096] as const).map((res) => (
-                            <button
-                              key={res}
-                              type="button"
-                              onClick={() => onUpdateConfig({ betaShadowRes: res })}
-                              className={`px-2 py-0.5 text-[10px] font-bold border cursor-pointer ${
-                                betaGfx.betaShadowRes === res
-                                  ? 'bg-amber-400 text-[#090d14] border-amber-300'
-                                  : 'text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {res}
-                            </button>
-                          ))}
-                          {(['pcf', 'soft'] as BetaShadowMode[]).map((sm) => (
-                            <button
-                              key={sm}
-                              type="button"
-                              onClick={() => onUpdateConfig({ betaShadowMode: sm })}
-                              className={`px-2 py-0.5 text-[10px] font-bold uppercase border cursor-pointer ${
-                                betaGfx.betaShadowMode === sm
-                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                  : 'text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {sm === 'soft' ? 'PCF Soft' : 'PCF'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <label className="flex flex-col gap-1 text-xs">
-                          <div className="flex justify-between">
-                            <span className="text-slate-300">Bias</span>
-                            <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                              {betaGfx.betaShadowBias.toFixed(5)}
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={-0.001}
-                            max={-0.0001}
-                            step={0.00005}
-                            value={betaGfx.betaShadowBias}
-                            onChange={(e) => onUpdateConfig({ betaShadowBias: Number(e.target.value) })}
-                            className="pitch-slider"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 text-xs">
-                          <div className="flex justify-between">
-                            <span className="text-slate-300">Softness Radius</span>
-                            <span className="font-display font-bold text-amber-300 tabular-nums">
-                              {betaGfx.betaShadowRadius.toFixed(1)}
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={1}
-                            max={4}
-                            step={0.1}
-                            value={betaGfx.betaShadowRadius}
-                            onChange={(e) => onUpdateConfig({ betaShadowRadius: Number(e.target.value) })}
-                            className="pitch-slider"
-                          />
-                        </label>
-                      </div>
-                    </div>
-
-                    {/* 5. PBR Rumput (Roughness Dry/Wet + Normal Depth) */}
-                    <div className="flex flex-col gap-2 bg-[#08101c] border border-white/10 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="font-bold uppercase tracking-wider text-slate-300">PBR Rumput</span>
-                        <div className="flex items-center gap-1">
-                          {(['auto', 'dry', 'wet'] as BetaGrassMode[]).map((gm) => (
-                            <button
-                              key={gm}
-                              type="button"
-                              onClick={() =>
-                                onUpdateConfig({
-                                  betaGrassMode: gm,
-                                  ...(gm === 'dry'
-                                    ? { betaGrassRoughness: 0.85 }
-                                    : gm === 'wet'
-                                      ? { betaGrassRoughness: 0.34 }
-                                      : {}),
-                                })
-                              }
-                              className={`px-2 py-0.5 text-[10px] font-bold uppercase border cursor-pointer ${
-                                betaGfx.betaGrassMode === gm
-                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                  : 'text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {gm === 'auto' ? 'Auto' : gm === 'dry' ? 'Kering' : 'Basah'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <label className={`flex flex-col gap-1 text-xs ${betaGfx.betaGrassMode === 'auto' ? 'opacity-50' : ''}`}>
-                          <div className="flex justify-between">
-                            <span className="text-slate-300">
-                              Roughness ({betaGfx.betaGrassMode === 'wet' ? '0.25–0.45' : betaGfx.betaGrassMode === 'dry' ? '0.78–0.92' : 'Auto'})
-                            </span>
-                            <span className="font-display font-bold text-amber-300 tabular-nums">
-                              {betaGfx.betaGrassRoughness.toFixed(2)}
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            disabled={betaGfx.betaGrassMode === 'auto'}
-                            min={betaGfx.betaGrassMode === 'dry' ? 0.78 : 0.25}
-                            max={betaGfx.betaGrassMode === 'wet' ? 0.45 : 0.92}
-                            step={0.01}
-                            value={betaGfx.betaGrassRoughness}
-                            onChange={(e) => onUpdateConfig({ betaGrassRoughness: Number(e.target.value) })}
-                            className="pitch-slider"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 text-xs">
-                          <div className="flex justify-between">
-                            <span className="text-slate-300">Normal Depth</span>
-                            <span className="font-display font-bold text-amber-300 tabular-nums">
-                              {betaGfx.betaGrassNormal.toFixed(2)}
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.2}
-                            max={0.9}
-                            step={0.02}
-                            value={betaGfx.betaGrassNormal}
-                            onChange={(e) => onUpdateConfig({ betaGrassNormal: Number(e.target.value) })}
-                            className="pitch-slider"
-                          />
-                        </label>
-                      </div>
-                    </div>
-
-                    {/* 6. Selective HDR Bloom */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">HDR Bloom Threshold</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaBloomThreshold.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={1.0}
-                          max={1.3}
-                          step={0.01}
-                          value={betaGfx.betaBloomThreshold}
-                          onChange={(e) => onUpdateConfig({ betaBloomThreshold: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-300 font-semibold">HDR Bloom Strength</span>
-                          <span className="font-display font-bold text-amber-300 tabular-nums">
-                            {betaGfx.betaBloomStrength.toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.15}
-                          max={0.3}
-                          step={0.01}
-                          value={betaGfx.betaBloomStrength}
-                          onChange={(e) => onUpdateConfig({ betaBloomStrength: Number(e.target.value) })}
-                          className="pitch-slider"
-                        />
-                      </label>
-                    </div>
-
-                    {/* 7. Anti-Aliasing & Anisotropic Filtering */}
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2.5 bg-[#08101c] border border-white/10 p-2.5">
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                          Anti-Aliasing
-                        </span>
-                        <div className="grid grid-cols-4 gap-1">
-                          {(
-                            [
-                              ['off', 'Off'],
-                              ['msaa4x', 'MSAA 4x'],
-                              ['smaa', 'SMAA'],
-                              ['ssaa', 'SSAA'],
-                            ] as Array<[BetaAAMode, string]>
-                          ).map(([id, lbl]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              onClick={() => onUpdateConfig({ betaAAMode: id })}
-                              className={`py-1 text-[10px] font-bold border cursor-pointer ${
-                                betaGfx.betaAAMode === id
-                                  ? 'bg-amber-400 text-[#090d14] border-amber-300'
-                                  : 'text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                          Anisotropy
-                        </span>
-                        <div className="flex gap-1">
-                          {([8, 16] as const).map((af) => (
-                            <button
-                              key={af}
-                              type="button"
-                              onClick={() => onUpdateConfig({ betaAniso: af })}
-                              className={`px-3 py-1 text-[10px] font-bold border cursor-pointer ${
-                                betaGfx.betaAniso === af
-                                  ? 'bg-emerald-400 text-[#04130d] border-emerald-300'
-                                  : 'text-slate-300 border-white/15 hover:border-white/40'
-                              }`}
-                            >
-                              {af}x
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
 
               {/* Environmental VFX */}
               <div className="grid grid-cols-2 gap-2.5 text-xs">
