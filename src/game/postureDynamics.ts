@@ -278,7 +278,7 @@ export function computeProPosture(inp: ProPostureInput, out: ProPosturePose = cr
     out.hipLZ = -0.72; out.kneeLZ = -0.96;
     out.hipLX = 0.14; out.hipRX = -0.14;
     out.kneeLX = 0; out.kneeRX = 0; out.bootLX = 0; out.bootRX = 0; out.bootLZ = -0.22; out.bootRZ = -0.22;
-  } else if (inp.isCh && inp.chargeT > 0.08 && beta) {
+  } else if (false /* no charge windup while holding */ && beta) {
     // Active windup / backswing before kick contact: plant left foot firmly, draw kicking right leg back!
     const w = clamp(inp.chargeT / 0.65, 0, 1);
     const powerScale = inp.kickStyle === 'POWER' ? 1.12 : inp.kickStyle === 'CHIP' ? 0.75 : 1.0;

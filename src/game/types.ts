@@ -276,7 +276,7 @@ export const C = {
     kdDur: 1.25,
     mash: 0.25,
   },
-  bl: { r: 9, gFric: 0.985, aDrag: 0.994, grav: 680, rGnd: 0.62, rPost: 0.78, magnus: 245, dOff: 18, dCtrl: 28 },
+  bl: { r: 9, gFric: 0.985, aDrag: 0.994, grav: 680, rGnd: 0.62, rPost: 0.78, magnus: 245, dOff: 14, dCtrl: 19 },
   ct: {
     chRate: 1.7,
     minF: 360,
@@ -286,7 +286,7 @@ export const C = {
     cone: 0.62,
     leadExtra: 30,
     chZ: 345,
-    ftR: 46,
+    ftR: 26,
     swInt: 0.08,
     swHyst: 16,
     bufDur: 0.16,
@@ -382,9 +382,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   renderScale: 1.0,
   prt: true,
   trl: true,
-  ring: true,
+  ring: false,
   allN: false,
-  passGuide: true,
+  passGuide: false,
   vol: 0.55,
   mute: false,
   crowdEnabled: true,
@@ -422,8 +422,8 @@ export const DEFAULT_CONFIG: GameConfig = {
   betaSiMotionMatch: true,
   betaSiIK: true,
   betaSiTouchRollTouch: true,
-  markerOpacity: 0.68,
-  trailOpacity: 0.22,
+  markerOpacity: 0,
+  trailOpacity: 0,
 };
 
 /**

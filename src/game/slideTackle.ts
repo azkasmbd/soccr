@@ -436,7 +436,7 @@ export function stepSlideTacklePhysics(
     st.skidEmitAccumS += safeDt;
     if (st.skidEmitAccumS >= 0.032) {
       st.skidEmitAccumS = 0;
-      emitSkid = st.currentSpeedMs > 0.7;
+      emitSkid = st.currentSpeedMs > 1.05;
     }
     st.particleEmitAccumS += safeDt;
     const pInterval = st.surface === 'dry_grass' ? 0.042 : 0.032;
@@ -477,7 +477,7 @@ export function stepSlideTacklePhysics(
       st.skidEmitAccumS += safeDt;
       if (st.skidEmitAccumS >= 0.048) {
         st.skidEmitAccumS = 0;
-        emitSkid = true;
+        emitSkid = false;
       }
       st.particleEmitAccumS += safeDt;
       if (st.particleEmitAccumS >= 0.055) {

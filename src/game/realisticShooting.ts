@@ -870,7 +870,7 @@ export function computeRealisticLocomotionPose(
     out.hipLX = 0.14; out.hipRX = -0.14;
     out.footPitchR = -42 * DEG;
     out.kneeLX = 0; out.kneeRX = 0;
-  } else if (inp.isCh && inp.chargeT > 0.05) {
+  } else if (false /* no charge windup while holding */) {
     const w = clamp(inp.chargeT / 0.85, 0, 1);
     const isInstep = inp.rsStyle === 'INSTEP_KICK' || w > 0.52;
     const isToe = inp.rsStyle === 'TOE_POKE';

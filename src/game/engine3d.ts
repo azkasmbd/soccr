@@ -1293,7 +1293,7 @@ export class ApexPitchEngine {
     this.passRing.rotation.x = -Math.PI / 2;
     this.passRing.position.y = 0.06;
     this.passRing.frustumCulled = false;
-    this.passRing.visible = (false) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
+    this.passRing.visible = false;
     this.scene.add(this.passRing);
 
     this.bounceRing = new THREE.Mesh(
@@ -1303,7 +1303,7 @@ export class ApexPitchEngine {
     this.bounceRing.rotation.x = -Math.PI / 2;
     this.bounceRing.position.y = 0.055;
     this.bounceRing.frustumCulled = false;
-    this.bounceRing.visible = (false) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
+    this.bounceRing.visible = false;
     this.scene.add(this.bounceRing);
 
     this.targetRing = new THREE.Mesh(
@@ -2968,13 +2968,13 @@ export class ApexPitchEngine {
       ballX: this.bl.x,
       ballY: this.bl.y,
       hasBall: hasGuideBall,
-      maxReachPx: hasGuideBall ? C.bl.dCtrl + 36 : C.bl.dCtrl + 42,
+      maxReachPx: hasGuideBall ? C.bl.dCtrl : C.bl.dCtrl,
     })) return;
     const isVolley =
       !hasGuideBall &&
       this.bl.dt !== shooter.id &&
       shooter.noT <= 0 &&
-      dB < C.bl.dCtrl + 32 &&
+      dB < C.bl.dCtrl &&
       this.bl.z >= C.ct.vMin &&
       this.bl.z <= C.ct.vMax &&
       this.bl.pCd <= 0;
@@ -3044,7 +3044,7 @@ export class ApexPitchEngine {
     this.pGuideTarget.x = tr.endX;
     this.pGuideTarget.y = tr.endY;
     this.pGuideTarget.z = tr.endZ;
-    this.pGuideTarget.active = true;
+    this.pGuideTarget.active = false;
     this.pGuideTarget.driven = best.type === 'TOE_POKE' || best.type === 'STRAIGHT_LASER';
     this.pGuideTarget.sweetCurve = best.type === 'FINESSE' || best.type === 'TRIVELA';
     this.pGuideTarget.hasBounce = tr.hasBounce;
@@ -3470,16 +3470,16 @@ export class ApexPitchEngine {
       ownerId: this.bl.ow, playerId: p.id,
       playerX: p.x, playerY: p.y, playerFacRad: p.fac,
       ballX: this.bl.x, ballY: this.bl.y,
-      maxReachPx: C.bl.dCtrl + 22, requireInFront: true,
+      maxReachPx: C.bl.dCtrl, requireInFront: true,
     }) && canShootBallFromPosition({
       playerX: p.x, playerY: p.y, playerFacRad: p.fac,
-      ballX: this.bl.x, ballY: this.bl.y, hasBall: true, maxReachPx: C.bl.dCtrl + 22,
+      ballX: this.bl.x, ballY: this.bl.y, hasBall: true, maxReachPx: C.bl.dCtrl,
     });
     const canPassOwned = canPlayerKickOwnedBall({
       ownerId: this.bl.ow, playerId: p.id,
       playerX: p.x, playerY: p.y, playerFacRad: p.fac,
       ballX: this.bl.x, ballY: this.bl.y,
-      maxReachPx: C.bl.dCtrl + 28,
+      maxReachPx: C.bl.dCtrl,
     });
     const canLobThroughOwned = canPassOwned && fwdBallPx >= -6;
     const canVol = false;
@@ -3972,7 +3972,7 @@ export class ApexPitchEngine {
       ownerId: this.bl.ow, playerId: p.id,
       playerX: p.x, playerY: p.y, playerFacRad: p.fac,
       ballX: this.bl.x, ballY: this.bl.y,
-      maxReachPx: C.bl.dCtrl + 26, requireInFront: true, isSetPiece,
+      maxReachPx: C.bl.dCtrl, requireInFront: true, isSetPiece,
     })) {
       return;
     }
@@ -4139,7 +4139,7 @@ export class ApexPitchEngine {
       ownerId: this.bl.ow, playerId: p.id,
       playerX: p.x, playerY: p.y, playerFacRad: p.fac,
       ballX: this.bl.x, ballY: this.bl.y,
-      maxReachPx: C.bl.dCtrl + 30, isSetPiece,
+      maxReachPx: C.bl.dCtrl, isSetPiece,
     })) {
       return;
     }
@@ -5832,10 +5832,10 @@ export class ApexPitchEngine {
         return;
       }
 
-      if (d > C.bl.dCtrl + 14) continue;
+      if (d > C.bl.dCtrl) continue;
       const bs = Math.hypot(this.bl.vx, this.bl.vy);
       if (rM >= -0.15 && rM < 0.85 && this.bl.pCd <= 0) {
-        if (this.bl.ow < 0 && d <= C.bl.dCtrl + 5) { this.onReceiveBall(p); return; }
+        if (this.bl.ow < 0 && d <= C.bl.dCtrl) { this.onReceiveBall(p); return; }
         else if (this.bl.ow >= 0 && this.bl.ow !== p.id && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 && this.pl[this.bl.ow].feintT <= 0 && this.pl[this.bl.ow].activeSkill === 'NONE') {
           const car = this.pl[this.bl.ow];
           const dCar = Math.hypot(car.x - p.x, car.y - p.y);
@@ -5873,7 +5873,7 @@ export class ApexPitchEngine {
             return;
           }
         }
-      } else if (rM >= 0.85 && rM < 1.15 && d <= C.bl.dCtrl + 2 && this.bl.ow < 0 && this.bl.pCd <= 0) {
+      } else if (rM >= 0.85 && rM < 1.15 && d <= C.bl.dCtrl && this.bl.ow < 0 && this.bl.pCd <= 0) {
         const nx = d > 0.1 ? dx / d : Math.cos(p.fac);
         const ny = d > 0.1 ? dy / d : Math.sin(p.fac);
         if (bs > 360 && this.bl.ltT !== p.tm) {
@@ -7234,10 +7234,28 @@ export class ApexPitchEngine {
       if (p.z < 0) { p.z = 0; p.vz = -p.vz * 0.35; p.vx *= 0.6; p.vy *= 0.6; }
       p.r += p.vr * dt;
     }
+    // [PACK_ACTIVE_SKIDS_V4] Render hanya bekas slide aktif; 0 bekas palsu di (0,0,0)
+    let _activeSkids = 0;
     for (let i = 0; i < this.MAX_SKIDS; i++) {
-      const sk = this.skids[i]; if (!sk.a) continue;
-      sk.l -= dt;
-      if (sk.l <= 0) sk.a = 0;
+      const s = this.skids[i];
+      if (s.a <= 0) continue;
+      s.l -= dt;
+      if (s.l <= 0) { s.a = 0; continue; }
+      const fade = clamp(s.l / Math.max(0.1, s.ml), 0, 1);
+      this._v.set(wx(s.x), 0.014, wz(s.y));
+      this._q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -s.ang);
+      this._sc.set(s.sx * (0.85 + 0.15 * fade), 1, s.sz);
+      this._m4.compose(this._v, this._q, this._sc);
+      this.skidMesh.setMatrixAt(_activeSkids, this._m4);
+      this._cl.setHex(s.c);
+      this.skidMesh.setColorAt(_activeSkids, this._cl);
+      _activeSkids++;
+    }
+    this.skidMesh.count = _activeSkids;
+    this.skidMesh.visible = _activeSkids > 0;
+    if (_activeSkids > 0) {
+      this.skidMesh.instanceMatrix.needsUpdate = true;
+      if (this.skidMesh.instanceColor) this.skidMesh.instanceColor.needsUpdate = true;
     }
     for (let i = 0; i < this.pops.length; i++) {
       const f = this.pops[i]; if (!f.a) continue;
@@ -7878,6 +7896,15 @@ export class ApexPitchEngine {
   }
 
   private render3D(al: number): void {
+    // [FIX_SKIDS_AND_MARKERS_V4] Sembunyikan total ring/marka bola + sinkronisasi jaring
+    this.passRing.visible = false;
+    this.passArcDots.visible = false;
+    this.bounceRing.visible = false;
+    this.targetRing.visible = false;
+    this.aimDropLine.visible = false;
+    this.spDots.visible = false;
+    this.pGuideTarget.active = false;
+
     // [DISABLE_GROUND_PASS_MARKERS_V3] Sembunyikan garis lurus & marka ground/driven pass
     this.aimDropLine.visible = false;
     this.passArcDots.visible = false;
@@ -8020,7 +8047,7 @@ export class ApexPitchEngine {
         const o2 = rB2 + 8 + i * this.RSTR;
         const sr = this.rBuf[o1 + 4];
         if (sr >= 100) {
-          rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = rg.chevMesh.visible = false;
+          rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = false;
           if (np.vis) { np.el.style.display = 'none'; np.vis = false; }
           this.radarDots[i].off = true;
           continue;
@@ -8062,7 +8089,7 @@ export class ApexPitchEngine {
         standTackleT = packed - svCode * 10;
       } else {
         if (p.off) {
-          rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = rg.chevMesh.visible = false;
+          rg.root.visible = rg.shadowMesh.visible = rg.ringMesh.visible = false;
           if (np.vis) { np.el.style.display = 'none'; np.vis = false; }
           this.radarDots[i].off = true;
           continue;
@@ -8215,7 +8242,7 @@ export class ApexPitchEngine {
       rd.x = px; rd.y = py; rd.tm = p.tm as 0 | 1; rd.isGk = p.ix === 0; rd.off = false; rd.controlledSlot = cS;
 
       const showRing = cS >= 0 && this.cfg.ring;
-      rg.ringMesh.visible = rg.chevMesh.visible = showRing;
+      rg.ringMesh.visible = false;
       if (showRing) {
         rg.ringMat.color.setHex(SLOT_COLORS_HEX[cS]);
         rg.ringMesh.position.set(rx, 0.04, rz);
@@ -8322,7 +8349,7 @@ export class ApexPitchEngine {
     if (!stShown && this.stBar) this.stBar.style.display = 'none';
 
     // Incoming pass landing ring (shrinks smoothly toward touchdown time on lofted passes)
-    this.passRing.visible = (!isR && this.M.pL.a && this.bl.ow < 0) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
+    this.passRing.visible = false;
     if (this.passRing.visible) {
       const L = this.M.pL;
       this.passRing.position.set(wx(L.tx), 0.06, wz(L.ty));
@@ -8342,8 +8369,8 @@ export class ApexPitchEngine {
     // Shot-aim arc & target ring (ONLY visible while actively aiming/charging a kick!)
     const pg = this.pGuideTarget;
     const pgShow = !isR && pg.active;
-    this.targetRing.visible = pgShow;
-    this.bounceRing.visible = (pgShow && pg.hasBounce && pg.reason !== 'bounce') && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
+    this.targetRing.visible = false;
+    this.bounceRing.visible = false;
     if (pgShow) {
       const aimColor = pg.sweetCurve ? 0x22d3ee : pg.charge > 0.78 ? 0xef4444 : pg.charge > 0.45 ? 0xf59e0b : 0x34d399;
       const gx = wx(pg.x);
@@ -8495,7 +8522,7 @@ export class ApexPitchEngine {
           this.targetRing.position.set(sx, 0.08, sz);
           this.targetRing.scale.set(1, 1, 1);
           (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(spCol);
-          this.targetRing.visible = true;
+          this.targetRing.visible = false;
           if (endZ > 6) {
             this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
             this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(endZ) + 0.16); this.aimDropPos[5] = sz;
@@ -8560,7 +8587,7 @@ export class ApexPitchEngine {
         this.targetRing.position.set(sx, 0.08, sz);
         this.targetRing.scale.set(pulse, pulse, 1);
         (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimCol);
-        this.targetRing.visible = true;
+        this.targetRing.visible = false;
         if (tr.endZ > 6) {
           this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
           this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(tr.endZ) + 0.16); this.aimDropPos[5] = sz;
@@ -8623,7 +8650,7 @@ export class ApexPitchEngine {
           this.targetRing.position.set(sx, 0.08, sz);
           this.targetRing.scale.set(1, 1, 1);
           (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
-          this.targetRing.visible = !this.passRing.visible;
+          this.targetRing.visible = false;
           if (this.bl.z > 6) {
             this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
             this.aimDropPos[3] = wx(this.bl.x); this.aimDropPos[4] = Math.max(0.18, wy(this.bl.z)); this.aimDropPos[5] = wz(this.bl.y);

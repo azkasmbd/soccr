@@ -132,9 +132,9 @@ export class GoalNetCloth {
     this.gh = gh;
     this.gd = gd;
 
-    const C_W = 18;
-    const C_H = 9;
-    const C_D = 7;
+    const C_W = 32;
+    const C_H = 16;
+    const C_D = 12;
 
     const specs = [
       { cols: C_W, rows: C_H }, // 0: Back  (u = z, v = y)
@@ -239,16 +239,16 @@ export class GoalNetCloth {
         for (let iu = 0; iu < nx; iu++) {
           const id = iv * nx + iu;
           // Structural constraints
-          if (iu + 1 < nx) addC(id, id + 1, 0.84);
-          if (iv + 1 < ny) addC(id, id + nx, 0.84);
+          if (iu + 1 < nx) addC(id, id + 1, 0.72);
+          if (iv + 1 < ny) addC(id, id + nx, 0.72);
           // Shear constraints
           if (iu + 1 < nx && iv + 1 < ny) {
-            addC(id, id + nx + 1, 0.65);
-            addC(id + 1, id + nx, 0.65);
+            addC(id, id + nx + 1, 0.45);
+            addC(id + 1, id + nx, 0.45);
           }
           // 2-hop bend constraints for smooth realistic folds instead of sharp zigzags
-          if (iu + 2 < nx) addC(id, id + 2, 0.34);
-          if (iv + 2 < ny) addC(id, id + nx * 2, 0.34);
+          if (iu + 2 < nx) addC(id, id + 2, 0.22);
+          if (iv + 2 < ny) addC(id, id + nx * 2, 0.22);
         }
       }
 
@@ -353,7 +353,7 @@ export class GoalNetCloth {
 
     if (ballNear) {
       this.asleep = false;
-      this.energyTimer = 2.4;
+      this.energyTimer = 3.2;
     } else if (this.energyTimer > 0) {
       this.energyTimer -= dt;
     }
@@ -398,7 +398,7 @@ export class GoalNetCloth {
     const bSpd = Math.max(curSpd, swpSpd);
     const windAmp = breezeActive ? 0.55 : 0.07;
     const gravY = -6.4;
-    const damping = 0.955;
+    const damping = 0.964;
     const dt2 = dt * dt;
 
     // Swept ball segment (prevBall -> curBall) prevents high-velocity shots from tunneling past net cloth vertices
@@ -472,8 +472,8 @@ export class GoalNetCloth {
       }
 
       const disp = Math.hypot(nx - this.rest[o], ny - this.rest[o + 1], nz - this.rest[o + 2]);
-      if (disp > 1.08) {
-        const k = 1.08 / disp;
+      if (disp > 1.38) {
+        const k = 1.38 / disp;
         nx = this.rest[o] + (nx - this.rest[o]) * k;
         ny = this.rest[o + 1] + (ny - this.rest[o + 1]) * k;
         nz = this.rest[o + 2] + (nz - this.rest[o + 2]) * k;
@@ -486,7 +486,7 @@ export class GoalNetCloth {
     }
 
     // 2. PBD Structural, Shear & Bend Constraints + Seam Stitching (4 iterations for smooth waves)
-    for (let it = 0; it < 4; it++) {
+    for (let it = 0; it < 6; it++) {
       for (let ci = 0; ci < this.constraints.length; ci++) {
         const c = this.constraints[ci];
         const oa = c.a * 3;

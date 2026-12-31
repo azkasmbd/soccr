@@ -194,8 +194,8 @@ export interface ZeroLagTickOutput {
 
 export const BALL_MASS_KG = 0.43;
 export const PRED_BALL_HORIZON_S = 0.14;
-export const PURSUIT_START_DIST_M = 1.15;
-export const CHASE_RELEASE_DIST_M = 4.80;
+export const PURSUIT_START_DIST_M = 0.88;
+export const CHASE_RELEASE_DIST_M = 1.95;
 export const DEFAULT_REACH_RADIUS_M = 1.18;
 export const CONTACT_COOLDOWN_S = 0.14;
 export const CONTACT_COOLDOWN_SPRINT_S = CONTACT_COOLDOWN_S;

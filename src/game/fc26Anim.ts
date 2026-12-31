@@ -498,17 +498,15 @@ export function evaluateFC26KickWarp(
     return false;
   }
 
+  // [CHARGE_WAIT_THEN_KICK_ON_RELEASE_V4] Selama tombol ditahan, jangan ancang-ancang; isi bar saja!
   if (isCharging) {
-    if (!ks.wasCharging) {
-      ks.active = true; ks.plantEmitted = false; ks.emitTurfPending = false;
-      ks.microHoldT = 0; ks.kickElapsed = 0; ks.brakeTimeLeft = 0;
-      ks.latchedPower = Math.max(0.08, chargeT);
-    }
-    ks.wasCharging = true; ks.style = style;
-    ks.latchedPower = clamp(Math.max(chargeT, ks.latchedPower * 0.985), 0.08, 1.0);
+    ks.wasCharging = true; ks.style = style || ks.style;
+    ks.latchedPower = clamp(Math.max(0.08, chargeT), 0.08, 1.0);
     ks.warpedBallX = clamp(ballLocalX, 0.16, 0.78);
     ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
-    ks.warpedBallZ = clamp(ballLocalZ, -0.22, 0.34);
+    ks.warpedBallZ = clamp(ballLocalZ, -0.26, 0.34);
+    ks.active = false;
+    return false;
   } else if (ks.wasCharging && kA <= 0.08) {
     // Shot or pass charge canceled: exit kick pose immediately with zero phantom follow-through or brake lock
     resetKickState(ks);
@@ -523,7 +521,7 @@ export function evaluateFC26KickWarp(
     ks.microHoldTotal = pwRel > 0.70 ? 0.02 + ((pwRel - 0.70) / 0.30) * 0.02 : 0;
     ks.microHoldT = ks.microHoldTotal;
     ks.kickElapsed = 0;
-    ks.kickTotalDur = 0.29 + pwRel * 0.21;
+    ks.kickTotalDur = 0.34 + pwRel * 0.20;
     ks.brakeTotal = pwRel > 0.35 ? 0.10 + (pwRel - 0.35) * 0.44 : 0;
     ks.brakeTimeLeft = 0;
     ks.peakHipRX = ks.style === 'INSIDE_FOOT' || ks.style === 'FINESSE' ? -0.24 * pwRel : ks.style === 'OUTSIDE_FOOT' ? 0.16 * pwRel : -0.05;
@@ -551,9 +549,10 @@ export function evaluateFC26KickWarp(
   else if (isHeel) { contactPitch = 22 * DEG; }
   else if (isKnuckle) { contactPitch = -(0.34 + 0.11 * pw); }
 
-  const plantWidthM = isTrivela ? 0.28 + 0.08 * pw : 0.22 + 0.10 * pw;
+  const plantSideSign = ballLocalZ < -0.05 ? 1 : -1;
+  const plantWidthM = (isTrivela ? 0.30 + 0.08 * pw : 0.24 + 0.10 * pw) * plantSideSign;
   const plantX = clamp(ks.warpedBallX - (0.06 + 0.09 * pw), -0.26, 0.38);
-  const plantZ = clamp(ks.warpedBallZ - plantWidthM, -0.48, -0.14);
+  const plantZ = clamp(ks.warpedBallZ + plantWidthM, -0.48, 0.42);
 
   const targetLeanPitch = isChip
     ? 0.03
@@ -562,7 +561,7 @@ export function evaluateFC26KickWarp(
       : pw < 0.42
         ? 0.05 + pw * 0.10
         : 0.16 + 0.12 * ((pw - 0.42) / 0.43);
-  const targetLeanRoll = isFinesse ? -0.22 * pw : isTrivela ? -0.26 * pw : -(0.08 + 0.12 * pw);
+  const targetLeanRoll = (isFinesse ? 0.26 : isTrivela ? 0.30 : 0.20) * pw * plantSideSign;
 
   const targetComDrop = isCharging || ks.microHoldT > 0 || ks.kickElapsed < 0.14
     ? 0.04 + 0.04 * pw
@@ -612,7 +611,7 @@ export function evaluateFC26KickWarp(
     ks.headPitchVal = expLerp(ks.headPitchVal, -0.40, 24, dt);
   } else if (ks.kickElapsed < ks.kickTotalDur) {
     ks.kickElapsed += dt;
-    const whipDur = 0.13 - pw * 0.02;
+    const whipDur = 0.16 - pw * 0.02;
     const tTotal = clamp(ks.kickElapsed / Math.max(0.1, ks.kickTotalDur), 0, 1);
     const hipYNow = baseHipY - ks.comDropVal;
     const cX = isHeel ? clamp(ks.warpedBallX - 0.18, -0.34, 0.16) : clamp(ks.warpedBallX, 0.18, 0.74);
@@ -626,20 +625,21 @@ export function evaluateFC26KickWarp(
 
     if (ks.kickElapsed <= whipDur) {
       const u = clamp(ks.kickElapsed / whipDur, 0, 1);
-      const uPelvis = smooth01(u / 0.58);
-      const uThigh = smooth01((u - 0.14) / 0.66);
-      const uKnee = smooth01((u - 0.30) / 0.70);
-      ks.pelvisYawVal = ks.peakPelvisYaw + (0.28 + 0.12 * pw - ks.peakPelvisYaw) * uPelvis;
-      ks.spineYawVal = ks.peakSpineYaw + (0.26 * pw - ks.peakSpineYaw) * smooth01((u - 0.10) / 0.90);
-      out.hipRX = ks.peakHipRX * (1 - uThigh) + contactIK.hipX * uThigh;
-      out.hipRZ = ks.peakHipRZ * (1 - uThigh) + contactIK.hipZ * uThigh;
-      out.kneeRZ = ks.peakKneeRZ * (1 - uKnee) + contactIK.kneeZ * uKnee;
-      out.bootRX = contactRoll * uKnee; out.bootRY = contactYaw * uKnee;
-      out.bootRZ = contactPitch * (0.6 + 0.4 * uKnee);
-      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.64 + 0.21 * pw, 20, dt);
-      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, targetLeanPitch, 16, dt);
-      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll, 16, dt);
-      ks.headPitchVal = expLerp(ks.headPitchVal, -0.40, 26, dt);
+      const cockPhase = clamp(u / 0.36, 0, 1);
+      const swingPhase = smooth01(clamp((u - 0.30) / 0.70, 0, 1));
+      const cockHipZ = -(0.28 + 0.42 * pw) * Math.sin(cockPhase * Math.PI * 0.5);
+      const cockKneeZ = -(0.46 + 0.62 * pw) * Math.sin(cockPhase * Math.PI * 0.5);
+      ks.pelvisYawVal = (-0.18 * pw) * (1 - swingPhase) + (0.28 + 0.14 * pw) * swingPhase;
+      ks.spineYawVal = (-0.30 * pw) * (1 - swingPhase) + (0.28 * pw) * swingPhase;
+      out.hipRX = (isFinesse ? -0.24 * pw : -0.06) * (1 - swingPhase) + contactIK.hipX * swingPhase;
+      out.hipRZ = cockHipZ * (1 - swingPhase) + contactIK.hipZ * swingPhase;
+      out.kneeRZ = cockKneeZ * (1 - swingPhase) + contactIK.kneeZ * swingPhase;
+      out.bootRX = contactRoll * swingPhase; out.bootRY = contactYaw * swingPhase;
+      out.bootRZ = contactPitch * (0.45 + 0.55 * swingPhase);
+      ks.armSpreadLVal = expLerp(ks.armSpreadLVal, 0.64 + 0.22 * pw, 22, dt);
+      ks.torsoPitchVal = expLerp(ks.torsoPitchVal, targetLeanPitch, 18, dt);
+      ks.torsoRollVal = expLerp(ks.torsoRollVal, targetLeanRoll, 18, dt);
+      ks.headPitchVal = expLerp(ks.headPitchVal, -0.36, 24, dt);
       ks.headYawVal = expLerp(ks.headYawVal, clamp(-Math.atan2(cZ, Math.max(0.2, cX)), -0.6, 0.6), 24, dt);
     } else {
       const u = clamp((ks.kickElapsed - whipDur) / Math.max(0.08, ks.kickTotalDur - whipDur), 0, 1);
