@@ -103,6 +103,7 @@ function loadSavedState(): {
     mergedCfg.zoom = camNorm.zoomPct;
     mergedCfg.lerp = camNorm.smoothPct;
     mergedCfg.camPctV2 = true;
+    mergedCfg.betaSiPhysics = true;
     const radNorm = normalizeRadialControlsConfig(mergedCfg);
     mergedCfg.betaRadialControls = radNorm.betaRadialControls;
     mergedCfg.radialSensitivity = radNorm.radialSensitivity;
@@ -1252,6 +1253,8 @@ export default function App() {
         modal === 'none' && (
           <TouchControls
             isReplay={hud.isReplay}
+            userHasBall={Boolean(hud.userHasBall)}
+            isSetPiece={Boolean(hud.isSetPiece)}
             betaRadialControls={Boolean(cfg.betaRadialControls)}
             radialSensitivityPct={cfg.radialSensitivity}
             radialOpacityPct={cfg.radialOpacity}
