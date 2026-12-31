@@ -473,7 +473,9 @@ export default function App() {
     if (!mountRef.current || !overlayRef.current) return;
     document.body.dataset.state = 'title';
 
-    const engine = new ApexPitchEngine(
+    let engine: ApexPitchEngine;
+    try {
+      engine = new ApexPitchEngine(
       mountRef.current,
       overlayRef.current,
       { ...initialRef.current!.cfg },
@@ -513,6 +515,11 @@ export default function App() {
         },
       },
     );
+    } catch (err) {
+      console.error('[ApexPitchEngine init error]', err);
+      pushToast(`Engine 3D gagal init: ${err instanceof Error ? err.message : String(err)}`, 'err');
+      return;
+    }
     engineRef.current = engine;
 
     // Support ?autostart=1 for rapid verification / deep-link into Quick Match
