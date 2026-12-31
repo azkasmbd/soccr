@@ -1,8 +1,60 @@
 import * as THREE from 'three';
 import type { CornerFlagBody } from './cornerFlags';
-import { GoalNetCloth, createGoalNetTexture } from './netCloth';
+import { GoalNetCloth } from './netCloth';
 import { FW, FH, GD, GH, GW, PBH, PBT } from './physics';
 import { C, type ShadowQuality, type StadiumMood, type TextureDetail } from './types';
+function createGoalNetTexture(maxAniso: number): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, S, S);
+  const drawStrand = (x1: number, y1: number, x2: number, y2: number) => {
+    g.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+    g.lineWidth = 7.5;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
+    g.stroke();
+    g.strokeStyle = '#f8fafc';
+    g.lineWidth = 4.2;
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
+    g.stroke();
+  };
+  const half = S * 0.5;
+  drawStrand(0, half, half, 0);
+  drawStrand(half, 0, S, half);
+  drawStrand(0, half, half, S);
+  drawStrand(half, S, S, half);
+  drawStrand(-half, 0, 0, half);
+  drawStrand(S, half, S + half, S);
+  drawStrand(0, 0, half, -half);
+  drawStrand(half, S, S + half, 0);
+  g.fillStyle = '#ffffff';
+  for (const [kx, ky] of [
+    [half, 0],
+    [half, S],
+    [0, half],
+    [S, half],
+  ]) {
+    g.beginPath();
+    g.arc(kx, ky, 4.2, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAniso || 4));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+
 
 const WS = 0.04;
 const PBW = C.field.pbw;
