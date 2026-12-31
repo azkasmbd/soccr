@@ -256,8 +256,28 @@ export function MatchHud({
           )}
         </div>
 
-        {/* Top-Right Compact Controls (+ Real RTT only in ONLINE mode) */}
+        {/* Top-Right Compact Controls (+ Live FPS + Real RTT in ONLINE mode) */}
         <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {hud.mode !== 'DEMO' && (
+            <div
+              data-testid="hud-fps"
+              className="clip-tag bg-[#070d16]/88 border border-white/15 px-2 py-1.5 font-display text-xs sm:text-sm font-bold tabular-nums leading-none flex items-center gap-1"
+              title="Live Render Frame Rate"
+            >
+              <span
+                className={
+                  hud.fps >= 50
+                    ? 'text-emerald-400'
+                    : hud.fps >= 30
+                      ? 'text-amber-300'
+                      : 'text-rose-400'
+                }
+              >
+                {Math.max(0, Math.round(hud.fps || 0))}
+              </span>
+              <span className="text-[10px] text-slate-400 tracking-wider uppercase">FPS</span>
+            </div>
+          )}
           {hud.mode === 'ONLINE' && (
             <div className="clip-tag bg-[#070d16]/88 border border-emerald-400/40 px-2 sm:px-2.5 py-1.5 font-display text-xs sm:text-sm font-bold text-emerald-300 tabular-nums">
               {hud.ping > 0 ? `${hud.ping}ms` : 'SYNC'}
@@ -429,7 +449,7 @@ export function MatchHud({
                   ) : (
                     <>
                       {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through · {formatKey(p1Keys.shoot)} Shoot ·{' '}
-                      {formatKey(p1Keys.chip)} Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+                      {formatKey(p1Keys.chip)} Lob/Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
                       {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.shield)} Shield
                     </>
                   )}

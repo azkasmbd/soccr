@@ -4,6 +4,7 @@ interface NetConstraint {
   a: number;
   b: number;
   rest: number;
+  stiff: number;
 }
 
 interface NetPanel {
@@ -22,9 +23,75 @@ interface SeamPair {
 }
 
 /**
- * Lightweight Verlet Position-Based Dynamics cloth simulator for one 3D goal net.
- * Uses 4 seamlessly stitched panels (Back 12x6, Top 5x12, SideL 5x6, SideR 5x6)
- * with exact 1:1 edge vertex counts -> watertight corners, zero heap allocations per frame.
+ * Generates a crisp procedural braided diamond/hexagonal nylon net texture
+ * with alpha cutouts so goals render like woven match netting rather than flat wireframe.
+ */
+export function createGoalNetTexture(maxAniso: number): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, S, S);
+
+  // Outer soft cord halo + bright braided core
+  const drawStrand = (x1: number, y1: number, x2: number, y2: number) => {
+    g.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+    g.lineWidth = 7.5;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
+    g.stroke();
+
+    g.strokeStyle = '#f8fafc';
+    g.lineWidth = 4.2;
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
+    g.stroke();
+  };
+
+  // Seamless repeating diamond mesh cell (2x2 diagonal braid per tile)
+  const half = S * 0.5;
+  drawStrand(0, half, half, 0);
+  drawStrand(half, 0, S, half);
+  drawStrand(0, half, half, S);
+  drawStrand(half, S, S, half);
+
+  // Extra corner wraps for seamless tiling
+  drawStrand(-half, 0, 0, half);
+  drawStrand(S, half, S + half, S);
+  drawStrand(0, 0, half, -half);
+  drawStrand(half, S, S + half, 0);
+
+  // Woven knot highlights at intersections
+  g.fillStyle = '#ffffff';
+  for (const [kx, ky] of [
+    [half, 0],
+    [half, S],
+    [0, half],
+    [S, half],
+  ]) {
+    g.beginPath();
+    g.arc(kx, ky, 4.2, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAniso || 4));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Verlet Position-Based Dynamics cloth simulator for one 3D goal net.
+ * Uses 4 seamlessly stitched high-density panels (Back 18x9, Top 7x18, SideL 7x9, SideR 7x9)
+ * with structural, shear, and 2-hop bend constraints, swept ball-segment collision,
+ * dynamic surface normals, frustum culling, and zero heap allocations per frame.
  */
 export class GoalNetCloth {
   public readonly backMesh: THREE.Mesh;
@@ -65,11 +132,15 @@ export class GoalNetCloth {
     this.gh = gh;
     this.gd = gd;
 
+    const C_W = 18;
+    const C_H = 9;
+    const C_D = 7;
+
     const specs = [
-      { cols: 12, rows: 6 }, // 0: Back  (u = z, v = y)
-      { cols: 5, rows: 12 }, // 1: Top   (u = x, v = z)
-      { cols: 5, rows: 6 },  // 2: SideL (u = x, v = y, z = -gw/2)
-      { cols: 5, rows: 6 },  // 3: SideR (u = x, v = y, z = +gw/2)
+      { cols: C_W, rows: C_H }, // 0: Back  (u = z, v = y)
+      { cols: C_D, rows: C_W }, // 1: Top   (u = x, v = z)
+      { cols: C_D, rows: C_H }, // 2: SideL (u = x, v = y, z = -gw/2)
+      { cols: C_D, rows: C_H }, // 3: SideR (u = x, v = y, z = +gw/2)
     ];
 
     let total = 0;
@@ -86,10 +157,16 @@ export class GoalNetCloth {
     this.pinned = new Uint8Array(total);
 
     const halfW = gw * 0.5;
+    const midX = (this.frontX + this.backX) * 0.5;
+    const cullRadius = Math.hypot(gd * 0.5, gh * 0.5, halfW) + 1.35;
+    const cellM = 0.145; // physical nylon diamond cell size (~14.5 cm)
+
     const buildPanel = (
       pIdx: number,
       cols: number,
       rows: number,
+      uSpanM: number,
+      vSpanM: number,
       coordFn: (iu: number, iv: number) => [number, number, number],
       pinFn: (iu: number, iv: number) => boolean,
     ): NetPanel => {
@@ -119,8 +196,8 @@ export class GoalNetCloth {
           verts[localIdx * 3] = x;
           verts[localIdx * 3 + 1] = y;
           verts[localIdx * 3 + 2] = z;
-          uvs[localIdx * 2] = iu / cols;
-          uvs[localIdx * 2 + 1] = iv / rows;
+          uvs[localIdx * 2] = (iu / cols) * (uSpanM / cellM);
+          uvs[localIdx * 2 + 1] = (iv / rows) * (vSpanM / cellM);
         }
       }
 
@@ -140,31 +217,38 @@ export class GoalNetCloth {
       geo.setAttribute('position', posAttr);
       geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       geo.setIndex(indices);
-      geo.computeBoundingSphere();
+      geo.computeVertexNormals();
+      // Pre-expand bounding sphere to cover full inflated bulge range so frustum culling never clips early
+      geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(midX, gh * 0.5, 0), cullRadius);
 
       const mesh = new THREE.Mesh(geo, material);
-      mesh.frustumCulled = false;
+      mesh.frustumCulled = true;
       scene.add(mesh);
       this.meshes.push(mesh);
 
-      // Structural & shear distance constraints
-      const addC = (aLocal: number, bLocal: number) => {
+      const addC = (aLocal: number, bLocal: number, stiff: number) => {
         const ga = offset + aLocal;
         const gb = offset + bLocal;
         const dx = this.rest[gb * 3] - this.rest[ga * 3];
         const dy = this.rest[gb * 3 + 1] - this.rest[ga * 3 + 1];
         const dz = this.rest[gb * 3 + 2] - this.rest[ga * 3 + 2];
-        this.constraints.push({ a: ga, b: gb, rest: Math.hypot(dx, dy, dz) });
+        this.constraints.push({ a: ga, b: gb, rest: Math.hypot(dx, dy, dz), stiff });
       };
+
       for (let iv = 0; iv < ny; iv++) {
         for (let iu = 0; iu < nx; iu++) {
           const id = iv * nx + iu;
-          if (iu + 1 < nx) addC(id, id + 1);
-          if (iv + 1 < ny) addC(id, id + nx);
+          // Structural constraints
+          if (iu + 1 < nx) addC(id, id + 1, 0.84);
+          if (iv + 1 < ny) addC(id, id + nx, 0.84);
+          // Shear constraints
           if (iu + 1 < nx && iv + 1 < ny) {
-            addC(id, id + nx + 1);
-            addC(id + 1, id + nx);
+            addC(id, id + nx + 1, 0.65);
+            addC(id + 1, id + nx, 0.65);
           }
+          // 2-hop bend constraints for smooth realistic folds instead of sharp zigzags
+          if (iu + 2 < nx) addC(id, id + 2, 0.34);
+          if (iv + 2 < ny) addC(id, id + nx * 2, 0.34);
         }
       }
 
@@ -172,41 +256,41 @@ export class GoalNetCloth {
     };
 
     const pBack = buildPanel(
-      0, 12, 6,
-      (iu, iv) => [this.backX, (iv / 6) * gh, (iu / 12 - 0.5) * gw],
-      (iu, iv) => (iu === 0 || iu === 12) && (iv === 0 || iv === 6),
+      0, C_W, C_H, gw, gh,
+      (iu, iv) => [this.backX, (iv / C_H) * gh, (iu / C_W - 0.5) * gw],
+      (iu, iv) => ((iu === 0 || iu === C_W) && (iv === 0 || iv === C_H)) || (iv === 0 && iu % 3 === 0),
     );
     const pTop = buildPanel(
-      1, 5, 12,
-      (iu, iv) => [frontX + dOut * (iu / 5) * gd, gh, (iv / 12 - 0.5) * gw],
-      (iu, iv) => iu === 0 || (iu === 5 && (iv === 0 || iv === 12)),
+      1, C_D, C_W, gd, gw,
+      (iu, iv) => [frontX + dOut * (iu / C_D) * gd, gh, (iv / C_W - 0.5) * gw],
+      (iu, iv) => iu === 0 || (iu === C_D && (iv === 0 || iv === C_W)),
     );
     const pSideL = buildPanel(
-      2, 5, 6,
-      (iu, iv) => [frontX + dOut * (iu / 5) * gd, (iv / 6) * gh, -halfW],
-      (iu, iv) => iu === 0 || (iu === 5 && (iv === 0 || iv === 6)),
+      2, C_D, C_H, gd, gh,
+      (iu, iv) => [frontX + dOut * (iu / C_D) * gd, (iv / C_H) * gh, -halfW],
+      (iu, iv) => iu === 0 || (iu === C_D && (iv === 0 || iv === C_H)) || (iv === 0 && iu % 2 === 0),
     );
     const pSideR = buildPanel(
-      3, 5, 6,
-      (iu, iv) => [frontX + dOut * (iu / 5) * gd, (iv / 6) * gh, halfW],
-      (iu, iv) => iu === 0 || (iu === 5 && (iv === 0 || iv === 6)),
+      3, C_D, C_H, gd, gh,
+      (iu, iv) => [frontX + dOut * (iu / C_D) * gd, (iv / C_H) * gh, halfW],
+      (iu, iv) => iu === 0 || (iu === C_D && (iv === 0 || iv === C_H)) || (iv === 0 && iu % 2 === 0),
     );
     this.panels.push(pBack, pTop, pSideL, pSideR);
 
-    // Exact 1:1 seam stitching between panels
+    // Exact 1:1 seam stitching between adjacent panels
     const idxBack = (iz: number, iy: number) => pBack.offset + iy * pBack.nx + iz;
     const idxTop = (ix: number, iz: number) => pTop.offset + iz * pTop.nx + ix;
     const idxSideL = (ix: number, iy: number) => pSideL.offset + iy * pSideL.nx + ix;
     const idxSideR = (ix: number, iy: number) => pSideR.offset + iy * pSideR.nx + ix;
 
-    for (let iz = 0; iz <= 12; iz++) this.seams.push({ a: idxBack(iz, 6), b: idxTop(5, iz) });
-    for (let iy = 0; iy <= 6; iy++) {
-      this.seams.push({ a: idxBack(0, iy), b: idxSideL(5, iy) });
-      this.seams.push({ a: idxBack(12, iy), b: idxSideR(5, iy) });
+    for (let iz = 0; iz <= C_W; iz++) this.seams.push({ a: idxBack(iz, C_H), b: idxTop(C_D, iz) });
+    for (let iy = 0; iy <= C_H; iy++) {
+      this.seams.push({ a: idxBack(0, iy), b: idxSideL(C_D, iy) });
+      this.seams.push({ a: idxBack(C_W, iy), b: idxSideR(C_D, iy) });
     }
-    for (let ix = 0; ix <= 5; ix++) {
-      this.seams.push({ a: idxTop(ix, 0), b: idxSideL(ix, 6) });
-      this.seams.push({ a: idxTop(ix, 12), b: idxSideR(ix, 6) });
+    for (let ix = 0; ix <= C_D; ix++) {
+      this.seams.push({ a: idxTop(ix, 0), b: idxSideL(ix, C_H) });
+      this.seams.push({ a: idxTop(ix, C_W), b: idxSideR(ix, C_H) });
     }
 
     this.backMesh = pBack.mesh;
@@ -215,8 +299,8 @@ export class GoalNetCloth {
 
   public pulse(wx: number, wy: number, wz: number, dirX: number, strength: number): void {
     this.asleep = false;
-    this.energyTimer = Math.max(this.energyTimer, 1.8);
-    const radius = 1.9;
+    this.energyTimer = Math.max(this.energyTimer, 2.3);
+    const radius = 2.1;
     const r2 = radius * radius;
     for (let i = 0; i < this.count; i++) {
       if (this.pinned[i]) continue;
@@ -226,10 +310,10 @@ export class GoalNetCloth {
       const dz = this.pos[o + 2] - wz;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 < r2) {
-        const w = (1 - Math.sqrt(d2) / radius) * strength * 0.045;
+        const w = (1 - Math.sqrt(d2) / radius) * strength * 0.052;
         this.prev[o] -= dirX * w;
-        this.prev[o + 1] -= w * 0.12;
-        this.prev[o + 2] -= dz * w * 0.25;
+        this.prev[o + 1] -= w * 0.16;
+        this.prev[o + 2] -= dz * w * 0.28;
       }
     }
   }
@@ -244,27 +328,35 @@ export class GoalNetCloth {
     ballVy: number,
     ballVz: number,
     ballR: number,
+    prevBallX = ballX,
+    prevBallY = ballY,
+    prevBallZ = ballZ,
   ): void {
     const dt = Math.min(0.033, Math.max(0.001, dtRaw));
 
-    // Check if ball is near or hitting this goal net
-    const minX = Math.min(this.frontX, this.backX) - 0.65;
-    const maxX = Math.max(this.frontX, this.backX) + 0.65;
+    const segMinX = Math.min(ballX, prevBallX);
+    const segMaxX = Math.max(ballX, prevBallX);
+    const segMinZ = Math.min(ballZ, prevBallZ);
+    const segMaxZ = Math.max(ballZ, prevBallZ);
+    const segMinY = Math.min(ballY, prevBallY);
+
+    const minX = Math.min(this.frontX, this.backX) - 0.72;
+    const maxX = Math.max(this.frontX, this.backX) + 0.72;
     const halfW = this.gw * 0.5;
     const ballNear =
-      ballX >= minX &&
-      ballX <= maxX &&
-      ballY <= this.gh + 0.6 &&
-      Math.abs(ballZ) <= halfW + 0.6;
+      segMaxX >= minX &&
+      segMinX <= maxX &&
+      segMinY <= this.gh + 0.68 &&
+      segMaxZ >= -(halfW + 0.68) &&
+      segMinZ <= halfW + 0.68;
 
     if (ballNear) {
       this.asleep = false;
-      this.energyTimer = 2.0;
+      this.energyTimer = 2.4;
     } else if (this.energyTimer > 0) {
       this.energyTimer -= dt;
     }
 
-    // Put settled nets to sleep when ball is far away and breeze energy has decayed (0 GPU uploads during midfield play)
     if (!ballNear && this.energyTimer <= 0) {
       if (this.asleep) return;
       let maxDeltaSq = 0;
@@ -276,7 +368,7 @@ export class GoalNetCloth {
         const dSq = dx * dx + dy * dy + dz * dz;
         if (dSq > maxDeltaSq) maxDeltaSq = dSq;
       }
-      if (maxDeltaSq < 0.00015) {
+      if (maxDeltaSq < 0.00018) {
         this.pos.set(this.rest);
         this.prev.set(this.rest);
         for (let pIdx = 0; pIdx < this.panels.length; pIdx++) {
@@ -285,6 +377,7 @@ export class GoalNetCloth {
           const srcStart = p.offset * 3;
           arr.set(this.pos.subarray(srcStart, srcStart + arr.length), 0);
           p.posAttr.needsUpdate = true;
+          p.mesh.geometry.computeVertexNormals();
         }
         this.asleep = true;
         return;
@@ -293,12 +386,20 @@ export class GoalNetCloth {
 
     const breezeActive = !this.asleep && this.energyTimer > 0;
     const bSpd = Math.hypot(ballVx, ballVy, ballVz);
-    const windAmp = breezeActive ? 0.55 : 0.04;
-    const gravY = -5.2; // light realistic nylon net drape
-    const damping = 0.945;
+    const windAmp = breezeActive ? 0.42 : 0.04;
+    const gravY = -6.4;
+    const damping = 0.955;
     const dt2 = dt * dt;
 
-    // 1. Verlet Integration
+    // Swept ball segment (prevBall -> curBall) prevents high-velocity shots from tunneling past net cloth vertices
+    const segDx = ballX - prevBallX;
+    const segDy = ballY - prevBallY;
+    const segDz = ballZ - prevBallZ;
+    const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz;
+    const effR = ballR + 0.62;
+    const effR2 = effR * effR;
+
+    // 1. Verlet Integration + Swept Ball-Segment Collision
     for (let i = 0; i < this.count; i++) {
       const o = i * 3;
       if (this.pinned[i]) {
@@ -321,40 +422,47 @@ export class GoalNetCloth {
       this.prev[o + 1] = py;
       this.prev[o + 2] = pz;
 
-      // Gentle restoring tension toward rest shape so cloth holds authentic box-net tension
+      // Softer elastic suspension toward frame + natural downward cloth drape
       const rx = this.rest[o] - px;
       const ry = this.rest[o + 1] - py;
       const rz = this.rest[o + 2] - pz;
-      const wx = Math.sin(t * 2.1 + pz * 0.9 + py * 0.6) * windAmp * this.dOut;
-      const wz = Math.cos(t * 1.7 + px * 1.1) * windAmp * 0.35;
+      const wx = Math.sin(t * 2.3 + pz * 1.15 + py * 0.8) * windAmp * this.dOut;
+      const wz = Math.cos(t * 1.9 + px * 1.25 + py * 0.4) * windAmp * 0.35;
 
-      let nx = px + vx + (wx + rx * 14.0) * dt2;
-      let ny = py + vy + (gravY * 0.25 + ry * 16.0) * dt2;
-      let nz = pz + vz + (wz + rz * 14.0) * dt2;
+      let nx = px + vx + (wx + rx * 6.5) * dt2;
+      let ny = py + vy + (gravY * 0.22 + ry * 8.0) * dt2;
+      let nz = pz + vz + (wz + rz * 6.5) * dt2;
 
-      // 2. 3D Ball-vs-Net impulse bulge right at exact impact spot
-      if (ballNear && bSpd > 0.4) {
-        const dx = nx - ballX;
-        const dy = ny - ballY;
-        const dz = nz - ballZ;
-        const d = Math.hypot(dx, dy, dz);
-        const effR = ballR + 0.58;
-        if (d < effR) {
+      if (ballNear && bSpd > 0.35) {
+        let proj = 1.0;
+        if (segLenSq > 1e-6) {
+          proj = ((nx - prevBallX) * segDx + (ny - prevBallY) * segDy + (nz - prevBallZ) * segDz) / segLenSq;
+          if (proj < 0) proj = 0;
+          else if (proj > 1) proj = 1;
+        }
+        const cx = prevBallX + segDx * proj;
+        const cy = prevBallY + segDy * proj;
+        const cz = prevBallZ + segDz * proj;
+        const dx = nx - cx;
+        const dy = ny - cy;
+        const dz = nz - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < effR2) {
+          const d = Math.sqrt(d2);
           const w = 1 - d / effR;
-          const push = w * w * Math.min(0.42, bSpd * dt * 1.45);
+          const push = w * w * Math.min(0.48, bSpd * dt * 1.55);
           const bxN = ballVx / bSpd;
           const byN = ballVy / bSpd;
           const bzN = ballVz / bSpd;
-          nx += bxN * push + (d > 0.01 ? (dx / d) * w * 0.08 : 0);
-          ny += byN * push * 0.65;
-          nz += bzN * push + (d > 0.01 ? (dz / d) * w * 0.08 : 0);
+          nx += bxN * push + (d > 0.01 ? (dx / d) * w * 0.11 : 0);
+          ny += byN * push * 0.7;
+          nz += bzN * push + (d > 0.01 ? (dz / d) * w * 0.11 : 0);
         }
       }
 
-      // Clamp displacement & keep hem cleanly above grass
       const disp = Math.hypot(nx - this.rest[o], ny - this.rest[o + 1], nz - this.rest[o + 2]);
-      if (disp > 0.92) {
-        const k = 0.92 / disp;
+      if (disp > 1.08) {
+        const k = 1.08 / disp;
         nx = this.rest[o] + (nx - this.rest[o]) * k;
         ny = this.rest[o + 1] + (ny - this.rest[o + 1]) * k;
         nz = this.rest[o + 2] + (nz - this.rest[o + 2]) * k;
@@ -366,8 +474,8 @@ export class GoalNetCloth {
       this.pos[o + 2] = nz;
     }
 
-    // 3. PBD Distance Constraints + Seam Stitching (3 iterations -> rock-solid, crisp ripple)
-    for (let it = 0; it < 3; it++) {
+    // 2. PBD Structural, Shear & Bend Constraints + Seam Stitching (4 iterations for smooth waves)
+    for (let it = 0; it < 4; it++) {
       for (let ci = 0; ci < this.constraints.length; ci++) {
         const c = this.constraints[ci];
         const oa = c.a * 3;
@@ -381,7 +489,7 @@ export class GoalNetCloth {
         const d = Math.hypot(dx, dy, dz);
         if (d < 1e-5) continue;
         const diff = (d - c.rest) / d;
-        const stiff = 0.78;
+        const stiff = c.stiff;
         if (pa) {
           this.pos[ob] -= dx * diff * stiff;
           this.pos[ob + 1] -= dy * diff * stiff;
@@ -425,13 +533,14 @@ export class GoalNetCloth {
       }
     }
 
-    // 4. Upload vertex arrays directly into GPU buffers
+    // 3. Upload vertex buffers & refresh shading normals for crisp light reflection on net billows
     for (let pIdx = 0; pIdx < this.panels.length; pIdx++) {
       const p = this.panels[pIdx];
       const arr = p.posAttr.array as Float32Array;
       const srcStart = p.offset * 3;
       arr.set(this.pos.subarray(srcStart, srcStart + arr.length), 0);
       p.posAttr.needsUpdate = true;
+      p.mesh.geometry.computeVertexNormals();
     }
   }
 }

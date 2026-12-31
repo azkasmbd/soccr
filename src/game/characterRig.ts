@@ -109,6 +109,7 @@ function createJerseyTexture(
   pattern: KitPattern,
   number: number,
   isGk: boolean,
+  isRef = false,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -117,6 +118,44 @@ function createJerseyTexture(
 
   g.fillStyle = primary;
   g.fillRect(0, 0, 256, 256);
+
+  if (isRef) {
+    // Charcoal referee shirt with subtle vertical woven stripes, two chest pockets, crest & collar piping
+    g.fillStyle = 'rgba(255,255,255,0.045)';
+    for (let x = 0; x < 256; x += 24) {
+      g.fillRect(x, 0, 10, 256);
+    }
+    // Collar placket
+    g.fillStyle = '#0b0f17';
+    g.fillRect(114, 0, 28, 72);
+    g.strokeStyle = secondary;
+    g.lineWidth = 3;
+    g.strokeRect(114, 0, 28, 72);
+    // Two authentic chest pockets
+    g.fillStyle = '#111827';
+    g.fillRect(36, 74, 46, 54);
+    g.fillRect(174, 74, 46, 54);
+    g.strokeStyle = secondary;
+    g.lineWidth = 2.5;
+    g.strokeRect(36, 74, 46, 54);
+    g.strokeRect(174, 74, 46, 54);
+    g.fillStyle = secondary;
+    g.fillRect(36, 74, 46, 10);
+    g.fillRect(174, 74, 46, 10);
+    // Official match emblem on left chest pocket
+    g.fillStyle = '#facc15';
+    g.beginPath();
+    g.arc(59, 104, 10, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#f8fafc';
+    g.lineWidth = 2;
+    g.stroke();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   if (!isGk) {
     g.fillStyle = secondary;
@@ -356,11 +395,18 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   const blobTex = createBlobShadowTexture();
   blobTex.anisotropy = Math.min(4, maxAniso);
 
-  const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: 0.78, depthWrite: false });
+  const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: 0.72, depthWrite: false });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.36, metalness: 0.2 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.45, metalness: 0.1 });
-  const gloveMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65, metalness: 0.05 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x222938, roughness: 0.34, metalness: 0.18, envMapIntensity: 0.9 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.42, metalness: 0.1, envMapIntensity: 0.85 });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.56,
+    metalness: 0.04,
+    emissive: new THREE.Color(0xe2e8f0),
+    emissiveIntensity: 0.1,
+    envMapIntensity: 0.85,
+  });
   const cardMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
 
   return {
@@ -455,50 +501,68 @@ export function buildPlayerRig(
   hairStyle: number,
   scene: THREE.Scene,
   maxAniso: number,
+  isRef = false,
 ): PlayerVisualRig {
   const jTex = createJerseyTexture(
-    isGk ? team.gk : team.primary,
-    isGk ? '#ffffff' : team.secondary,
+    isRef ? '#181c24' : isGk ? team.gk : team.primary,
+    isRef ? '#38bdf8' : isGk ? '#ffffff' : team.secondary,
     team.pattern,
     number,
     isGk,
+    isRef,
   );
   jTex.anisotropy = Math.min(4, maxAniso);
 
-  const primaryHex = isGk ? team.gk : team.primary;
+  const primaryHex = isRef ? '#252c38' : isGk ? team.gk : team.primary;
+  const shortsHex = isRef ? '#18202c' : isGk ? '#1e293b' : team.shorts;
+  const socksHex = isRef ? '#222b3a' : isGk ? team.gk : team.socks;
   const jerseyMat = new THREE.MeshStandardMaterial({
     map: jTex,
-    roughness: 0.58,
-    metalness: 0.06,
+    roughness: 0.48,
+    metalness: 0.05,
     emissive: new THREE.Color(primaryHex),
-    emissiveIntensity: 0.08,
+    emissiveIntensity: 0.16,
+    envMapIntensity: 0.9,
   });
   const sleeveMat = new THREE.MeshStandardMaterial({
     color: primaryHex,
-    roughness: 0.6,
-    metalness: 0.05,
+    roughness: 0.5,
+    metalness: 0.04,
     emissive: new THREE.Color(primaryHex),
-    emissiveIntensity: 0.07,
+    emissiveIntensity: 0.15,
+    envMapIntensity: 0.88,
   });
   const shortsMat = new THREE.MeshStandardMaterial({
-    color: isGk ? '#0f172a' : team.shorts,
-    roughness: 0.78,
+    color: shortsHex,
+    roughness: 0.64,
     metalness: 0.02,
+    emissive: new THREE.Color(shortsHex),
+    emissiveIntensity: 0.1,
+    envMapIntensity: 0.78,
   });
   const sockMat = new THREE.MeshStandardMaterial({
-    color: isGk ? team.gk : team.socks,
-    roughness: 0.82,
+    color: socksHex,
+    roughness: 0.68,
     metalness: 0.02,
+    emissive: new THREE.Color(socksHex),
+    emissiveIntensity: 0.09,
+    envMapIntensity: 0.74,
   });
   const skinMat = new THREE.MeshStandardMaterial({
     color: skinHex,
-    roughness: 0.56,
+    roughness: 0.48,
     metalness: 0.02,
+    emissive: new THREE.Color(skinHex),
+    emissiveIntensity: 0.14,
+    envMapIntensity: 0.82,
   });
   const hairMat = new THREE.MeshStandardMaterial({
     color: hairHex,
-    roughness: 0.85,
+    roughness: 0.76,
     metalness: 0.02,
+    emissive: new THREE.Color(hairHex),
+    emissiveIntensity: 0.06,
+    envMapIntensity: 0.65,
   });
 
   const root = new THREE.Group();
@@ -737,9 +801,38 @@ export function updateRigTeamColors(
   prevMap?.dispose();
 
   const pHex = isGk ? team.gk : team.primary;
+  const sHex = isGk ? '#1e293b' : team.shorts;
+  const kHex = isGk ? team.gk : team.socks;
   rig.jerseyMat.emissive.set(pHex);
   rig.sleeveMat.color.set(pHex);
   rig.sleeveMat.emissive.set(pHex);
-  rig.shortsMat.color.set(isGk ? '#0f172a' : team.shorts);
-  rig.sockMat.color.set(isGk ? team.gk : team.socks);
+  rig.shortsMat.color.set(sHex);
+  rig.shortsMat.emissive.set(sHex);
+  rig.sockMat.color.set(kHex);
+  rig.sockMat.emissive.set(kHex);
 }
+
+const REF_KIT_DEF: TeamDef = {
+  id: 99,
+  code: 'REF',
+  name: 'Match Official',
+  primary: '#181c24',
+  secondary: '#38bdf8',
+  shorts: '#0f172a',
+  socks: '#181c24',
+  gk: '#181c24',
+  pattern: 'solid',
+  roster: [],
+};
+
+export function buildRefereeRig(
+  assets: SharedCharacterAssets,
+  skinHex: number,
+  hairHex: number,
+  hairStyle: number,
+  scene: THREE.Scene,
+  maxAniso: number,
+): PlayerVisualRig {
+  return buildPlayerRig(assets, REF_KIT_DEF, 0, false, skinHex, hairHex, hairStyle, scene, maxAniso, true);
+}
+

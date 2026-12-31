@@ -28,6 +28,8 @@ export type TouchActionName =
 
 interface TouchControlsProps {
   isReplay: boolean;
+  userHasBall?: boolean;
+  isSetPiece?: boolean;
   betaRadialControls?: boolean;
   radialSensitivityPct?: number;
   radialOpacityPct?: number;
@@ -109,6 +111,8 @@ function ActionPadButton({ action, label, className, style, onAction }: ActionBt
 
 export function TouchControls({
   isReplay,
+  userHasBall = false,
+  isSetPiece = false,
   betaRadialControls = false,
   radialSensitivityPct = RADIAL_SENSITIVITY_DEFAULT,
   radialOpacityPct = RADIAL_OPACITY_DEFAULT,
@@ -654,7 +658,16 @@ export function TouchControls({
             </button>
           </div>
 
-          <ActionPadButton action="chip" label="SLIDE" onAction={onAction} className="absolute right-[58px] bottom-[62px] w-[44px] h-[44px] bg-[#070d16]/76 border-white/30 text-slate-100 text-[10px]" />
+          <ActionPadButton
+            action="chip"
+            label={userHasBall || isSetPiece ? 'LOB' : 'SLIDE'}
+            onAction={onAction}
+            className={`absolute right-[58px] bottom-[62px] w-[44px] h-[44px] text-[10px] ${
+              userHasBall || isSetPiece
+                ? 'bg-cyan-500/28 border-cyan-300/75 text-cyan-100'
+                : 'bg-[#070d16]/76 border-white/30 text-slate-100'
+            }`}
+          />
 
           <ActionPadButton action="shield" label="SHD" onAction={onAction} className="absolute right-[178px] bottom-2 w-[42px] h-[42px] bg-violet-500/25 border-violet-300/65 text-violet-100 text-[10px]" />
           <ActionPadButton action="through" label="THR" onAction={onAction} className="absolute right-[126px] bottom-2 w-[44px] h-[44px] bg-sky-500/25 border-sky-300/65 text-sky-100 text-[11px]" />

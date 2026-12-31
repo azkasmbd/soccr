@@ -1,11 +1,8 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { SSAARenderPass } from 'three/examples/jsm/postprocessing/SSAARenderPass.js';
 import { SFX } from './audio';
 import { COMMENTATOR } from './commentary';
 import {
@@ -28,6 +25,7 @@ import {
 } from './tutorial';
 import {
   buildPlayerRig,
+  buildRefereeRig,
   createSharedCharacterAssets,
   updateRigTeamColors,
   type PlayerVisualRig,
@@ -38,6 +36,7 @@ import {
   evaluateFC26Anim,
   evaluateFC26KickWarp,
   resetFC26AnimState,
+  resetFC26KickState,
   type FC26ExtraContext,
   type FC26PlayerAnimState,
 } from './fc26Anim';
@@ -131,6 +130,20 @@ import {
 import { buildStadium, createBallMaps, type StadiumBundle } from './stadium';
 import { PitchRadar, type RadarDot } from './radar';
 import {
+  createRefereeState,
+  resetRefereeForKickoff,
+  stepRefereeDesiredMove,
+  triggerRefereeSignal,
+  type RefereeState,
+} from './referee';
+import {
+  createCornerFlagsState,
+  stepCornerFlags,
+  type CornerFlagActorSample,
+  type CornerFlagBallSample,
+  type CornerFlagBody,
+} from './cornerFlags';
+import {
   C,
   F231,
   HAIR_COLORS,
@@ -139,7 +152,6 @@ import {
   normalizeBetaPosture,
   normalizeBetaRealisticBall,
   normalizeBetaRealisticLegs,
-  normalizeBetaGfxConfig,
   normalizeCameraConfig,
   normalizeGraphicsConfig,
   normalizeMarkerConfig,
@@ -457,9 +469,6 @@ export class ApexPitchEngine {
   private composer: EffectComposer | null = null;
   private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
-  private smaaPass: SMAAPass | null = null;
-  private ssaaPass: SSAARenderPass | null = null;
-  private activeAAMode = '';
   private shockPeakOpacity = 0.28;
   private maxAniso = 4;
   private maxTexSize = 2048;
@@ -554,6 +563,40 @@ export class ApexPitchEngine {
   private _eu = new THREE.Euler();
   private _sc = new THREE.Vector3();
   private _cl = new THREE.Color();
+  private referee: RefereeState = createRefereeState();
+  private refSiParams: SICharacterParams = buildSICharacterFromRoster('ref', 'MID', 82, 60, 72, 76, 75, 78, 1.0);
+  private refSiState: SICharacterState = createSICharacterState(HW * SI_M_PER_PX, (HH - 135) * SI_M_PER_PX, 0);
+  private refFc26State: FC26PlayerAnimState = createFC26AnimState();
+  private refRig: PlayerVisualRig | null = null;
+  private _refPose = createRealisticLocomotionPose();
+  private _refInp: RealisticLocomotionInput = {
+    vx: 0, vy: 0, facAng: 0, str: 0, hp: 0, hr: 0, hdP: 0, hdR: 0,
+    animT: 0, idx: 99, state: 0, isGk: false, hasBall: false, isCh: false,
+    chargeT: 0, kA: 0, bicT: 0, parT: 0, celT: 0, feintT: 0, shielding: false,
+    rsStyle: 'NONE', rsKickSide: 1, rsPlantOffM: 0.32, gkD: 0, kdT: 0,
+    ballX: HW, ballY: HH, ballZ: 0, posX: HW, posY: HH - 135, goalX: FW,
+    targetLookX: null, targetLookY: null,
+  };
+  private _refMoveOut = { dirX: 0, dirY: 0, hasMove: false, sprint: false };
+  private cornerFlags: CornerFlagBody[] = createCornerFlagsState(FW * WS * 0.5, FH * WS * 0.5);
+  private _flagActorsScratch: CornerFlagActorSample[] = Array.from({ length: TP }, () => ({
+    x: 0,
+    z: 0,
+    y: 0,
+    vx: 0,
+    vz: 0,
+    radius: 0.34,
+    off: true,
+  }));
+  private _flagBallScratch: CornerFlagBallSample = {
+    x: 0,
+    z: 0,
+    y: 0,
+    vx: 0,
+    vz: 0,
+    vy: 0,
+    radius: REAL_BALL_RADIUS_M,
+  };
   private _colHeel = new THREE.Vector3();
   private _colToe = new THREE.Vector3();
   private _colAnk = new THREE.Vector3();
@@ -568,7 +611,6 @@ export class ApexPitchEngine {
   }));
   private _matesAimScratch: PlayerEnt[] = [];
   private cachedGfx = normalizeGraphicsConfig({});
-  private cachedBetaGfx = normalizeBetaGfxConfig({});
   private cachedSi = normalizeSiPhysicsConfig({});
   private cachedSiAnim = normalizeSiAnimConfig({});
   private cachedCam = normalizeCameraConfig({});
@@ -922,7 +964,6 @@ export class ApexPitchEngine {
 
   private syncNormalizedCfgCache(): void {
     this.cachedGfx = normalizeGraphicsConfig(this.cfg);
-    this.cachedBetaGfx = normalizeBetaGfxConfig(this.cfg);
     this.cachedSi = normalizeSiPhysicsConfig(this.cfg);
     this.cachedSiAnim = normalizeSiAnimConfig(this.cfg);
     this.cachedCam = normalizeCameraConfig(this.cfg);
@@ -1135,17 +1176,12 @@ export class ApexPitchEngine {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.scene = new THREE.Scene();
-    this.cam3D = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 340);
-
-    // Zero-dependency procedural studio PBR environment map
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.cam3D = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 480);
 
     this.maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 4;
     this.maxTexSize = this.renderer.capabilities.maxTextureSize || 2048;
     const maxAniso = this.maxAniso;
-    this.stadium = buildStadium(this.scene, maxAniso, this.isSoftwareGl);
+    this.stadium = buildStadium(this.scene, maxAniso, this.isSoftwareGl, this.renderer);
     this.stadium.applyMood(this.cfg.mood);
     this.stadium.applyGraphics({
       shadowQual: gfx.shadowQual,
@@ -1153,14 +1189,19 @@ export class ApexPitchEngine {
       isSoftwareGl: this.isSoftwareGl,
       maxAniso: this.maxAniso,
       maxTexSize: this.maxTexSize,
+      aoIntensity: gfx.aoIntensity,
+      volumetricLight: gfx.volumetricLight,
     });
-
-    // Selective HalfFloat HDR Bloom + AA composer built via rebuildComposer()
+    this.stadium.applyRayTracing(gfx.rayTracing, this.cfg.mood, this.isSoftwareGl, gfx.volumetricLight);
 
     this.charAssets = createSharedCharacterAssets(maxAniso);
     this.rigs = this.pl.map((p) =>
       buildPlayerRig(this.charAssets, this.teamO(p.tm), p.num, p.ix === 0, p.sk, p.hr, p.hs, this.scene, maxAniso),
     );
+    this.refRig = buildRefereeRig(this.charAssets, SKIN_TONES[1], HAIR_COLORS[0], 0, this.scene, maxAniso);
+    resetRefereeForKickoff(this.referee);
+    this.refSiState = createSICharacterState(this.referee.x * SI_M_PER_PX, this.referee.y * SI_M_PER_PX, this.referee.fac);
+    resetFC26AnimState(this.refFc26State, wx(this.referee.x), wz(this.referee.y), this.referee.fac);
     // Dedicated boot materials for the 2 GKs only (used for PLANT=blue / FLIGHT=white debug)
     for (let tm = 0; tm < 2; tm++) {
       const gkRig = this.rigs[tm * TS];
@@ -1174,17 +1215,19 @@ export class ApexPitchEngine {
       this.gkBootMats[tm] = [mL, mR];
     }
 
-    // Ball with crisp 512x256 panel diffuse + linear seam bump relief
+    // Ball with crisp 512x256 panel diffuse + linear seam bump relief + Ray Tracing clearcoat response
     const ballMaps = createBallMaps(maxAniso);
     this.blMesh = new THREE.Mesh(
       new THREE.SphereGeometry(REAL_BALL_RADIUS_M, 22, 18),
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: ballMaps.map,
         bumpMap: ballMaps.bumpMap,
         bumpScale: 0.014,
         roughness: 0.34,
         metalness: 0.08,
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.28,
       }),
     );
     this.blMesh.castShadow = true;
@@ -1194,92 +1237,109 @@ export class ApexPitchEngine {
     this.blShd.position.y = 0.03;
     this.scene.add(this.blShd);
 
-    // VFX Instanced Meshes (initialized scaled to 0 so nothing sits at origin)
+    // VFX Instanced Meshes with automatic frustum culling and field-bounds bounding spheres
     const zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
-    this.ptMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.55, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.92 }), this.MAXP);
-    this.ptMesh.frustumCulled = false;
+    const pitchCullSphere = new THREE.Sphere(new THREE.Vector3(0, 3, 0), 75);
+
+    const ptGeo = new THREE.BoxGeometry(1, 0.55, 1);
+    ptGeo.boundingSphere = pitchCullSphere.clone();
+    this.ptMesh = new THREE.InstancedMesh(ptGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.92 }), this.MAXP);
+    this.ptMesh.frustumCulled = true;
     for (let i = 0; i < this.MAXP; i++) this.ptMesh.setMatrixAt(i, zeroM);
     this.ptMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.ptMesh);
 
     const skidGeo = new THREE.PlaneGeometry(1, 1);
     skidGeo.rotateX(-Math.PI / 2);
+    skidGeo.boundingSphere = pitchCullSphere.clone();
     this.skidMesh = new THREE.InstancedMesh(
       skidGeo,
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.44, depthWrite: false, side: THREE.DoubleSide }),
       this.MAX_SKIDS,
     );
-    this.skidMesh.frustumCulled = false;
+    this.skidMesh.frustumCulled = true;
     for (let i = 0; i < this.MAX_SKIDS; i++) this.skidMesh.setMatrixAt(i, zeroM);
     this.skidMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.skidMesh);
 
-    this.trMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.46, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), this.MAXT);
-    this.trMesh.frustumCulled = false;
+    const trGeo = new THREE.SphereGeometry(REAL_BALL_RADIUS_M * 0.46, 8, 6);
+    trGeo.boundingSphere = pitchCullSphere.clone();
+    this.trMesh = new THREE.InstancedMesh(trGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.14, depthWrite: false }), this.MAXT);
+    this.trMesh.frustumCulled = true;
     for (let i = 0; i < this.MAXT; i++) this.trMesh.setMatrixAt(i, zeroM);
     this.trMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.trMesh);
 
-    this.spDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.14, depthWrite: false }), 22);
+    const spGeo = new THREE.SphereGeometry(0.13, 8, 6);
+    spGeo.boundingSphere = pitchCullSphere.clone();
+    this.spDots = new THREE.InstancedMesh(spGeo, new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.6, depthWrite: false }), 22);
     this.spDots.frustumCulled = false;
     for (let i = 0; i < 22; i++) this.spDots.setMatrixAt(i, zeroM);
     this.spDots.instanceMatrix.needsUpdate = true;
     this.scene.add(this.spDots);
 
-    this.passArcDots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.14, depthWrite: false }), 12);
+    const paGeo = new THREE.SphereGeometry(0.14, 8, 6);
+    paGeo.boundingSphere = pitchCullSphere.clone();
+    this.passArcDots = new THREE.InstancedMesh(paGeo, new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.6, depthWrite: false }), 12);
     this.passArcDots.frustumCulled = false;
     for (let i = 0; i < 12; i++) this.passArcDots.setMatrixAt(i, zeroM);
     this.passArcDots.instanceMatrix.needsUpdate = true;
     this.scene.add(this.passArcDots);
 
     this.passRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.56, 0.72, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }), // passRing opacity managed dynamically
+      new THREE.RingGeometry(0.56, 0.74, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.passRing.rotation.x = -Math.PI / 2;
     this.passRing.position.y = 0.06;
+    this.passRing.frustumCulled = false;
     this.passRing.visible = false;
     this.scene.add(this.passRing);
 
     this.bounceRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.56, 24),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }), // bounceRing opacity managed dynamically
+      new THREE.RingGeometry(0.42, 0.58, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.56, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.bounceRing.rotation.x = -Math.PI / 2;
     this.bounceRing.position.y = 0.055;
+    this.bounceRing.frustumCulled = false;
     this.bounceRing.visible = false;
     this.scene.add(this.bounceRing);
 
     this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.58, 0.74, 28),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }), // targetRing opacity managed dynamically
+      new THREE.RingGeometry(0.58, 0.76, 28),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.targetRing.rotation.x = -Math.PI / 2;
     this.targetRing.position.y = 0.05;
+    this.targetRing.frustumCulled = false;
     this.targetRing.visible = false;
     this.scene.add(this.targetRing);
 
     const dropGeo = new THREE.BufferGeometry();
     dropGeo.setAttribute('position', new THREE.BufferAttribute(this.aimDropPos, 3));
+    dropGeo.boundingSphere = pitchCullSphere.clone();
     this.aimDropLine = new THREE.Line(
       dropGeo,
-      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.12 }), // aimDropLine opacity managed dynamically
+      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.5 }),
     );
     this.aimDropLine.frustumCulled = false;
     this.aimDropLine.visible = false;
     this.scene.add(this.aimDropLine);
 
-    this.shockMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+    this.shockMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false });
     this.shockMesh = new THREE.Mesh(new THREE.RingGeometry(0.76, 0.94, 32), this.shockMat);
     this.shockMesh.rotation.x = -Math.PI / 2;
+    this.shockMesh.frustumCulled = false;
     this.shockMesh.visible = false;
     this.scene.add(this.shockMesh);
 
     this.penRet = new THREE.Mesh(
       new THREE.RingGeometry(0.44, 0.54, 24),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.penRet.rotation.y = Math.PI / 2;
+    this.penRet.frustumCulled = false;
     this.penRet.visible = false;
     this.scene.add(this.penRet);
 
@@ -1291,8 +1351,9 @@ export class ApexPitchEngine {
     this.siBlSpinArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1, 0xe879f9, 0.34, 0.2);
     const leanGeo = new THREE.BufferGeometry();
     leanGeo.setAttribute('position', new THREE.BufferAttribute(this.siLeanPos, 3));
+    leanGeo.boundingSphere = pitchCullSphere.clone();
     this.siLeanLine = new THREE.Line(leanGeo, new THREE.LineBasicMaterial({ color: 0xfacc15 }));
-    this.siLeanLine.frustumCulled = false;
+    this.siLeanLine.frustumCulled = true;
     this.siPressureRing = new THREE.Mesh(
       new THREE.RingGeometry(SI_PRESSURE_RADIUS_M - 0.08, SI_PRESSURE_RADIUS_M, 36),
       new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }),
@@ -1630,12 +1691,11 @@ export class ApexPitchEngine {
       if (p.isCh) {
         p.isCh = false;
         p.chT = 0;
-        p.chB = true;
-        if (this.M.ph === 'PLAYING' && this.bl.ow === p.id) {
-          this.doFeint(p, this.cInX, this.cInY, true);
-        } else {
-          this.pop(p.x, p.y, 40, 'CANCEL', '#f43f5e');
-        }
+        p.kA = 0;
+        p.feintT = 0;
+        p.chB = Boolean(inp.sh || this.vIn.sh);
+        resetFC26KickState(this.fc26AnimStates[p.id]);
+        this.pop(p.x, p.y, 40, 'CANCEL', '#f43f5e');
       }
     }
   }
@@ -1705,8 +1765,7 @@ export class ApexPitchEngine {
     this.vpW = w;
     this.vpH = h;
     const gfx = this.cachedGfx;
-    const betaGfx = this.cachedBetaGfx;
-    const maxDpr = betaGfx.betaGfxEnabled
+    const maxDpr = gfx.rayTracing
       ? (this.isTouchDevice ? 1.35 : 1.75)
       : (this.isTouchDevice ? 1.25 : 1.5);
     const baseDpr = this.isSoftwareGl
@@ -1785,63 +1844,48 @@ export class ApexPitchEngine {
 
   private applyMarkerOpacity(): void {
     const { markerOpacity, trailOpacity } = normalizeMarkerConfig(this.cfg);
+    // Keep non-zero markers clearly crisp over turf lighting under ACES Filmic
+    const effMarker = markerOpacity > 0.01 ? Math.max(0.32, markerOpacity) : 0;
     if (this.trMesh) {
       const m = this.trMesh.material as THREE.MeshBasicMaterial;
       m.opacity = trailOpacity;
       m.depthWrite = false;
       this.trMesh.visible = trailOpacity > 0.005;
     }
-    if (this.spDots) (this.spDots.material as THREE.MeshBasicMaterial).opacity = markerOpacity * 0.88;
-    if (this.passArcDots) (this.passArcDots.material as THREE.MeshBasicMaterial).opacity = markerOpacity * 0.88;
-    if (this.passRing) (this.passRing.material as THREE.MeshBasicMaterial).opacity = markerOpacity;
-    if (this.bounceRing) (this.bounceRing.material as THREE.MeshBasicMaterial).opacity = markerOpacity * 0.8;
-    if (this.targetRing) (this.targetRing.material as THREE.MeshBasicMaterial).opacity = markerOpacity;
-    if (this.aimDropLine) (this.aimDropLine.material as THREE.LineBasicMaterial).opacity = markerOpacity * 0.72;
-    if (this.penRet) (this.penRet.material as THREE.MeshBasicMaterial).opacity = Math.min(1, markerOpacity * 1.9);
-    if (this.siPressureRing) (this.siPressureRing.material as THREE.MeshBasicMaterial).opacity = Math.min(1, markerOpacity * 1.4);
-    this.shockPeakOpacity = Math.min(1, markerOpacity * 1.65);
+    if (this.spDots) (this.spDots.material as THREE.MeshBasicMaterial).opacity = effMarker * 0.9;
+    if (this.passArcDots) (this.passArcDots.material as THREE.MeshBasicMaterial).opacity = effMarker * 0.92;
+    if (this.passRing) (this.passRing.material as THREE.MeshBasicMaterial).opacity = effMarker;
+    if (this.bounceRing) (this.bounceRing.material as THREE.MeshBasicMaterial).opacity = effMarker * 0.85;
+    if (this.targetRing) (this.targetRing.material as THREE.MeshBasicMaterial).opacity = effMarker;
+    if (this.aimDropLine) (this.aimDropLine.material as THREE.LineBasicMaterial).opacity = effMarker * 0.78;
+    if (this.penRet) (this.penRet.material as THREE.MeshBasicMaterial).opacity = Math.min(1, effMarker * 1.45);
+    if (this.siPressureRing) (this.siPressureRing.material as THREE.MeshBasicMaterial).opacity = Math.min(1, effMarker * 1.15);
+    this.shockPeakOpacity = Math.min(1, effMarker * 1.25);
   }
 
   private disposeComposer(): void {
     this.bloomPass?.dispose();
-    this.smaaPass?.dispose();
-    this.ssaaPass?.dispose();
     this.composerRT?.dispose();
     this.composer?.dispose();
     this.bloomPass = null;
-    this.smaaPass = null;
-    this.ssaaPass = null;
     this.composerRT = null;
     this.composer = null;
-    this.activeAAMode = '';
   }
 
-  private rebuildComposer(aaMode: string, bloomThr: number, bloomStr: number, bloomOn: boolean): void {
+  private rebuildComposer(bloomThr: number, bloomStr: number, bloomOn: boolean): void {
     this.disposeComposer();
-    this.activeAAMode = aaMode;
     if (this.isSoftwareGl) return;
 
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     const isWebGL2 = this.renderer.capabilities.isWebGL2;
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    const maxSamples = isWebGL2 ? Number(gl.getParameter(gl.MAX_SAMPLES) || 0) : 0;
-    const samples = aaMode === 'msaa4x' && maxSamples > 0 ? Math.min(4, maxSamples) : 0;
 
     this.composerRT = new THREE.WebGLRenderTarget(w, h, {
       type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
-      samples,
+      samples: 0,
     });
     this.composer = new EffectComposer(this.renderer, this.composerRT);
-
-    if (aaMode === 'ssaa') {
-      this.ssaaPass = new SSAARenderPass(this.scene, this.cam3D);
-      this.ssaaPass.unbiased = false;
-      this.ssaaPass.sampleLevel = 1;
-      this.composer.addPass(this.ssaaPass);
-    } else {
-      this.composer.addPass(new RenderPass(this.scene, this.cam3D));
-    }
+    this.composer.addPass(new RenderPass(this.scene, this.cam3D));
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, w >> 1), Math.max(1, h >> 1)),
@@ -1851,11 +1895,6 @@ export class ApexPitchEngine {
     );
     this.bloomPass.enabled = bloomOn;
     this.composer.addPass(this.bloomPass);
-
-    if (aaMode === 'smaa') {
-      this.smaaPass = new SMAAPass();
-      this.composer.addPass(this.smaaPass);
-    }
     this.composer.addPass(new OutputPass());
     const dpr = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(dpr);
@@ -1865,36 +1904,30 @@ export class ApexPitchEngine {
 
   private applyVisualPipeline(): void {
     const gfx = this.cachedGfx;
-    const beta = this.cachedBetaGfx;
-    const si = this.cachedSi;
 
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = beta.betaGfxEnabled ? beta.betaToneExposure : gfx.exposure;
-    this.scene.environmentIntensity = beta.betaGfxEnabled ? beta.betaEnvIntensity : 1.0;
+    this.renderer.toneMappingExposure = gfx.exposure;
 
     if (this.charAssets?.blobMat) {
-      this.charAssets.blobMat.opacity = beta.betaGfxEnabled ? beta.betaContactShadow : 0.78;
+      const baseAo = gfx.rayTracing ? 0.56 : 0.68;
+      this.charAssets.blobMat.opacity = clamp(baseAo * (0.45 + gfx.aoIntensity * 0.75), 0.2, 0.92);
     }
 
-    const effAniso = beta.betaGfxEnabled
-      ? Math.min(this.maxAniso, beta.betaAniso)
-      : undefined;
     if (this.blMesh) {
-      const bm = this.blMesh.material as THREE.MeshStandardMaterial;
-      bm.roughness = beta.betaGfxEnabled ? 0.28 : 0.34;
-      bm.metalness = beta.betaGfxEnabled ? 0.14 : 0.08;
-      bm.envMapIntensity = beta.betaGfxEnabled ? 1.35 : 1.0;
-      if (effAniso && bm.map && bm.map.anisotropy !== effAniso) {
-        bm.map.anisotropy = effAniso;
-        bm.map.needsUpdate = true;
-      }
-      if (effAniso && bm.bumpMap && bm.bumpMap.anisotropy !== effAniso) {
-        bm.bumpMap.anisotropy = effAniso;
-        bm.bumpMap.needsUpdate = true;
-      }
+      const bm = this.blMesh.material as THREE.MeshPhysicalMaterial;
+      bm.roughness = gfx.rayTracing ? 0.24 : 0.34;
+      bm.metalness = gfx.rayTracing ? 0.14 : 0.08;
+      bm.clearcoat = gfx.rayTracing ? 0.48 : 0.12;
+      bm.clearcoatRoughness = gfx.rayTracing ? 0.22 : 0.32;
+      bm.envMapIntensity = gfx.rayTracing ? 1.45 : 0.85;
     }
 
-    const useShadows = !this.isSoftwareGl && (beta.betaGfxEnabled || gfx.shadowQual !== 'Off');
+    const useShadows = !this.isSoftwareGl && gfx.shadowQual !== 'Off';
+    const nextShadowType = gfx.rayTracing ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.type !== nextShadowType) {
+      this.renderer.shadowMap.type = nextShadowType;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.shadowMap.enabled = useShadows;
     this.stadium.applyGraphics({
       shadowQual: gfx.shadowQual,
@@ -1902,35 +1935,20 @@ export class ApexPitchEngine {
       isSoftwareGl: this.isSoftwareGl,
       maxAniso: this.maxAniso,
       maxTexSize: this.maxTexSize,
-      shadowResOverride: beta.betaGfxEnabled ? beta.betaShadowRes : undefined,
-      shadowBiasOverride: beta.betaGfxEnabled ? beta.betaShadowBias : undefined,
-      shadowRadiusOverride: beta.betaGfxEnabled
-        ? (beta.betaShadowMode === 'soft' ? beta.betaShadowRadius : Math.min(1.5, beta.betaShadowRadius * 0.65))
-        : undefined,
-      anisoOverride: effAniso,
+      aoIntensity: gfx.aoIntensity,
+      volumetricLight: gfx.volumetricLight,
     });
-    this.stadium.applyBetaVisuals({
-      enabled: beta.betaGfxEnabled,
-      keyLightInt: beta.betaKeyLightInt,
-      grassMode: beta.betaGrassMode,
-      grassRoughness: beta.betaGrassRoughness,
-      grassNormal: beta.betaGrassNormal,
-      siSurface: si.siSurface,
-      mood: this.cfg.mood,
-    });
+    this.stadium.applyRayTracing(gfx.rayTracing, this.cfg.mood, this.isSoftwareGl, gfx.volumetricLight);
 
-    const targetAA = beta.betaGfxEnabled ? beta.betaAAMode : 'off';
-    const bThr = beta.betaGfxEnabled ? beta.betaBloomThreshold : gfx.bloomThr;
-    const bStr = beta.betaGfxEnabled ? beta.betaBloomStrength : gfx.bloomStr;
-    const bOn = (beta.betaGfxEnabled || gfx.bloom) && bStr > 0.01;
-    const needsComposer = !this.isSoftwareGl && (bOn || targetAA === 'smaa' || targetAA === 'ssaa');
+    const bOn = gfx.bloom && gfx.bloomStr > 0.01;
+    const needsComposer = !this.isSoftwareGl && bOn;
     if (!needsComposer) {
       if (this.composer) this.disposeComposer();
-    } else if (!this.composer || this.activeAAMode !== targetAA) {
-      this.rebuildComposer(targetAA, bThr, bStr, bOn);
+    } else if (!this.composer) {
+      this.rebuildComposer(gfx.bloomThr, gfx.bloomStr, bOn);
     } else if (this.bloomPass) {
-      this.bloomPass.threshold = bThr;
-      this.bloomPass.strength = bStr;
+      this.bloomPass.threshold = gfx.bloomThr;
+      this.bloomPass.strength = gfx.bloomStr;
       this.bloomPass.enabled = bOn;
     }
 
@@ -1942,7 +1960,7 @@ export class ApexPitchEngine {
     const qualChanged =
       next.qual !== this.cfg.qual ||
       next.renderScale !== this.cfg.renderScale ||
-      Boolean(next.betaGfxEnabled) !== Boolean(this.cfg.betaGfxEnabled);
+      Boolean(next.rayTracing) !== Boolean(this.cfg.rayTracing);
     const weightChanged =
       resolveEffectiveWeight(next) !== resolveEffectiveWeight(this.cfg) ||
       Boolean(next.betaSiPhysics) !== Boolean(this.cfg.betaSiPhysics);
@@ -2316,6 +2334,7 @@ export class ApexPitchEngine {
     this.clrTr();
     this.M.act[0] = p.id;
     this.M.ph = 'PLAYING';
+    resetRefereeForKickoff(this.referee);
     this.resetFC26AnimStates();
   }
 
@@ -2389,6 +2408,7 @@ export class ApexPitchEngine {
     this.tutorialMateSpawns = {};
     this.tutorialFailResetT = 0;
     this.lastTutorialPassKind = null;
+    resetRefereeForKickoff(this.referee);
     this.clrPL();
     this.tpsShot.active = false;
     this.pops.forEach((f) => { f.a = 0; f.el.style.display = 'none'; });
@@ -2593,11 +2613,71 @@ export class ApexPitchEngine {
       this.slideStates[i].hipY = SLIDE_HIP_STAND_Y_M;
       this.slideStates[i].postContactCd = 0;
     }
+    resetRefereeForKickoff(this.referee);
+    this.refSiState = createSICharacterState(this.referee.x * SI_M_PER_PX, this.referee.y * SI_M_PER_PX, this.referee.fac);
+    resetFC26AnimState(this.refFc26State, wx(this.referee.x), wz(this.referee.y), this.referee.fac);
+    this.resetCornerFlags();
     this.clrTr();
     this.lastAutoSnapOwner.fill(-1);
     stepBroadcastCameraOperator(this.camOp, { ballX: HW, ballY: HH, ballVx: 0, ballVy: 0, dt: 1, snap: true });
     this.defActs();
     this.resetFC26AnimStates();
+  }
+
+  private resetCornerFlags(): void {
+    for (let i = 0; i < this.cornerFlags.length; i++) {
+      const f = this.cornerFlags[i];
+      f.tiltX = 0;
+      f.tiltZ = 0;
+      f.velX = 0;
+      f.velZ = 0;
+      f.whip = 0;
+      f.hitCd = 0;
+    }
+  }
+
+  private stepCornerFlagsSim(dt: number): void {
+    for (let i = 0; i < TP; i++) {
+      const p = this.pl[i];
+      const dst = this._flagActorsScratch[i];
+      dst.x = wx(p.x);
+      dst.z = wz(p.y);
+      dst.y = p.z * WS;
+      dst.vx = p.vx * WS;
+      dst.vz = p.vy * WS;
+      dst.off = p.off;
+    }
+    this._flagBallScratch.x = wx(this.bl.x);
+    this._flagBallScratch.z = wz(this.bl.y);
+    this._flagBallScratch.y = Math.max(0, wy(this.bl.z) + REAL_BALL_RADIUS_M);
+    this._flagBallScratch.vx = this.bl.vx * WS;
+    this._flagBallScratch.vz = this.bl.vy * WS;
+    this._flagBallScratch.vy = this.bl.vz * WS;
+
+    const hit = stepCornerFlags(
+      this.cornerFlags,
+      dt,
+      this.M.t,
+      this._flagActorsScratch,
+      this._flagBallScratch,
+    );
+    if (hit.ballHitIndex >= 0 && this.bl.ow < 0) {
+      // Elastic partial ricochet + speed damp when spinning ball clips flexible corner flagpole
+      const vx = this.bl.vx;
+      const vy = this.bl.vy;
+      const vn = vx * hit.impulseDirX + vy * hit.impulseDirZ;
+      if (vn < 0) {
+        this.bl.vx = (vx - 1.55 * vn * hit.impulseDirX) * 0.84;
+        this.bl.vy = (vy - 1.55 * vn * hit.impulseDirZ) * 0.84;
+        this.bl.vz = this.bl.vz * 0.72 + 24;
+      }
+      const f = this.cornerFlags[hit.ballHitIndex];
+      if (f) {
+        const fxPx = f.x / WS + HW;
+        const fyPx = f.z / WS + HH;
+        this.burst(fxPx, fyPx, Math.min(35, Math.max(6, this.bl.z)), 4, 48, 44, 0.28, 1.8, 0xf59e0b, 0);
+      }
+    }
   }
 
   private pollInputs(): void {
@@ -2688,6 +2768,8 @@ export class ApexPitchEngine {
       this.M.phT -= dt;
       this.stepBall(dt, false);
       this.stepPlOnly(dt);
+      this.stepRefereeSim(dt);
+      this.stepCornerFlagsSim(dt);
       if (this.chT > 0 && Math.random() < 0.45) {
         this.burst(
           this.bl.x + (Math.random() - 0.5) * 190,
@@ -2713,7 +2795,10 @@ export class ApexPitchEngine {
 
     if (this.M.ph === 'KICKOFF' || this.M.ph === 'SET_PIECE') {
       this.tickPassiveStaminaRecovery(dt, true);
-      this.stepSP(dt); this.updCam(dt); this.recR(); return;
+      this.stepSP(dt);
+      this.stepRefereeSim(dt);
+      this.stepCornerFlagsSim(dt);
+      this.updCam(dt); this.recR(); return;
     }
 
     if (this.M.mode !== 'DEMO' && this.M.mode !== 'PRACTICE' && this.M.mode !== 'TUTORIAL') {
@@ -2747,6 +2832,8 @@ export class ApexPitchEngine {
     this.tickPassiveStaminaRecovery(dt, false);
     this.stepPlCol(dt);
     this.stepBall(dt, true);
+    this.stepRefereeSim(dt);
+    this.stepCornerFlagsSim(dt);
     this.updatePassGuide();
     this.chkGoals();
     if (this.M.mode === 'TUTORIAL') {
@@ -2787,6 +2874,69 @@ export class ApexPitchEngine {
     this.updCam(dt);
   }
 
+  private stepRefereeSim(dt: number): void {
+    const r = this.referee;
+    r.px = r.x;
+    r.py = r.y;
+    r.pFac = r.fac;
+    if (this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT') return;
+
+    stepRefereeDesiredMove(
+      r,
+      {
+        ballX: this.bl.x,
+        ballY: this.bl.y,
+        ballVx: this.bl.vx,
+        ballVy: this.bl.vy,
+        phase: this.M.ph,
+        dt,
+      },
+      this._refMoveOut,
+    );
+    const siSt = this.refSiState;
+    siSt.x = r.x * SI_M_PER_PX;
+    siSt.y = r.y * SI_M_PER_PX;
+    siSt.z = 0;
+    siSt.vx = r.vx * SI_M_PER_PX;
+    siSt.vy = r.vy * SI_M_PER_PX;
+    siSt.vz = 0;
+    siSt.yaw = r.fac;
+    siSt.stamina = 100;
+
+    stepSICharacter(
+      siSt,
+      this.refSiParams,
+      this._refMoveOut.dirX,
+      this._refMoveOut.dirY,
+      this._refMoveOut.sprint,
+      false,
+      false,
+      dt,
+      this.cachedSi.siSurface,
+      {
+        paceMult: 1.08,
+        cleatGripMult: 1.38,
+        inputDelayScale: 0,
+        matchSprintFeel: true,
+      },
+    );
+
+    r.vx = siSt.vx * SI_PX_PER_M;
+    r.vy = siSt.vy * SI_PX_PER_M;
+    r.x = clamp(r.x + r.vx * dt, 48, FW - 48);
+    r.y = clamp(r.y + r.vy * dt, 42, FH - 42);
+    const spd = Math.hypot(r.vx, r.vy);
+    r.str += (spd / 24) * dt;
+    // Always face toward active ball/signal location when stationary so official tracks play authentically
+    const lookX = r.signalKind !== 'NONE' && r.signalT > 0 ? r.focusX : this.bl.x;
+    const lookY = r.signalKind !== 'NONE' && r.signalT > 0 ? r.focusY : this.bl.y;
+    const lookAng = Math.atan2(lookY - r.y, lookX - r.x);
+    let dA = lookAng - r.fac;
+    while (dA > Math.PI) dA -= Math.PI * 2;
+    while (dA < -Math.PI) dA += Math.PI * 2;
+    r.fac += dA * Math.min(1, dt * (spd > 65 ? 6.5 : 10));
+  }
+
   private updatePassGuide(): void {
     this.pGuideTarget.active = false;
     this.pGuideTarget.charge = 0;
@@ -2818,7 +2968,7 @@ export class ApexPitchEngine {
       ballX: this.bl.x,
       ballY: this.bl.y,
       hasBall: hasGuideBall,
-      maxReachPx: hasGuideBall ? C.bl.dCtrl + 22 : C.bl.dCtrl + 32,
+      maxReachPx: hasGuideBall ? C.bl.dCtrl + 36 : C.bl.dCtrl + 42,
     })) return;
     const isVolley =
       !hasGuideBall &&
@@ -3334,7 +3484,25 @@ export class ApexPitchEngine {
     const canLobThroughOwned = canPassOwned && fwdBallPx >= -6;
     const canVol = false;
     const mov = mx * mx + my * my > 0.04;
-    if (p.isCh && !canShootOwned) { p.isCh = false; p.chT = 0; }
+    if (p.isCh && !canShootOwned) {
+      p.isCh = false;
+      p.chT = 0;
+      p.kA = 0;
+      resetFC26KickState(this.fc26AnimStates[p.id]);
+    }
+
+    // Fake Shot / Shot Cancel (Pressing Pass during kick windup) handled BEFORE charge dampening so player moves seamlessly
+    if (p.isCh && inp.bufP > 0) {
+      inp.bufP = 0;
+      inp.bufS = 0;
+      inp.lsr = inp.sRC;
+      p.isCh = false;
+      p.chT = 0;
+      p.kA = 0;
+      p.chB = Boolean(inp.sh || this.vIn.sh);
+      resetFC26KickState(this.fc26AnimStates[p.id]);
+      this.doFeint(p, mx, my, true);
+    }
 
     // Shielding / Body Balance when carrying the ball
     p.shielding = beta && has && !p.isCh && inp.shd;
@@ -3466,13 +3634,7 @@ export class ApexPitchEngine {
       }
     }
 
-    // Fake Shot / Shot Cancel (Pressing Pass during kick windup)
-    if (p.isCh && inp.bufP > 0) {
-      inp.bufP = 0; inp.bufS = 0; inp.lsr = inp.sRC;
-      this.doFeint(p, mx, my, true);
-      inp.lm = inp.mC;
-      return;
-    }
+    // Fake shot handled cleanly above before charge dampening
 
     // Standing Tackle (via Shoot/Steal OR explicit Stand Tackle F/Shift when off-ball!)
     const oppCar = this.bl.ow >= 0 && this.pl[this.bl.ow].tm !== p.tm && this.pl[this.bl.ow].ix !== 0 ? this.pl[this.bl.ow] : null;
@@ -3609,7 +3771,19 @@ export class ApexPitchEngine {
     }
     if (inp.bufC > 0) {
       inp.bufC = 0;
-      if (!has && p.tCd <= 0) this.slide(p, mx, my, inp.sp && p.st > 14);
+      if (canLobThroughOwned) {
+        let lmx = mx;
+        let lmy = my;
+        if (sl === 0 && Math.hypot(lmx, lmy) < 0.05 && this.pendingRadialPassAim) {
+          this.mapCam(this.pendingRadialPassAim.x, this.pendingRadialPassAim.y, p.tm);
+          lmx = this.cInX;
+          lmy = this.cInY;
+        }
+        if (sl === 0) this.pendingRadialPassAim = null;
+        this.firePass(p, lmx, lmy, 'C', sl, null);
+      } else if (!has && p.tCd <= 0) {
+        this.slide(p, mx, my, inp.sp && p.st > 14);
+      }
     }
     inp.lm = inp.mC;
   }
@@ -4080,12 +4254,7 @@ export class ApexPitchEngine {
     let dy = Math.sin(p.fac);
     if (mx * mx + my * my > 0.04) { const l = Math.hypot(mx, my); dx = mx / l; dy = my / l; }
     const siCfg = normalizeSiPhysicsConfig(this.cfg);
-    const gfxCfg = normalizeBetaGfxConfig(this.cfg);
-    const slideSurf = mapSurfaceToSlideSurface(
-      siCfg.siSurface === 'wet_grass' && gfxCfg.betaGrassRoughness >= 0.88
-        ? 'muddy_grass'
-        : siCfg.siSurface,
-    );
+    const slideSurf = mapSurfaceToSlideSurface(siCfg.siSurface);
     if (!this.slideStates[p.id]) this.slideStates[p.id] = createSlideTackleState();
     const slSt = this.slideStates[p.id];
     const curSpdMs = Math.hypot(p.vx, p.vy) * SI_M_PER_PX * (sp ? 1.06 : 1.0);
@@ -4976,6 +5145,13 @@ export class ApexPitchEngine {
         this.ban(`RED — ${o.name}`, 2.2);
       }
     }
+    triggerRefereeSignal(
+      this.referee,
+      cardKind === 'red' ? 'RED' : cardKind === 'yellow' ? 'YELLOW' : 'WHISTLE',
+      cardKind === null ? 1.3 : 1.9,
+      o ? o.x : fx,
+      o ? o.y : fy,
+    );
     const dg = this.gXOf(1 - at);
     const inB = (dg === 0 ? fx < PBW : fx > FW - PBW) && fy > PBT && fy < PBB;
     this.M.ph = 'SET_PIECE';
@@ -5871,6 +6047,7 @@ export class ApexPitchEngine {
     }
     for (let i = 0; i < TP; i++) { const q = this.pl[i]; q.px = q.x; q.py = q.y; }
     this.bl.px = this.bl.x; this.bl.py = this.bl.y; this.bl.pz = 0;
+    this.resetCornerFlags();
     this.syncEdges();
   }
 
@@ -6038,6 +6215,7 @@ export class ApexPitchEngine {
     const cPrimary = parseInt(gTeam.primary.replace('#', ''), 16) || 0x34d399;
     const cSecondary = parseInt(gTeam.secondary.replace('#', ''), 16) || 0xfacc15;
     this.stadium.flashGoal(cPrimary);
+    triggerRefereeSignal(this.referee, 'GOAL', 1.6, this.bl.x, this.bl.y);
     this.burst(this.bl.x, this.bl.y, 24, 24, 255, 275, 1.4, 5.4, cPrimary, 4);
     this.burst(this.bl.x, this.bl.y, 28, 18, 230, 290, 1.45, 5.0, cSecondary, 4);
     this.burst(this.bl.x, this.bl.y, 30, 14, 210, 310, 1.35, 4.6, 0xfacc15, 4);
@@ -7068,18 +7246,6 @@ export class ApexPitchEngine {
     }
   }
 
-  private updateNet(si: number, rp: number): void {
-    const m = this.stadium.netMeshes[si];
-    const b = this.stadium.netBasePos[si];
-    const ps = m.geometry.attributes.position as THREE.BufferAttribute;
-    const a = ps.array as Float32Array;
-    const w = Math.sin(this.M.t * 30) * rp * 0.56 * (si ? 1 : -1);
-    for (let i = 0; i < a.length; i += 3) {
-      a[i] = b[i] + w * Math.max(0, 1 - Math.abs(a[i + 2]) / 3.2) * Math.max(0, 1 - Math.abs(a[i + 1]) / 2.2);
-    }
-    ps.needsUpdate = true;
-  }
-
   private animateCharacterRig(
     rig: PlayerVisualRig,
     p: PlayerEnt,
@@ -7193,7 +7359,7 @@ export class ApexPitchEngine {
       const sF = Math.sin(facAng);
       const fcEx = this._fc26Extra;
       fcEx.trapT = !isReplay ? p.trapT : 0;
-      fcEx.isSkill = p.activeSkill !== 'NONE' || feintT > 0 || skillT > 0;
+      fcEx.isSkill = p.activeSkill !== 'NONE' || skillT > 0;
       fcEx.isPushed = Math.abs(hp) > 0.22 || Math.abs(hr) > 0.22 || st === SKN;
       fcEx.ballLocalX = bDxM * cF + bDzM * sF;
       fcEx.ballLocalY = Math.max(0, ballZ * WS);
@@ -7606,6 +7772,111 @@ export class ApexPitchEngine {
     }
   }
 
+  private renderReferee3D(al: number, isR: boolean, bx: number, by: number, bz: number): void {
+    const rg = this.refRig;
+    if (!rg) return;
+    if (isR || this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT') {
+      rg.root.visible = rg.shadowMesh.visible = rg.footShadowL.visible = rg.footShadowR.visible = rg.cardMesh.visible = false;
+      return;
+    }
+
+    const r = this.referee;
+    const px = r.px + (r.x - r.px) * al;
+    const py = r.py + (r.y - r.py) * al;
+    let dFac = r.fac - r.pFac;
+    while (dFac > Math.PI) dFac -= Math.PI * 2;
+    while (dFac < -Math.PI) dFac += Math.PI * 2;
+    const fc = r.pFac + dFac * al;
+
+    const rx = wx(px);
+    const rz = wz(py);
+    rg.root.visible = true;
+    rg.root.position.set(rx, 0, rz);
+    rg.root.rotation.set(0, -fc, 0, 'YXZ');
+
+    const ri = this._refInp;
+    ri.vx = r.vx;
+    ri.vy = r.vy;
+    ri.facAng = fc;
+    ri.str = r.str;
+    ri.animT = this.M.t;
+    ri.ballX = bx;
+    ri.ballY = by;
+    ri.ballZ = bz;
+    ri.posX = px;
+    ri.posY = py;
+    ri.targetLookX = r.signalKind !== 'NONE' && r.signalT > 0 ? r.focusX : bx;
+    ri.targetLookY = r.signalKind !== 'NONE' && r.signalT > 0 ? r.focusY : by;
+
+    const rp = evaluateFC26Anim(
+      ri,
+      this.refFc26State,
+      rx,
+      0,
+      rz,
+      this.fc26AnimDt,
+      true,
+      true,
+      true,
+      false,
+      this._refPose,
+    );
+
+    const breath = Math.sin(this.M.t * 2.6 + 1.4) * 0.012;
+    rg.hipPivot.position.y = rp.hipY;
+    rg.hipPivot.position.z = this.refFc26State.pelvisShiftZ;
+    rg.hipPivot.rotation.set(rp.hipRoll, 0, -rp.pelvisPitch);
+    rg.pelvisGroup.rotation.set(0, rp.pelvisYaw, 0);
+    rg.torsoPivot.rotation.set(rp.torsoRoll, rp.spineYaw, -rp.torsoPitch);
+    rg.torsoPivot.scale.set(1 + breath * 0.4, 1 + breath * 0.25, 1 + breath * 0.4);
+    rg.neckPivot.rotation.set(rp.headRoll, rp.headYaw, rp.headPitch);
+
+    rg.hipL.position.z = rp.plantHipZOffsetL;
+    rg.hipR.position.z = rp.plantHipZOffsetR;
+    rg.hipL.rotation.set(rp.hipLX, 0, rp.hipLZ);
+    rg.kneeL.rotation.set(rp.kneeLX, 0, rp.kneeLZ);
+    rg.bootL.rotation.set(rp.footRollL, rp.footYawL, rp.footPitchL);
+    rg.hipR.rotation.set(rp.hipRX, 0, rp.hipRZ);
+    rg.kneeR.rotation.set(rp.kneeRX, 0, rp.kneeRZ);
+    rg.bootR.rotation.set(rp.footRollR, rp.footYawR, rp.footPitchR);
+
+    rg.shoulderL.rotation.set(rp.armSpreadL, 0, rp.armSwingL);
+    rg.elbowL.rotation.z = rp.elbowBendL;
+
+    if (r.signalKind !== 'NONE' && r.signalT > 0) {
+      if (r.signalKind === 'YELLOW' || r.signalKind === 'RED') {
+        rg.shoulderR.rotation.set(-0.18, 0.08, -2.55);
+        rg.elbowR.rotation.z = 0.26;
+        if (!rg.cardMesh.userData.refCardCloned) {
+          rg.cardMesh.material = (rg.cardMesh.material as THREE.MeshBasicMaterial).clone();
+          rg.cardMesh.userData.refCardCloned = true;
+        }
+        (rg.cardMesh.material as THREE.MeshBasicMaterial).color.setHex(r.signalKind === 'RED' ? 0xef4444 : 0xfacc15);
+        rg.cardMesh.position.set(0.24, 1.04, 0.24);
+        rg.cardMesh.visible = true;
+      } else if (r.signalKind === 'WHISTLE') {
+        rg.shoulderR.rotation.set(-0.34, 0.55, 0.85);
+        rg.elbowR.rotation.z = 1.68;
+        rg.cardMesh.visible = false;
+      } else {
+        rg.shoulderR.rotation.set(-0.24, 0.08, 1.18);
+        rg.elbowR.rotation.z = 0.24;
+        rg.cardMesh.visible = false;
+      }
+    } else {
+      rg.shoulderR.rotation.set(-rp.armSpreadR, 0, rp.armSwingR);
+      rg.elbowR.rotation.z = rp.elbowBendR;
+      rg.cardMesh.visible = false;
+    }
+
+    rg.shadowMesh.visible = true;
+    const shS = (this.cfg.shd && !this.isSoftwareGl ? 0.78 : 1.0) * 1.08;
+    rg.shadowMesh.position.set(rx, 0.022, rz);
+    rg.shadowMesh.scale.set(shS, 1, shS);
+    rg.footShadowL.visible = false;
+    rg.footShadowR.visible = false;
+  }
+
   private render3D(al: number): void {
     const _animNow = performance.now();
     if (this.fc26AnimLastMs <= 0) this.fc26AnimLastMs = _animNow;
@@ -7684,14 +7955,18 @@ export class ApexPitchEngine {
       this.fc26AnimDt > 0 ? this.fc26AnimDt : FDT,
       this.M.t,
       wx(bx),
-      Math.max(0.12, wy(bz) + (typeof REAL_BALL_RADIUS_M !== 'undefined' ? REAL_BALL_RADIUS_M : 0.21)),
+      Math.max(0.12, wy(bz) + REAL_BALL_RADIUS_M),
       wz(by),
       this.bl.vx * WS,
       this.bl.vz * WS,
       this.bl.vy * WS,
-      typeof REAL_BALL_RADIUS_M !== 'undefined' ? REAL_BALL_RADIUS_M : 0.21,
+      REAL_BALL_RADIUS_M,
+      wx(this.bl.px),
+      Math.max(0.12, wy(this.bl.pz) + REAL_BALL_RADIUS_M),
+      wz(this.bl.py),
     );
     this.stadium.updateOcclusion(this.cam3D.position.x, this.cam3D.position.y, this.cam3D.position.z, occLookX, occLookZ, this.cfg.camP);
+    this.stadium.syncCornerFlags(this.cornerFlags);
     this.stadium.updateAtmosphere(this.M.t, this.chT);
 
     // Ball & shadow (quaternion-synced rolling friction rotation when Realistic Shooting is ON)
@@ -7706,8 +7981,7 @@ export class ApexPitchEngine {
       const sc = (0.5 + h * 0.55) * (REAL_BALL_RADIUS_M / 0.36);
       this.blShd.position.set(wx(bx), 0.03, wz(by));
       this.blShd.scale.set(sc, 1, sc);
-      const _betaGfxSh = this.cachedBetaGfx;
-      const contactBase = _betaGfxSh.betaGfxEnabled ? _betaGfxSh.betaContactShadow : 0.78;
+      const contactBase = this.cachedGfx.rayTracing ? 0.62 : 0.78;
       (this.blShd.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - h * 0.72) * contactBase);
     }
 
@@ -8029,6 +8303,7 @@ export class ApexPitchEngine {
         }
       }
     }
+    this.renderReferee3D(al, isR, bx, by, bz);
     this.resolveRenderFootBallCollisions(bx, by, bz, isR);
     if (!bSh) {
       this.shBar.style.display = 'none';
@@ -8112,54 +8387,90 @@ export class ApexPitchEngine {
       this.shockMat.opacity = Math.max(0, (1 - k) * this.shockPeakOpacity);
     }
 
-    // Set-piece arc preview: IDENTICAL computeSetPieceLaunch() solver as takeSP()!
+    // Set-piece arc preview (THROW_IN / CORNER / FREE_KICK / GOAL_KICK): always show for human team
     let spH = false;
     if (!isR && this.cfg.passGuide && this.M.ph === 'SET_PIECE' && this.M.sp.tp !== 'PENALTY') {
-      for (let s = 0; s < 4; s++) if (this.M.sHm[s] && this.M.act[s] === this.M.sp.tk) spH = true;
+      for (let s = 0; s < 4; s++) {
+        if (this.M.sHm[s] && (this.M.act[s] === this.M.sp.tk || this.M.sTm[s] === this.M.sp.tm)) {
+          spH = true;
+          break;
+        }
+      }
     }
-    if (spH) {
+    if (spH && this.M.sp.tk >= 0 && this.pl[this.M.sp.tk]) {
       const S = this.M.sp;
       const spTp = S.tp;
-      if (spTp === 'THROW_IN' || spTp === 'CORNER' || spTp === 'FREE_KICK') {
+      if (spTp === 'THROW_IN' || spTp === 'CORNER' || spTp === 'FREE_KICK' || spTp === 'GOAL_KICK') {
         const tk = this.pl[S.tk];
-        const spMode: 'S' | 'G' | 'C' = spTp !== 'THROW_IN' && S.ch > 0 ? 'S' : spTp === 'CORNER' ? 'C' : 'G';
-        const launch = computeSetPieceLaunch(spTp, tk, S.x, S.y, S.ang, S.cur, Math.max(0.26, S.ch || 0.55), this.aDir(S.tm), this.pl, spMode, S.elev);
-        const startZ = spTp === 'THROW_IN' ? 32 : 0;
-        const tr = traceBallArc(
-          S.x, S.y, startZ, launch.vx, launch.vy, launch.vz, launch.spin, launch.dip, 0,
-          this._simBall,
-          this._spPts,
-          {
-            goalX: spTp === 'FREE_KICK' && !launch.isPass ? (FW - this.gXOf(S.tm)) : null,
-            maxSteps: 210,
-            maxReachPx: 1400,
-            stopOnBounce: true,
-            minBounceStep: 6,
-            gravScale: normalizeBallConfig(this.cfg).ballGravity,
-            backspin: launch.isPass && launch.passKind === 'C' ? 0.55 : 0,
-          },
-        );
-        const spCol = launch.sweetCurve ? 0x22d3ee : 0x34d399;
+        const dSp = this.aDir(S.tm);
+        let spCol = 0x34d399;
+        let endX = S.x;
+        let endY = S.y;
+        let endZ = 0;
+        if (spTp === 'GOAL_KICK') {
+          const safeAng = clampGKOutfieldAngle(dSp, S.ang);
+          const plan = planSmartPass(tk, S.x, S.y, Math.cos(safeAng), Math.sin(safeAng), 'G', dSp, this.pl, safeAng, 0);
+          const startZ = 0;
+          const tr = traceBallArc(
+            S.x, S.y, startZ, plan.vx, plan.vy, Math.max(85, plan.vz), 0, 0, 0,
+            this._simBall,
+            this._spPts,
+            {
+              goalX: null,
+              maxSteps: 190,
+              maxReachPx: 1400,
+              stopOnBounce: true,
+              minBounceStep: 5,
+              gravScale: normalizeBallConfig(this.cfg).ballGravity,
+            },
+          );
+          spCol = 0x38bdf8;
+          endX = tr.endX;
+          endY = tr.endY;
+          endZ = tr.endZ;
+        } else {
+          const spMode: 'S' | 'G' | 'C' = spTp !== 'THROW_IN' && S.ch > 0 ? 'S' : spTp === 'CORNER' ? 'C' : 'G';
+          const launch = computeSetPieceLaunch(spTp, tk, S.x, S.y, S.ang, S.cur, Math.max(0.26, S.ch || 0.55), dSp, this.pl, spMode, S.elev);
+          const startZ = spTp === 'THROW_IN' ? 32 : 0;
+          const tr = traceBallArc(
+            S.x, S.y, startZ, launch.vx, launch.vy, launch.vz, launch.spin, launch.dip, 0,
+            this._simBall,
+            this._spPts,
+            {
+              goalX: spTp === 'FREE_KICK' && !launch.isPass ? (FW - this.gXOf(S.tm)) : null,
+              maxSteps: 210,
+              maxReachPx: 1400,
+              stopOnBounce: true,
+              minBounceStep: 6,
+              gravScale: normalizeBallConfig(this.cfg).ballGravity,
+              backspin: launch.isPass && launch.passKind === 'C' ? 0.55 : 0,
+            },
+          );
+          spCol = launch.sweetCurve ? 0x22d3ee : 0x34d399;
+          endX = tr.endX;
+          endY = tr.endY;
+          endZ = tr.endZ;
+        }
         (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(spCol);
         for (let i = 0; i < 22; i++) {
           const pt = this._spPts[i];
           this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
           this._q.identity();
-          const sc = i === 21 ? 0.92 : 0.68 - (i / 22) * 0.28;
+          const sc = i === 21 ? 0.96 : 0.7 - (i / 22) * 0.28;
           this._sc.set(sc, sc, sc);
           this._m4.compose(this._v, this._q, this._sc);
           this.spDots.setMatrixAt(i, this._m4);
         }
         this.spDots.instanceMatrix.needsUpdate = true;
         if (!pgShow) {
-          const sx = wx(tr.endX); const sz = wz(tr.endY);
+          const sx = wx(endX); const sz = wz(endY);
           this.targetRing.position.set(sx, 0.08, sz);
           this.targetRing.scale.set(1, 1, 1);
           (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(spCol);
           this.targetRing.visible = true;
-          if (tr.endZ > 6) {
+          if (endZ > 6) {
             this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
-            this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(tr.endZ) + 0.16); this.aimDropPos[5] = sz;
+            this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(endZ) + 0.16); this.aimDropPos[5] = sz;
             (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
             (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(spCol);
             this.aimDropLine.visible = true;
@@ -8181,13 +8492,14 @@ export class ApexPitchEngine {
         this.pl[skPid]?.activeSkill === 'NONE' &&
         (this.skHeld || this.skMobHeld) &&
         (this.skHoldT >= 0.10 || this.skMobDrag01 >= 0.16);
+      const isActivePassFlight = !isR && !pgShow && this.cfg.passGuide && this.M.pL.a && this.bl.ow < 0;
       const showSkillDrop =
         !isR &&
         !pgShow &&
+        this.cfg.passGuide &&
         this.bl.ow < 0 &&
         this.M.mode !== 'DEMO' &&
-        this.bl.z > 8 &&
-        (this.skillLobT > 0 || this.bl.z > 28);
+        (this.skillLobT > 0 || isActivePassFlight || this.bl.z > 12);
       if (showSkillAim) {
         const ap = this.skAimPlan;
         const aimCol = ap.isPass ? 0x34d399 : 0xe879f9;
@@ -8232,44 +8544,68 @@ export class ApexPitchEngine {
         }
         this._lastSpActive = true;
       } else if (showSkillDrop) {
-        const dropCol = this.skillLobT > 0 ? 0xe879f9 : 0x38bdf8;
-        const tr = traceBallArc(
-          this.bl.x, this.bl.y, this.bl.z,
-          this.bl.vx, this.bl.vy, this.bl.vz,
-          this.bl.spin, this.bl.dip, this.bl.knk,
-          this._simBall, this._spPts,
-          {
-            goalX: null,
-            maxSteps: 160,
-            maxReachPx: 1400,
-            stopOnBounce: true,
-            minBounceStep: 2,
-            gravScale: normalizeBallConfig(this.cfg).ballGravity,
-            backspin: this.bl.backspin,
-            drivenGround: this.bl.drivenGround,
-          },
-        );
+        const dropCol = this.skillLobT > 0 ? 0xe879f9 : (this.M.pL.a && this.M.pL.loft) ? 0x38bdf8 : this.M.pL.a ? 0x34d399 : 0x38bdf8;
+        const isGroundPass = isActivePassFlight && !this.M.pL.loft && this.bl.z <= 8;
         (this.spDots.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
-        for (let i = 0; i < 22; i++) {
-          const pt = this._spPts[i];
-          this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
-          this._q.identity();
-          const sc = i === 21 ? 0.90 : 0.66 - (i / 22) * 0.28;
-          this._sc.set(sc, sc, sc);
-          this._m4.compose(this._v, this._q, this._sc);
-          this.spDots.setMatrixAt(i, this._m4);
+        if (isGroundPass) {
+          const tx = this.M.pL.tx;
+          const ty = this.M.pL.ty;
+          for (let i = 0; i < 22; i++) {
+            const u = (i + 1) / 22;
+            const pxDot = this.bl.x + (tx - this.bl.x) * u;
+            const pyDot = this.bl.y + (ty - this.bl.y) * u;
+            this._v.set(wx(pxDot), 0.18, wz(pyDot));
+            this._q.identity();
+            const sc = i === 21 ? 0.88 : 0.62 - u * 0.22;
+            this._sc.set(sc, sc, sc);
+            this._m4.compose(this._v, this._q, this._sc);
+            this.spDots.setMatrixAt(i, this._m4);
+          }
+          this.spDots.instanceMatrix.needsUpdate = true;
+          this.targetRing.visible = false;
+          this.aimDropLine.visible = false;
+        } else {
+          const tr = traceBallArc(
+            this.bl.x, this.bl.y, Math.max(2, this.bl.z),
+            this.bl.vx, this.bl.vy, this.bl.vz,
+            this.bl.spin, this.bl.dip, this.bl.knk,
+            this._simBall, this._spPts,
+            {
+              goalX: null,
+              maxSteps: 160,
+              maxReachPx: 1400,
+              stopOnBounce: true,
+              minBounceStep: 2,
+              gravScale: normalizeBallConfig(this.cfg).ballGravity,
+              backspin: this.bl.backspin,
+              drivenGround: this.bl.drivenGround,
+            },
+          );
+          for (let i = 0; i < 22; i++) {
+            const pt = this._spPts[i];
+            this._v.set(wx(pt.x), Math.max(0.18, wy(pt.z) + 0.16), wz(pt.y));
+            this._q.identity();
+            const sc = i === 21 ? 0.90 : 0.66 - (i / 22) * 0.28;
+            this._sc.set(sc, sc, sc);
+            this._m4.compose(this._v, this._q, this._sc);
+            this.spDots.setMatrixAt(i, this._m4);
+          }
+          this.spDots.instanceMatrix.needsUpdate = true;
+          const sx = wx(tr.endX); const sz = wz(tr.endY);
+          this.targetRing.position.set(sx, 0.08, sz);
+          this.targetRing.scale.set(1, 1, 1);
+          (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
+          this.targetRing.visible = !this.passRing.visible;
+          if (this.bl.z > 6) {
+            this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
+            this.aimDropPos[3] = wx(this.bl.x); this.aimDropPos[4] = Math.max(0.18, wy(this.bl.z)); this.aimDropPos[5] = wz(this.bl.y);
+            (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+            (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(dropCol);
+            this.aimDropLine.visible = true;
+          } else {
+            this.aimDropLine.visible = false;
+          }
         }
-        this.spDots.instanceMatrix.needsUpdate = true;
-        const sx = wx(tr.endX); const sz = wz(tr.endY);
-        this.targetRing.position.set(sx, 0.08, sz);
-        this.targetRing.scale.set(1, 1, 1);
-        (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(dropCol);
-        this.targetRing.visible = true;
-        this.aimDropPos[0] = sx; this.aimDropPos[1] = 0.08; this.aimDropPos[2] = sz;
-        this.aimDropPos[3] = wx(this.bl.x); this.aimDropPos[4] = Math.max(0.18, wy(this.bl.z)); this.aimDropPos[5] = wz(this.bl.y);
-        (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-        (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(dropCol);
-        this.aimDropLine.visible = true;
         this._lastSpActive = true;
       } else if (this._lastSpActive) {
         this._m4.makeScale(0, 0, 0);
@@ -8452,7 +8788,7 @@ export class ApexPitchEngine {
     const useComposer =
       Boolean(this.composer) &&
       !this.isSoftwareGl &&
-      (Boolean(this.bloomPass?.enabled) || this.activeAAMode === 'smaa' || this.activeAAMode === 'ssaa');
+      Boolean(this.bloomPass?.enabled);
     if (useComposer && this.composer) {
       this.composer.render();
     } else {
@@ -8516,6 +8852,11 @@ export class ApexPitchEngine {
         this.bl.ow >= 0 && this.pl[this.bl.ow] && !this.pl[this.bl.ow].off
           ? this.pl[this.bl.ow].tm
           : -1,
+      userHasBall:
+        this.bl.ow >= 0 &&
+        Boolean(this.pl[this.bl.ow]) &&
+        !this.pl[this.bl.ow].off &&
+        this.pl[this.bl.ow].tm === this.myCT(),
       activePlayerSpeedKmh: (() => {
         const ap = this.pl[this.M.act[0]];
         if (!ap || ap.off) return 0;

@@ -316,6 +316,11 @@ function resetKickState(ks: FC26KickState): void {
   ks.headYawVal = 0; ks.headYawVel = 0;
 }
 
+export function resetFC26KickState(st?: FC26PlayerAnimState | null): void {
+  if (!st) return;
+  resetKickState(st.kick);
+}
+
 function makeFoot(): FootState {
   return {
     locked: false, wx: 0, wz: 0, swingStartX: 0, swingStartZ: 0, swingProg: 1,
@@ -504,7 +509,11 @@ export function evaluateFC26KickWarp(
     ks.warpedBallX = clamp(ballLocalX, 0.16, 0.78);
     ks.warpedBallY = clamp(ballLocalY, 0, 0.42);
     ks.warpedBallZ = clamp(ballLocalZ, -0.22, 0.34);
-  } else if (ks.wasCharging || (kA > 0.28 && !ks.active)) {
+  } else if (ks.wasCharging && kA <= 0.08) {
+    // Shot or pass charge canceled: exit kick pose immediately with zero phantom follow-through or brake lock
+    resetKickState(ks);
+    return false;
+  } else if ((ks.wasCharging && kA > 0.08) || (kA > 0.28 && !ks.active)) {
     ks.wasCharging = false; ks.active = true;
     const pwRel = clamp(ks.latchedPower > 0.05 ? ks.latchedPower : 0.62, 0.12, 1.0);
     ks.latchedPower = pwRel; ks.style = style || ks.style;

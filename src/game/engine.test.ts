@@ -182,9 +182,22 @@ import {
   ZERO_LAG_MAX_MICRO_CORR_M,
   ZERO_LAG_TARGET_GAP_M,
 } from './footBallSync';
-import { createFC26AnimState, evaluateFC26Anim, resetFC26AnimState } from './fc26Anim';
+import * as THREE from 'three';
+import { createFC26AnimState, evaluateFC26Anim, evaluateFC26KickWarp, resetFC26AnimState } from './fc26Anim';
 import { applyRealisticKickPose, createKickRigPoseTarget } from './skillsAndPractice';
 import { createGKAnimState, evaluateGKAnim, startGKDivePhysics, stepGKSavePhysics } from './gkAnim';
+import { GoalNetCloth } from './netCloth';
+import {
+  createRefereeState,
+  resetRefereeForKickoff,
+  stepRefereeDesiredMove,
+  triggerRefereeSignal,
+} from './referee';
+import {
+  CORNER_FLAG_MAX_TILT_RAD,
+  createCornerFlagsState,
+  stepCornerFlags,
+} from './cornerFlags';
 
 function makeActor(overrides: Partial<SimpleActor>): SimpleActor {
   return {
@@ -4766,4 +4779,121 @@ test('shooting, chip, penalty, and set-piece markers match simulated ballPhys he
   }
   assert.ok(Math.hypot(sim.x - cornerTr.endX, sim.y - cornerTr.endY) <= 12, 'Corner preview must match ballPhys landing spot');
 });
+
+test('r25: rayTracing graphics config, GoalNetCloth swept physics, referee positioning & instant shoot-cancel', () => {
+  // 1) Graphics config: clean Ray Tracing on/off without legacy beta fields
+  assert.equal(normalizeGraphicsConfig({}).rayTracing, false);
+  assert.equal(normalizeGraphicsConfig({ rayTracing: true }).rayTracing, true);
+  assert.equal('betaGfxEnabled' in DEFAULT_CONFIG, false);
+
+  // 2) GoalNetCloth swept ball collision & frustum culling
+  const scene = new THREE.Scene();
+  const mat = new THREE.MeshBasicMaterial();
+  const cloth = new GoalNetCloth(32, 1, 7.6, 2.6, 2.4, mat, scene);
+  assert.equal(cloth.meshes.length, 4);
+  for (const m of cloth.meshes) {
+    assert.equal(m.frustumCulled, true, 'All cloth net panels must participate in frustum culling');
+    assert.ok(m.geometry.boundingSphere && m.geometry.boundingSphere.radius > 4.5, 'Net boundingSphere must cover full bulge range');
+  }
+  const restBackZ0 = cloth.backRestPos[5 * 19 * 3]; // center row back node X
+  // Fast shot sweeping straight across the back net plane (33.5 -> 35.1)
+  cloth.step(0.016, 0.5, 35.1, 1.3, 0, 26, 0, 0, 0.22, 33.5, 1.3, 0);
+  cloth.step(0.016, 0.516, 35.3, 1.3, 0, 12, 0, 0, 0.22, 35.1, 1.3, 0);
+  const backArr = cloth.backMesh.geometry.getAttribute('position').array as Float32Array;
+  let maxBulge = 0;
+  for (let i = 0; i < backArr.length; i += 3) {
+    maxBulge = Math.max(maxBulge, backArr[i] - cloth.backRestPos[i]);
+  }
+  assert.ok(maxBulge > 0.08, `Expected net cloth bulge > 0.08m from fast shot, got ${maxBulge.toFixed(4)}m`);
+  assert.ok(Number.isFinite(restBackZ0));
+
+  // 3) Referee state: diagonal corridor & 135px passing lane evade + card signal timer
+  const ref = createRefereeState();
+  resetRefereeForKickoff(ref, 400, 300);
+  const diag = stepRefereeDesiredMove(ref, {
+    ballX: 900, ballY: 500, ballVx: 0, ballVy: 0, phase: 'PLAYING', dt: 1 / 60,
+  });
+  assert.equal(diag.hasMove, true);
+
+  // Fast pass aimed near ref -> lateral evade triggers & sprints out of lane
+  resetRefereeForKickoff(ref, 500, 508);
+  const evade = stepRefereeDesiredMove(ref, {
+    ballX: 430, ballY: 500, ballVx: 620, ballVy: 0, phase: 'PLAYING', dt: 1 / 60,
+  });
+  assert.equal(evade.hasMove, true);
+  assert.equal(evade.sprint, true);
+  assert.ok(Math.abs(evade.dirY) > 0.35, `Referee must sidestep out of passing lane (dirY=${evade.dirY.toFixed(2)})`);
+
+  triggerRefereeSignal(ref, 'YELLOW', 0.25, 600, 400);
+  assert.equal(ref.signalKind, 'YELLOW');
+  for (let i = 0; i < 20; i++) {
+    stepRefereeDesiredMove(ref, { ballX: 600, ballY: 400, ballVx: 0, ballVy: 0, phase: 'SET_PIECE', dt: 0.02 });
+  }
+  assert.equal(ref.signalKind, 'NONE', 'Referee signal must expire cleanly after duration');
+
+  // 4) Instant shoot-cancel resets FC26 kick warp immediately with zero brake delay
+  const animState = createFC26AnimState();
+  const kickOut = createKickRigPoseTarget();
+  const chActive = evaluateFC26KickWarp(kickOut, 'POWER_SHOT', true, 0.45, 0, 0.9, 0.4, 0, 0.1, animState, 1 / 60, 0.1);
+  assert.equal(chActive, true);
+  assert.equal(animState.kick.wasCharging, true);
+
+  // Cancel shot: isCharging=false AND kA=0 -> immediate cancellation on the exact same tick!
+  const afterCancel = evaluateFC26KickWarp(kickOut, 'POWER_SHOT', false, 0, 0, 0.9, 0.4, 0, 0.1, animState, 1 / 60, 0.12);
+  assert.equal(afterCancel, false, 'Shoot cancel must return false immediately with zero follow-through delay');
+  assert.equal(animState.kick.active, false);
+  assert.equal(animState.kick.wasCharging, false);
+  assert.equal(animState.kick.brakeTimeLeft, 0);
+});
+
+test('r26: AO & volumetric light config, crisp marker defaults, and corner flag collision spring physics', () => {
+  const defGfx = normalizeGraphicsConfig({});
+  assert.equal(defGfx.aoIntensity, DEFAULT_CONFIG.aoIntensity);
+  assert.equal(defGfx.volumetricLight, DEFAULT_CONFIG.volumetricLight);
+  const clampedGfx = normalizeGraphicsConfig({ aoIntensity: 2.5, volumetricLight: false });
+  assert.equal(clampedGfx.aoIntensity, 1);
+  assert.equal(clampedGfx.volumetricLight, false);
+  assert.equal(normalizeGraphicsConfig({ aoIntensity: -0.5 }).aoIntensity, 0);
+
+  assert.ok(DEFAULT_CONFIG.markerOpacity >= 0.5, 'Default markerOpacity must remain clearly visible over pitch turf');
+
+  // Corner flags physics: 4 corners created cleanly
+  const flags = createCornerFlagsState(36, 24);
+  assert.equal(flags.length, 4);
+
+  // Sprinting player hits North-West (-36, -24) corner flag heading toward -X / -Z
+  const runner = [
+    { x: -35.82, z: -23.92, y: 0, vx: -6.5, vz: -2.0, radius: 0.34, off: false },
+  ];
+  for (let i = 0; i < 6; i++) {
+    stepCornerFlags(flags, 1 / 60, i * (1 / 60), runner, null);
+  }
+  assert.ok(Math.hypot(flags[0].tiltX, flags[0].tiltZ) > 0.08, 'Player impact must physically bend the corner flag');
+  assert.ok(flags[0].whip > 0.5, 'Player impact must energize cloth flutter whip');
+  assert.ok(Math.abs(flags[0].tiltX) <= CORNER_FLAG_MAX_TILT_RAD);
+
+  // Fast ball hits North-East (36, -24) corner flag
+  const ballRes = stepCornerFlags(flags, 1 / 60, 0.2, [], {
+    x: 35.92,
+    z: -23.95,
+    y: 0.65,
+    vx: 14.0,
+    vz: -3.0,
+    vy: 1.5,
+    radius: 0.11,
+  });
+  assert.equal(ballRes.ballHitIndex, 1, 'Ball colliding with NE flagpole must report hit index 1');
+  assert.ok(Math.hypot(flags[1].velX, flags[1].velZ) > 5.0, 'Ball impact must impart angular impulse onto flagpole');
+
+  // Integrate damped spring forward with no further impacts -> pole swings back smoothly toward upright
+  const peakTilt = Math.max(Math.hypot(flags[0].tiltX, flags[0].tiltZ), Math.hypot(flags[1].tiltX, flags[1].tiltZ));
+  assert.ok(peakTilt > 0.08);
+  for (let i = 0; i < 120; i++) {
+    stepCornerFlags(flags, 1 / 60, 0.3 + i / 60, [], null);
+  }
+  assert.ok(Math.hypot(flags[0].tiltX, flags[0].tiltZ) < 0.06, 'Damped spring must restore corner flag upright after collision');
+  assert.ok(Math.hypot(flags[1].tiltX, flags[1].tiltZ) < 0.06, 'NE corner flag must also spring back smoothly');
+});
+
+
 

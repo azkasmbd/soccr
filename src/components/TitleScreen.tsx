@@ -301,11 +301,11 @@ export function TitleScreen({
             {formatKey(p1Keys.up)}{formatKey(p1Keys.left)}{formatKey(p1Keys.down)}{formatKey(p1Keys.right)} Move ·{' '}
             {formatKey(p1Keys.pass)} Pass · {formatKey(p1Keys.through)} Through ·{' '}
             {formatKey(p1Keys.shoot)} Shoot/Tackle ({formatKey(p1Keys.shoot)}+{formatKey(p1Keys.pass)} Fake) ·{' '}
-            {formatKey(p1Keys.chip)} Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
+            {formatKey(p1Keys.chip)} Lob/Slide · {formatKey(p1Keys.sprint)} Sprint · {formatKey(p1Keys.sw)} Switch ·{' '}
             {formatKey(p1Keys.skill)} Skill · {formatKey(p1Keys.shield)} Shield · {formatKey(p1Keys.reset)} Reset (Practice)
           </span>
           <span className="sm:hidden text-[10px] leading-snug text-slate-200/92">
-            Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · SLIDE · RUN (Sprint) · SW (Switch) · SKL (Skill) · SHD (Shield)
+            Mobile: SHOT (drag→✕ Fake) · PASS · THR (Through) · LOB/SLIDE · RUN (Sprint) · SW (Switch) · SKL (Skill) · SHD (Shield)
           </span>
           <span className="uppercase tracking-[0.18em] text-emerald-300 hidden sm:inline shrink-0">
             Enter / Space to Start
