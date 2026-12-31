@@ -269,165 +269,7 @@ export function SettingsModal({
 </div>
 
               {/* Ball Speed & Gravity Tuning (Shifted range: 1.00x = 1.30x internal) */}
-              <div
-                className={`flex flex-col gap-3 bg-[#0d1828] border p-3.5 transition-colors ${
-                  siCfg.betaSiPhysics ? 'border-emerald-400/35' : 'border-sky-400/25'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-col">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                        Ball Speed &amp; Gravity
-                      </span>
-                      {siCfg.betaSiPhysics && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-widest bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
-                          AUTO
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5">
-                      {siCfg.betaSiPhysics
-                        ? 'SI Beta locked · Speed 0.80x : Gravity 0.76x (full shot power kept)'
-                        : 'Default: AUTO · Speed 1.00x · Gravity 1.18x · Ratio 1 : 1.00'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={siCfg.betaSiPhysics}
-                      onClick={() => {
-                        if (!siCfg.betaSiPhysics) {
-                          onUpdateConfig({ ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 });
-                        }
-                      }}
-                      className={`px-2 py-1 text-[10px] font-bold uppercase border border-white/15 text-slate-300 ${
-                        siCfg.betaSiPhysics
-                          ? 'opacity-45 cursor-not-allowed'
-                          : 'hover:border-sky-400 hover:text-white cursor-pointer'
-                      }`}
-                    >
-                      Reset
-                    </button>
-                    <div className="flex border border-white/15">
-                      {(['auto', 'manual'] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          disabled={siCfg.betaSiPhysics}
-                          data-testid={`ball-mode-${m}`}
-                          onClick={() => {
-                            if (siCfg.betaSiPhysics) return;
-                            onUpdateConfig(
-                              m === 'auto'
-                                ? { ballPhysMode: 'auto', ballSpeed: 1.0, ballGravity: 1.18, ballRatio: 1.0 }
-                                : { ballPhysMode: 'manual', ballSpeed: 1.0, ballRatio: 1.0, ballGravity: 1.18 },
-                            );
-                          }}
-                          className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                            siCfg.betaSiPhysics
-                              ? m === 'auto'
-                                ? 'bg-emerald-400/80 text-[#04130d] cursor-not-allowed'
-                                : 'text-slate-500 opacity-50 cursor-not-allowed'
-                              : ballCfg.ballPhysMode === m
-                                ? 'bg-sky-400 text-[#04130d] cursor-pointer'
-                                : 'text-slate-300 hover:text-white cursor-pointer'
-                          }`}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {siCfg.betaSiPhysics ? (
-                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-emerald-400/25 px-3 py-2.5">
-                    <span className="text-slate-300 font-semibold">Auto SI Ratio</span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">
-                      0.80 : 0.76 (Speed 0.80x · Gravity 0.76x)
-                    </span>
-                  </div>
-                ) : ballCfg.ballPhysMode === 'auto' ? (
-                  <div className="flex items-center justify-between text-[11px] bg-[#08101c] border border-white/10 px-3 py-2.5">
-                    <span className="text-slate-300 font-semibold">Auto Normal</span>
-                    <span className="font-display font-bold text-emerald-300 tabular-nums">
-                      Speed 1.00x · Gravity 1.18x
-                    </span>
-                  </div>
-                ) : (
-                  <>
-                    <label className="flex flex-col gap-1 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-slate-300 font-semibold">Ball Speed (x)</span>
-                        <span className="font-display font-bold text-sky-300 tabular-nums">
-                          {ballCfg.ballSpeedUi.toFixed(2)}x
-                        </span>
-                      </div>
-                      <input
-                        type="range" aria-label="Ball Speed" min={0.50} max={1.50} step={0.05}
-                        value={ballCfg.ballSpeedUi}
-                        onChange={(e) => {
-                          const uiSpd = Number(e.target.value);
-                          onUpdateConfig({
-                            ballSpeed: uiSpd,
-                            ballGravity: Number(
-                              Math.min(2.2, Math.max(0.7, uiSpd * ballCfg.ballRatio * 1.18)).toFixed(2),
-                            ),
-                          });
-                        }}
-                        className="pitch-slider"
-                      />
-                    </label>
-                    <div className="flex flex-col gap-2 bg-[#08101c] border border-sky-400/20 p-2.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-300 font-semibold">Gravity Ratio (y = x × ratio)</span>
-                        <span className="font-display font-bold text-sky-300 tabular-nums">
-                          {ballCfg.ballSpeedUi.toFixed(2)}x : {ballCfg.ballGravity.toFixed(2)}x
-                        </span>
-                      </div>
-                      <input
-                        type="range" aria-label="Ball Gravity Ratio" min={0.60} max={1.50} step={0.05}
-                        value={ballCfg.ballRatio}
-                        onChange={(e) => {
-                          const nextRatio = Number(e.target.value);
-                          onUpdateConfig({
-                            ballRatio: nextRatio,
-                            ballGravity: Number(
-                              Math.min(2.2, Math.max(0.7, ballCfg.ballSpeedUi * nextRatio * 1.18)).toFixed(2),
-                            ),
-                          });
-                        }}
-                        className="pitch-slider"
-                      />
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {[{ label: '1 : 0.85', val: 0.85 }, { label: '1 : 1.00', val: 1.0 }, { label: '1 : 1.15', val: 1.15 }].map((pr) => (
-                          <button
-                            key={pr.label} type="button"
-                            onClick={() => onUpdateConfig({
-                              ballRatio: pr.val,
-                              ballGravity: Number(Math.min(2.2, Math.max(0.7, ballCfg.ballSpeedUi * pr.val * 1.18)).toFixed(2)),
-                            })}
-                            className={`py-1 text-[10px] font-bold border cursor-pointer transition-colors ${
-                              Math.abs(ballCfg.ballRatio - pr.val) < 0.02
-                                ? 'bg-sky-400 text-[#04130d] border-sky-300'
-                                : 'bg-[#0d1828] text-slate-300 border-white/15 hover:border-white/40'
-                            }`}
-                          >
-                            {pr.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  {siCfg.betaSiPhysics
-                    ? 'Automatically locked to 0.80 : 0.76 under SI Physics gameplay while preserving full shot power. Locked automatically for SI Physics gameplay.'
-                    : 'Normal 1.00x scale is shifted from a 1.30x baseline for balanced pacing (range 0.50x–1.50x).'}
-                </p>
-              </div>
+              
 
               {/* Player Weight & Pace Feel */}
               {(() => {
@@ -613,10 +455,8 @@ export function SettingsModal({
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                 {(
                   [
-                    ['passGuide', 'Pass Guide Arc'],
                     ['allN', 'All Nameplates'],
-                    ['ring', 'Active Ring'],
-                  ] as const
+                    ] as const
                 ).map(([k, label]) => (
                   <label
                     key={k}
@@ -1117,73 +957,14 @@ export function SettingsModal({
               </div>
 
               {/* Ball Markers & Trail Opacity */}
-              <div
-                data-testid="ball-markers-settings-card"
-                className="flex flex-col gap-3 bg-[#0d1828] border border-sky-400/25 p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                    Ball Markers &amp; Trail
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateConfig({ markerOpacity: 0.68, trailOpacity: 0.22 })}
-                    className="px-2 py-0.5 text-[10px] font-bold uppercase border border-white/15 text-slate-300 hover:border-sky-400 hover:text-white cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="flex flex-col gap-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-300 font-semibold">Marker Opacity</span>
-                      <span className="font-display font-bold text-sky-300 tabular-nums">
-                        {Math.round(markerCfg.markerOpacity * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="marker-opacity-slider"
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      value={markerCfg.markerOpacity}
-                      onChange={(e) => onUpdateConfig({ markerOpacity: Number(e.target.value) })}
-                      className="pitch-slider"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-300 font-semibold">Trail Opacity</span>
-                      <span className="font-display font-bold text-sky-300 tabular-nums">
-                        {Math.round(markerCfg.trailOpacity * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="trail-opacity-slider"
-                      min={0}
-                      max={0.8}
-                      step={0.02}
-                      value={markerCfg.trailOpacity}
-                      onChange={(e) => onUpdateConfig({ trailOpacity: Number(e.target.value) })}
-                      className="pitch-slider"
-                    />
-                  </label>
-                </div>
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  Applies to shooting arc, skill flicks, corner, throw-in/out, free kick, pass ring, bounce, impact ring, and penalty reticle.
-                </p>
-              </div>
+              
 
 
               {/* Environmental VFX */}
               <div className="grid grid-cols-2 gap-2.5 text-xs">
                 {(
                   [
-                    ['prt', 'Turf & Confetti'],
-                    ['trl', 'Ball Flight Trail'],
-                  ] as const
+                    ] as const
                 ).map(([k, label]) => (
                   <label
                     key={k}

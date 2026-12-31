@@ -11,7 +11,7 @@ interface TitleScreenProps {
   tutorialDone: boolean;
   onStartSolo: () => void;
   onStartTutorial: () => void;
-  onStartLocal2P: () => void;
+  onStartLocal2P?: () => void;
   onStartPenalty: () => void;
   onStartPractice: () => void;
   onOpenOnline: () => void;
@@ -226,14 +226,7 @@ export function TitleScreen({
                 <Wifi className="w-4 h-4" />
                 Multiplayer
               </button>
-              <button
-                type="button"
-                onClick={onStartLocal2P}
-                className="clip-tag min-h-[44px] hidden sm:flex items-center gap-1.5 bg-[#070d16]/88 hover:bg-white/12 border border-white/15 hover:border-white/35 px-4 py-2 text-xs font-bold uppercase tracking-wider text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Users className="w-4 h-4 text-sky-400" />
-                Local 2P
-              </button>
+              
               <button
                 type="button"
                 onClick={onOpenCup}
