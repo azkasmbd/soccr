@@ -942,7 +942,7 @@ export default function App() {
     startMs: number;
   } | null>(null);
 
-  const desktopRadialActive = false; // Beta Radial dibatasi khusus perangkat mobile
+  const desktopRadialActive = false; // Beta Radial khusus mobile // Beta Radial dibatasi khusus perangkat mobile
 
   const desktopStepPx = computeDesktopStepPx(cfg.radialSensitivity);
   const wheelOpacity = Math.min(1, Math.max(0.25, (cfg.radialOpacity ?? 92) / 100));
