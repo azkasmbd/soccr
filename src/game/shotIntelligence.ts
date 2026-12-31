@@ -273,14 +273,15 @@ export function analyzeRealTimeShot(
   const nearCornerY = clamp(HH - GW * 0.29, safeMinY, safeMaxY);
   const farCornerY = clamp(HH + GW * 0.29, safeMinY, safeMaxY);
 
-  const stickPref = Math.abs(inp.stickY) > 0.18;
-  const aimNorth = stickPref ? inp.stickY < 0 : gkY > HH;
+  // [PROPORTIONAL_SHOT_AIM_V3] Arah bidikan proporsional di dalam mulut gawang + histeresis GK stabil
+  const stickPref = Math.abs(inp.stickY) > 0.08;
+  const aimNorth = stickPref ? inp.stickY < 0 : (Math.abs(gkY - HH) > 12 ? gkY > HH : inp.ballY >= HH);
   const chosenCornerY = aimNorth ? nearCornerY : farCornerY;
   const altCornerY = aimNorth ? farCornerY : nearCornerY;
-
-  const strChosen = lineClearance(inp.ballX, inp.ballY, inp.goalX, chosenCornerY, inp.opponents, false);
+  const propStickY = clamp(HH + clamp(inp.stickY, -1, 1) * (GW * 0.40), safeMinY, safeMaxY);
+  const strChosen = lineClearance(inp.ballX, inp.ballY, inp.goalX, stickPref ? propStickY : chosenCornerY, inp.opponents, false);
   const strAlt = lineClearance(inp.ballX, inp.ballY, inp.goalX, altCornerY, inp.opponents, false);
-  const bestTargetY = stickPref ? chosenCornerY : (strAlt.minDist > strChosen.minDist + 14 ? altCornerY : chosenCornerY);
+  const bestTargetY = stickPref ? propStickY : (strAlt.minDist > strChosen.minDist + 16 ? altCornerY : chosenCornerY);
   const strEval = bestTargetY === chosenCornerY ? strChosen : strAlt;
   const outfieldEval = lineClearance(inp.ballX, inp.ballY, inp.goalX, bestTargetY, inp.opponents, true);
 

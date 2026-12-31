@@ -435,13 +435,16 @@ export function selectDribbleContactMode(
   speedMs: number,
   slowingOrStopping: boolean,
   dominantSide: 1 | -1 = 1,
+  cadenceStep = 0,
 ): ContactIKMode {
+  // [RICH_TOUCH_SURFACES_V3] Variasi sentuhan kaki alami tanpa ubah dinamika gerak
   if (slowingOrStopping || speedMs < 1.15) return 'sole';
   const absDeg = Math.abs((turnAngleRad * 180) / Math.PI);
-  if (absDeg <= 20) {
-    return speedMs >= 6.8 ? 'instep' : 'inside';
+  if (absDeg > 132) return 'heel';
+  if (absDeg <= 22) {
+    if (speedMs >= 6.8) return cadenceStep % 4 === 3 ? 'outside' : 'instep';
+    return cadenceStep % 3 === 1 ? 'outside' : 'inside';
   }
-  // Positive turn = turning toward left side, negative = right side
   const sameAsDom = (turnAngleRad >= 0 ? 1 : -1) === dominantSide;
   return sameAsDom ? 'outside' : 'inside';
 }
@@ -652,7 +655,7 @@ export function stepVisualDribble(
   const strideTouch = isMoving && halfStride !== state.lastTapHalfStride && strikeFrac >= 0.15 && distToBall <= footReachZone + 0.22;
   const contactCollision = state.collisionCd <= 0 && (playerCaughtUp || ballAlmostStopped || strideTouch || enteringPivot);
 
-  let mode = selectDribbleContactMode(desiredTurnRad, playerSpeedMs, slowingOrStopping, dominantSide);
+  let mode = selectDribbleContactMode(desiredTurnRad, playerSpeedMs, slowingOrStopping, dominantSide, state.tapCount);
   if (backMode === 'backpedal_sole_drag') mode = 'sole';
   else if (enteringPivot) mode = 'outside';
   else if (isLateralCut) mode = desiredTurnRad >= 0 ? 'inside' : 'outside';
@@ -839,11 +842,11 @@ export function stepVisualDribble(
   let baseAnklePitch = 0;
   let baseAnkleRoll = 0;
   if (mode === 'inside') {
-    baseAnklePitch = 0.24; // dorsiflexion
-    baseAnkleRoll = 0.28 * state.activeFoot;
+    baseAnklePitch = 0.26; // dorsiflexion
+    baseAnkleRoll = 0.34 * state.activeFoot;
   } else if (mode === 'outside') {
     baseAnklePitch = 0.14;
-    baseAnkleRoll = -0.32 * state.activeFoot;
+    baseAnkleRoll = -0.36 * state.activeFoot;
   } else if (mode === 'instep') {
     baseAnklePitch = -0.32; // plantarflexion
   } else if (mode === 'sole') {

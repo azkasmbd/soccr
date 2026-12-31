@@ -1293,7 +1293,7 @@ export class ApexPitchEngine {
     this.passRing.rotation.x = -Math.PI / 2;
     this.passRing.position.y = 0.06;
     this.passRing.frustumCulled = false;
-    this.passRing.visible = false;
+    this.passRing.visible = (false) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
     this.scene.add(this.passRing);
 
     this.bounceRing = new THREE.Mesh(
@@ -1303,7 +1303,7 @@ export class ApexPitchEngine {
     this.bounceRing.rotation.x = -Math.PI / 2;
     this.bounceRing.position.y = 0.055;
     this.bounceRing.frustumCulled = false;
-    this.bounceRing.visible = false;
+    this.bounceRing.visible = (false) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
     this.scene.add(this.bounceRing);
 
     this.targetRing = new THREE.Mesh(
@@ -7878,6 +7878,15 @@ export class ApexPitchEngine {
   }
 
   private render3D(al: number): void {
+    // [DISABLE_GROUND_PASS_MARKERS_V3] Sembunyikan garis lurus & marka ground/driven pass
+    this.aimDropLine.visible = false;
+    this.passArcDots.visible = false;
+    if ((this.M.pL.a && !this.M.pL.loft) || this.bl.drivenGround || (this.pGuideTarget.active && this.pGuideTarget.driven)) {
+      this.passRing.visible = false;
+      this.bounceRing.visible = false;
+      if (!this.pl.some((pp) => pp.isCh)) this.targetRing.visible = false;
+    }
+
     const _animNow = performance.now();
     if (this.fc26AnimLastMs <= 0) this.fc26AnimLastMs = _animNow;
     const _rawAnimDt = (_animNow - this.fc26AnimLastMs) * 0.001;
@@ -7943,7 +7952,8 @@ export class ApexPitchEngine {
     if (!this.isSoftwareGl && this.cfg.shd) {
       const fx = Math.round(wx(bx) * 4) / 4;
       const fz = Math.round(wz(by) * 4) / 4;
-      this.stadium.sun.target.position.set(fx, 0, fz);
+      // [V3 locked sun] this.stadium.sun.target.position.set(fx, 0, fz); // [disabled by V3 static baked shadow]
+
       if (this.cfg.mood === 'Dusk') this.stadium.sun.position.set(fx - 40, 18, fz + 22);
       else if (this.cfg.mood === 'Day') this.stadium.sun.position.set(fx + 24, 46, fz + 18);
       else this.stadium.sun.position.set(fx + 16, 44, fz + 22);
@@ -8312,7 +8322,7 @@ export class ApexPitchEngine {
     if (!stShown && this.stBar) this.stBar.style.display = 'none';
 
     // Incoming pass landing ring (shrinks smoothly toward touchdown time on lofted passes)
-    this.passRing.visible = !isR && this.M.pL.a && this.bl.ow < 0;
+    this.passRing.visible = (!isR && this.M.pL.a && this.bl.ow < 0) && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
     if (this.passRing.visible) {
       const L = this.M.pL;
       this.passRing.position.set(wx(L.tx), 0.06, wz(L.ty));
@@ -8333,13 +8343,31 @@ export class ApexPitchEngine {
     const pg = this.pGuideTarget;
     const pgShow = !isR && pg.active;
     this.targetRing.visible = pgShow;
-    this.bounceRing.visible = pgShow && pg.hasBounce && pg.reason !== 'bounce';
+    this.bounceRing.visible = (pgShow && pg.hasBounce && pg.reason !== 'bounce') && !this.pGuideTarget.driven && !(this.M.pL.a && !this.M.pL.loft) && !this.bl.drivenGround;
     if (pgShow) {
       const aimColor = pg.sweetCurve ? 0x22d3ee : pg.charge > 0.78 ? 0xef4444 : pg.charge > 0.45 ? 0xf59e0b : 0x34d399;
       const gx = wx(pg.x);
       const gz = wz(pg.y);
       const gy = Math.max(0.18, wy(pg.z) + 0.14);
       this.targetRing.position.set(gx, 0.08, gz);
+      // [ALIGN_SHOT_MARKER_V3] Selaraskan posisi marka tembakan dengan target tembakan real
+      if (this.targetRing.visible && !this.M.pL.a && this.M.ph !== 'SET_PIECE') {
+        const _chP = this.pl.find((q) => !q.off && q.isCh && this.bl.ow === q.id);
+        if (_chP) {
+          const _gX = this.gXOf(1 - _chP.tm);
+          const _ballCfg = normalizeBallConfig(this.cfg);
+          const _b = this._lastAimAnalysis.best;
+          const _sx = clamp(_b.targetX || _gX, 20, FW - 20);
+          const _sy = clamp(_b.targetY, GT + 10, GB - 10);
+          const _sh = clamp(_b.targetH, 4, GH - 4);
+          const _solved = solveLaunch(this.bl.x, this.bl.y, this.bl.z, _sx, _sy, _sh, _b.force, _b.spin, _b.dip, _b.knk, 0, 0, undefined, _ballCfg.ballGravity, { backspin: _b.backspin });
+          const _sim = simToLine(this.bl.x, this.bl.y, this.bl.z, _solved.vx, _solved.vy, _solved.vz, _b.spin, _b.dip, _b.knk, _sx, undefined, _ballCfg.ballGravity, { backspin: _b.backspin });
+          const _landY = _sim.hit ? clamp(_sim.y, GT + 8, GB - 8) : _sy;
+          const _landZ = _sim.hit ? clamp(_sim.z, 3, GH - 3) : _sh;
+          this.targetRing.position.set(wx(_sx + (_sx > HW ? -3 : 3)), Math.max(0.08, wy(_landZ)), wz(_landY));
+        }
+      }
+
       this.targetRing.scale.set(1, 1, 1);
       (this.targetRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
       (this.passArcDots.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
@@ -8363,7 +8391,7 @@ export class ApexPitchEngine {
         this.aimDropPos[3] = gx; this.aimDropPos[4] = gy; this.aimDropPos[5] = gz;
         (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
         (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(aimColor);
-        this.aimDropLine.visible = true;
+        this.aimDropLine.visible = false;
       } else {
         this.aimDropLine.visible = false;
       }
@@ -8473,7 +8501,7 @@ export class ApexPitchEngine {
             this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(endZ) + 0.16); this.aimDropPos[5] = sz;
             (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
             (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(spCol);
-            this.aimDropLine.visible = true;
+            this.aimDropLine.visible = false;
           } else {
             this.aimDropLine.visible = false;
           }
@@ -8538,7 +8566,7 @@ export class ApexPitchEngine {
           this.aimDropPos[3] = sx; this.aimDropPos[4] = Math.max(0.18, wy(tr.endZ) + 0.16); this.aimDropPos[5] = sz;
           (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
           (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(aimCol);
-          this.aimDropLine.visible = true;
+          this.aimDropLine.visible = false;
         } else {
           this.aimDropLine.visible = false;
         }
@@ -8601,7 +8629,7 @@ export class ApexPitchEngine {
             this.aimDropPos[3] = wx(this.bl.x); this.aimDropPos[4] = Math.max(0.18, wy(this.bl.z)); this.aimDropPos[5] = wz(this.bl.y);
             (this.aimDropLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
             (this.aimDropLine.material as THREE.LineBasicMaterial).color.setHex(dropCol);
-            this.aimDropLine.visible = true;
+            this.aimDropLine.visible = false;
           } else {
             this.aimDropLine.visible = false;
           }

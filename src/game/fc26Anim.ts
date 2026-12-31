@@ -55,8 +55,8 @@ const HIP_SOCKET_Y_OFFSET = -0.01;
 const HIP_SOCKET_Z_L = -0.105;
 const HIP_SOCKET_Z_R = 0.105;
 const SOLE_OFFSET_M = 0.074;
-const SOFT_KNEE_START_M = L_TOTAL * 0.90;      // 0.765 m (90%)
-const MAX_SOFT_REACH_M = L_TOTAL * 0.969;      // 0.824 m (96.9% -> never hyper-extends!)
+const SOFT_KNEE_START_M = L_TOTAL * 0.885;      // 0.765 m (90%)
+const MAX_SOFT_REACH_M = L_TOTAL * 0.966;      // 0.824 m (96.9% -> never hyper-extends!)
 const MIN_LEG_REACH_M = 0.24;
 const WS = 0.04;
 

@@ -310,7 +310,8 @@ export class GoalNetCloth {
       const dz = this.pos[o + 2] - wz;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 < r2) {
-        const w = (1 - Math.sqrt(d2) / radius) * strength * 0.052;
+        // [VERLET_NET_PHYSICS_V3]
+        const w = (1 - Math.sqrt(d2) / radius) * strength * 0.145;
         this.prev[o] -= dirX * w;
         this.prev[o + 1] -= w * 0.16;
         this.prev[o + 2] -= dz * w * 0.28;
@@ -385,8 +386,17 @@ export class GoalNetCloth {
     }
 
     const breezeActive = !this.asleep && this.energyTimer > 0;
-    const bSpd = Math.hypot(ballVx, ballVy, ballVz);
-    const windAmp = breezeActive ? 0.42 : 0.04;
+    const invDt = 1 / dt;
+    const sVx = (ballX - prevBallX) * invDt;
+    const sVy = (ballY - prevBallY) * invDt;
+    const sVz = (ballZ - prevBallZ) * invDt;
+    const curSpd = Math.hypot(ballVx, ballVy, ballVz);
+    const swpSpd = Math.hypot(sVx, sVy, sVz);
+    const effVx = curSpd >= swpSpd ? ballVx : sVx;
+    const effVy = curSpd >= swpSpd ? ballVy : sVy;
+    const effVz = curSpd >= swpSpd ? ballVz : sVz;
+    const bSpd = Math.max(curSpd, swpSpd);
+    const windAmp = breezeActive ? 0.55 : 0.07;
     const gravY = -6.4;
     const damping = 0.955;
     const dt2 = dt * dt;
@@ -429,9 +439,10 @@ export class GoalNetCloth {
       const wx = Math.sin(t * 2.3 + pz * 1.15 + py * 0.8) * windAmp * this.dOut;
       const wz = Math.cos(t * 1.9 + px * 1.25 + py * 0.4) * windAmp * 0.35;
 
-      let nx = px + vx + (wx + rx * 6.5) * dt2;
-      let ny = py + vy + (gravY * 0.22 + ry * 8.0) * dt2;
-      let nz = pz + vz + (wz + rz * 6.5) * dt2;
+      const restK = this.energyTimer > 0.6 ? 1.45 : 3.4;
+      let nx = px + vx + (wx + rx * restK) * dt2;
+      let ny = py + vy + (gravY * 0.24 + ry * (restK + 1.4)) * dt2;
+      let nz = pz + vz + (wz + rz * restK) * dt2;
 
       if (ballNear && bSpd > 0.35) {
         let proj = 1.0;
@@ -450,7 +461,7 @@ export class GoalNetCloth {
         if (d2 < effR2) {
           const d = Math.sqrt(d2);
           const w = 1 - d / effR;
-          const push = w * w * Math.min(0.48, bSpd * dt * 1.55);
+          const push = w * w * Math.min(0.62, bSpd * dt * 1.85);
           const bxN = ballVx / bSpd;
           const byN = ballVy / bSpd;
           const bzN = ballVz / bSpd;

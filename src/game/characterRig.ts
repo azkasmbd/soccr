@@ -318,8 +318,8 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   const foreArmGeo = new THREE.LatheGeometry(foreArmPts, 9);
 
   // Anatomical sculpted human hand (flat palm + fingers taper + opposable thumb)
-  const handPalmGeo = new THREE.BoxGeometry(0.072, 0.125, 0.030);
-  handPalmGeo.translate(0.004, -0.305, 0);
+  const handPalmGeo = new THREE.CylinderGeometry(0.032, 0.024, 0.115, 7);
+  handPalmGeo.scale(1.05, 1.0, 0.56); handPalmGeo.translate(0.004, -0.302, 0);
   const handThumbGeo = new THREE.BoxGeometry(0.030, 0.055, 0.022);
   handThumbGeo.translate(0.036, -0.278, 0);
 
@@ -330,53 +330,27 @@ export function createSharedCharacterAssets(maxAniso: number): SharedCharacterAs
   const neckGeo = new THREE.CylinderGeometry(0.048, 0.060, 0.105, 9);
   neckGeo.translate(0.006, 0.045, 0);
 
-  // Natural human head (~0.235m height, cranial curve + cheekbones + tapered jaw)
+  // [CLEAN_ATHLETIC_FACE_V3] Kepala & wajah halus tanpa box jaw/brow overlay
   const headPts = [
-    new THREE.Vector2(0.0, 0.075),
-    new THREE.Vector2(0.048, 0.082), // chin/jawline base
-    new THREE.Vector2(0.069, 0.118), // lower jaw
-    new THREE.Vector2(0.079, 0.165), // cheekbones
-    new THREE.Vector2(0.085, 0.215), // temples / cranium
-    new THREE.Vector2(0.078, 0.268), // upper cranium
-    new THREE.Vector2(0.052, 0.298), // crown slope
-    new THREE.Vector2(0.0, 0.308),   // top of crown (0.308 - 0.075 = 0.233m head!)
+    new THREE.Vector2(0.0, 0.078), new THREE.Vector2(0.044, 0.088), new THREE.Vector2(0.067, 0.122),
+    new THREE.Vector2(0.079, 0.168), new THREE.Vector2(0.084, 0.214), new THREE.Vector2(0.078, 0.266),
+    new THREE.Vector2(0.052, 0.296), new THREE.Vector2(0.0, 0.306),
   ];
-  const headGeo = new THREE.LatheGeometry(headPts, 14);
-  headGeo.scale(1.12, 1.0, 0.92); // longer front-to-back (~0.19m) than ear-to-ear (~0.156m)
-  headGeo.translate(0.008, 0.0, 0);
-
-  // Subtle jaw / chin forward projection for realistic side profile
-  const jawGeo = new THREE.BoxGeometry(0.072, 0.062, 0.078);
-  jawGeo.translate(0.055, 0.114, 0);
-
-  // Subtle brow ridge & nose bridge
-  const browGeo = new THREE.BoxGeometry(0.030, 0.020, 0.095);
-  browGeo.translate(0.086, 0.212, 0);
-
-  const earGeo = new THREE.SphereGeometry(0.022, 6, 6);
-  earGeo.scale(0.55, 1.15, 0.45);
-
-  const noseGeo = new THREE.ConeGeometry(0.015, 0.042, 5);
-  noseGeo.rotateZ(-Math.PI / 2);
-  noseGeo.translate(0.106, 0.174, 0);
-
-  const eyeGeo = new THREE.SphereGeometry(0.012, 6, 6);
-
-  // Scaled hairstyles matching the natural cranium dimensions
-  const hairShortGeo = new THREE.SphereGeometry(0.091, 12, 8, 0, Math.PI * 2, 0, 1.62);
-  hairShortGeo.scale(1.10, 1.08, 0.93);
-  hairShortGeo.translate(-0.002, 0.210, 0);
-
-  const hairQuiffGeo = new THREE.BoxGeometry(0.125, 0.058, 0.115);
-  hairQuiffGeo.translate(0.018, 0.296, 0);
-
-  const hairCurlyGeo = new THREE.DodecahedronGeometry(0.098, 0);
-  hairCurlyGeo.scale(1.08, 0.92, 0.98);
-  hairCurlyGeo.translate(-0.004, 0.244, 0);
-
-  const hairBandGeo = new THREE.TorusGeometry(0.088, 0.012, 6, 14);
-  hairBandGeo.rotateX(Math.PI / 2);
-  hairBandGeo.translate(0.006, 0.242, 0);
+  const headGeo = new THREE.LatheGeometry(headPts, 16);
+  headGeo.scale(1.10, 1.0, 0.93); headGeo.translate(0.006, 0.0, 0);
+  const jawGeo = new THREE.SphereGeometry(0.022, 6, 5); jawGeo.scale(0.8, 0.65, 0.9); jawGeo.translate(0.042, 0.105, 0);
+  const browGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 0.062, 6); browGeo.rotateX(Math.PI / 2); browGeo.translate(0.089, 0.211, 0);
+  const earGeo = new THREE.SphereGeometry(0.020, 6, 6); earGeo.scale(0.55, 1.15, 0.45);
+  const noseGeo = new THREE.SphereGeometry(0.0115, 8, 6); noseGeo.scale(1.15, 1.35, 0.78); noseGeo.translate(0.095, 0.172, 0);
+  const eyeGeo = new THREE.SphereGeometry(0.0095, 8, 6); eyeGeo.scale(0.58, 0.88, 1.0);
+  const hairShortGeo = new THREE.SphereGeometry(0.089, 12, 10, 0, Math.PI * 2, 0, 1.34);
+  hairShortGeo.scale(1.09, 1.06, 0.93); hairShortGeo.rotateZ(0.24); hairShortGeo.translate(-0.004, 0.214, 0);
+  const hairQuiffGeo = new THREE.SphereGeometry(0.052, 8, 6);
+  hairQuiffGeo.scale(1.22, 0.54, 0.92); hairQuiffGeo.translate(0.014, 0.292, 0);
+  const hairCurlyGeo = new THREE.DodecahedronGeometry(0.092, 0);
+  hairCurlyGeo.scale(1.06, 0.88, 0.96); hairCurlyGeo.rotateZ(0.20); hairCurlyGeo.translate(-0.008, 0.246, 0);
+  const hairBandGeo = new THREE.TorusGeometry(0.086, 0.009, 6, 16);
+  hairBandGeo.rotateX(Math.PI / 2); hairBandGeo.rotateZ(0.22); hairBandGeo.translate(-0.002, 0.236, 0);
 
   const cardGeo = new THREE.BoxGeometry(0.04, 0.20, 0.14);
 
@@ -665,9 +639,7 @@ export function buildPlayerRig(
 
   neckPivot.add(new THREE.Mesh(assets.neckGeo, skinMat));
   neckPivot.add(new THREE.Mesh(assets.headGeo, skinMat));
-  neckPivot.add(new THREE.Mesh(assets.jawGeo, skinMat));
-  neckPivot.add(new THREE.Mesh(assets.browGeo, skinMat));
-  neckPivot.add(new THREE.Mesh(assets.noseGeo, skinMat));
+neckPivot.add(new THREE.Mesh(assets.noseGeo, skinMat));
 
   const earL = new THREE.Mesh(assets.earGeo, skinMat);
   earL.position.set(-0.004, 0.184, -0.076);
@@ -676,9 +648,9 @@ export function buildPlayerRig(
   neckPivot.add(earL, earR);
 
   const eyeL = new THREE.Mesh(assets.eyeGeo, assets.eyeMat);
-  eyeL.position.set(0.090, 0.196, -0.032);
+  eyeL.position.set(0.088, 0.194, -0.028);
   const eyeR = new THREE.Mesh(assets.eyeGeo, assets.eyeMat);
-  eyeR.position.set(0.090, 0.196, 0.032);
+  eyeR.position.set(0.088, 0.194, 0.028);
   neckPivot.add(eyeL, eyeR);
 
   const baseHair = new THREE.Mesh(

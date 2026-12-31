@@ -665,9 +665,10 @@ export function solveTwoBoneFootIK(params: {
     params.pursuingBall && cd <= 0.025 && rawGapM < 0.28
       ? clamp(1 - Math.max(0, rawGapM) / 0.28, 0.24, 0.92)
       : 0.0;
-  const ikWeight = inContactWindow
-    ? 1.0
-    : params.prevIkWeight + (approachWeight - params.prevIkWeight) * halflifeBlend(params.dt, 0.032);
+  // [SMOOTH_2BONE_IK_V3]
+  const targetIkW = inContactWindow ? 1.0 : approachWeight;
+  const ikHl = inContactWindow ? 0.012 : 0.048;
+  const ikWeight = params.prevIkWeight + (targetIkW - params.prevIkWeight) * halflifeBlend(params.dt, ikHl);
 
   let targetAnkle = { ...rawShoeWorld };
   let microCorrectionM = 0;
@@ -721,7 +722,7 @@ export function solveTwoBoneFootIK(params: {
   const dist3 = solveSoftLegExtension(Math.hypot(fwd, lat, up), thigh, shin);
   const cosKnee = clamp((thigh * thigh + shin * shin - dist3 * dist3) / (2 * thigh * shin), -1, 1);
   const kneeInterior = Math.acos(cosKnee);
-  const kneeZ = -clamp(Math.PI - kneeInterior, 0.08, 1.85);
+  const kneeZ = -clamp(Math.PI - kneeInterior, 0.12, 1.76);
 
   const cosHipTri = clamp((thigh * thigh + dist3 * dist3 - shin * shin) / (2 * thigh * dist3), -1, 1);
   const hipOffset = Math.acos(cosHipTri);
@@ -743,11 +744,11 @@ export function solveTwoBoneFootIK(params: {
     bootRollX = -0.26 * foot * ankleEase;
     bootYawY = 0.24 * foot * ankleEase;
   } else if (surface === 'instep') {
-    bootPitchZ = -0.30 * ankleEase;
+    bootPitchZ = -0.36 * ankleEase;
   } else if (surface === 'sole') {
-    bootPitchZ = 0.28 * ankleEase;
+    bootPitchZ = 0.34 * ankleEase;
   } else if (surface === 'heel') {
-    bootPitchZ = -0.24 * ankleEase;
+    bootPitchZ = -0.30 * ankleEase;
   } else {
     bootPitchZ = -0.16 * ankleEase;
   }

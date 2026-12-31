@@ -117,6 +117,53 @@ function getTargetAniso(texDetail: TextureDetail, maxAniso: number): number {
   return Math.min(16, safeMax);
 }
 
+
+function createBakedPitchShadowMap(maxAniso: number, mood: StadiumMood): THREE.CanvasTexture {
+  const W = 1024; const H = 640;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  const sh = mood === 'Night' ? 0.24 : mood === 'Dusk' ? 0.30 : 0.22;
+  const addGrad = (x0: number, y0: number, x1: number, y1: number, a0: number, a1: number, rx: number, ry: number, rw: number, rh: number) => {
+    const gr = g.createLinearGradient(x0, y0, x1, y1);
+    gr.addColorStop(0, `rgba(15,25,42,${a0})`); gr.addColorStop(1, `rgba(15,25,42,${a1})`);
+    g.fillStyle = gr; g.fillRect(rx, ry, rw, rh);
+  };
+  addGrad(0, H * 0.72, 0, H, 0, sh, 0, H * 0.72, W, H * 0.28);
+  addGrad(0, 0, 0, H * 0.16, sh * 0.65, 0, 0, 0, W, H * 0.16);
+  addGrad(W * 0.80, 0, W, 0, 0, sh * 0.88, W * 0.80, 0, W * 0.20, H);
+  addGrad(0, 0, W * 0.12, 0, sh * 0.55, 0, 0, 0, W * 0.12, H);
+  for (const gx of [12, W - 12]) {
+    const gr = g.createRadialGradient(gx, H * 0.5, 4, gx, H * 0.5, 78);
+    gr.addColorStop(0, 'rgba(12,22,34,0.34)'); gr.addColorStop(1, 'rgba(12,22,34,0)');
+    g.fillStyle = gr; g.fillRect(gx - 80, H * 0.5 - 88, 160, 176);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = Math.min(4, Math.max(1, maxAniso || 2)); tex.needsUpdate = true;
+  return tex;
+}
+
+function createBakedApronShadowMap(maxAniso: number, mood: StadiumMood): THREE.CanvasTexture {
+  const W = 1024; const H = 640;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  const sh = mood === 'Night' ? 0.52 : mood === 'Dusk' ? 0.58 : 0.48;
+  const px = Math.round(W * 0.135); const py = Math.round(H * 0.145);
+  const edge = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+    const gr = g.createLinearGradient(x0, y0, x1, y1);
+    gr.addColorStop(0, `rgba(8,14,24,${sh})`); gr.addColorStop(0.65, `rgba(8,14,24,${sh * 0.5})`); gr.addColorStop(1, 'rgba(8,14,24,0)');
+    g.fillStyle = gr; g.fillRect(rx, ry, rw, rh);
+  };
+  edge(0, 0, 0, py + 46, 0, 0, W, py + 46);
+  edge(0, H, 0, H - py - 56, 0, H - py - 56, W, py + 56);
+  edge(0, 0, px + 44, 0, 0, 0, px + 44, H);
+  edge(W, 0, W - px - 54, 0, W - px - 54, 0, px + 54, H);
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = Math.min(4, Math.max(1, maxAniso || 2)); tex.needsUpdate = true;
+  return tex;
+}
+
 function createPitchTextures(maxAniso: number): {
   map: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture;
@@ -357,115 +404,46 @@ g.beginPath();
 }
 
 function createOuterGroundTexture(maxAniso: number): THREE.CanvasTexture {
+  // [SEAMLESS_STADIUM_PLAZA] Lantai beton arsitektural concourse luar stadion
   const S = 512;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
+  const c = document.createElement('canvas'); c.width = S; c.height = S;
   const g = c.getContext('2d')!;
-
-  // Rich natural parkland meadow base
-  g.fillStyle = '#2d4a34';
-  g.fillRect(0, 0, S, S);
-
+  g.fillStyle = '#0d1522'; g.fillRect(0, 0, S, S);
+  g.strokeStyle = 'rgba(148, 163, 184, 0.08)'; g.lineWidth = 2;
+  for (let k = 0; k < S; k += 64) {
+    g.beginPath(); g.moveTo(k, 0); g.lineTo(k, S); g.stroke();
+    g.beginPath(); g.moveTo(0, k); g.lineTo(S, k); g.stroke();
+  }
   let seed = 7319;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  // Organic soil & grass variation patches (tileable softly)
-  for (let i = 0; i < 42; i++) {
-    const x = rnd() * S;
-    const y = rnd() * S;
-    const r = 24 + rnd() * 64;
-    const shade = i % 3 === 0 ? 'rgba(68,108,64,0.22)' : i % 3 === 1 ? 'rgba(28,48,30,0.24)' : 'rgba(92,88,54,0.16)';
-    for (const ox of [-S, 0, S]) {
-      for (const oy of [-S, 0, S]) {
-        const gr = g.createRadialGradient(x + ox, y + oy, 2, x + ox, y + oy, r);
-        gr.addColorStop(0, shade);
-        gr.addColorStop(1, 'rgba(0,0,0,0)');
-        g.fillStyle = gr;
-        g.beginPath();
-        g.arc(x + ox, y + oy, r, 0, Math.PI * 2);
-        g.fill();
-      }
-    }
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let i = 0; i < 8000; i++) {
+    g.fillStyle = i & 1 ? 'rgba(255,255,255,0.02)' : 'rgba(2,6,14,0.12)';
+    g.fillRect(rnd() * S, rnd() * S, 2, 2);
   }
-
-  // Fine natural grass blades & soil gravel grain
-  for (let i = 0; i < 18000; i++) {
-    const px = rnd() * S;
-    const py = rnd() * S;
-    const t = i % 5;
-    g.fillStyle =
-      t === 0
-        ? 'rgba(130,175,112,0.16)'
-        : t === 1
-          ? 'rgba(84,122,74,0.18)'
-          : t === 2
-            ? 'rgba(96,82,58,0.14)'
-            : 'rgba(18,34,20,0.16)';
-    g.fillRect(px, py, t === 2 ? 2 : 1.5, t === 0 ? 3 : 2);
-  }
-
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(22, 18);
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(28, 22); tex.anisotropy = Math.min(8, maxAniso);
   return tex;
 }
 
 function createApronTrackTexture(maxAniso: number): THREE.CanvasTexture {
-  // 1024x512 textured perimeter grass verge + red tartan athletic track lanes + crisp concrete drain border
-  const W = 1024;
-  const H = 512;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
+  // [SEAMLESS_STADIUM_APRON] Rumput perimeter mulus + strip teknis untuk kameramen/manager/subs
+  const W = 1024; const H = 512;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d')!;
-
-  // Outer stadium bowl tartan track background
-  g.fillStyle = '#5c211d';
-  g.fillRect(0, 0, W, H);
-
-  // Subtle granular synthetic rubber tartan texture
+  g.fillStyle = '#1a2736'; g.fillRect(0, 0, W, H);
+  const padX = 112; const padY = 74;
+  g.fillStyle = '#154629'; g.fillRect(padX, padY, W - padX * 2, H - padY * 2);
+  g.strokeStyle = 'rgba(241, 245, 249, 0.24)'; g.lineWidth = 3;
+  g.strokeRect(padX + 2, padY + 2, W - (padX + 2) * 2, H - (padY + 2) * 2);
   let seed = 9182;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let i = 0; i < 16000; i++) {
-    g.fillStyle = i & 1 ? 'rgba(255,210,190,0.045)' : 'rgba(18,4,4,0.09)';
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let i = 0; i < 14000; i++) {
+    g.fillStyle = i & 1 ? 'rgba(255,255,255,0.025)' : 'rgba(5,18,10,0.07)';
     g.fillRect(rnd() * W, rnd() * H, 2, 2);
   }
-
-  // Track lane markings around outer ring
-  g.strokeStyle = 'rgba(241,245,249,0.42)';
-  g.lineWidth = 2;
-  for (let lane = 0; lane < 4; lane++) {
-    const padX = 24 + lane * 20;
-    const padY = 18 + lane * 14;
-    g.strokeRect(padX, padY, W - padX * 2, H - padY * 2);
-  }
-
-  // Concrete inner drainage curb framing pitch
-  const innerPadX = 114;
-  const innerPadY = 78;
-  g.fillStyle = '#334155';
-  g.fillRect(innerPadX - 10, innerPadY - 10, W - (innerPadX - 10) * 2, H - (innerPadY - 10) * 2);
-
-  // Deep green artificial turf verge right outside pitch touchlines (80x54m feel inside 120x82m apron)
-  const grd = g.createLinearGradient(0, innerPadY, 0, H - innerPadY);
-  grd.addColorStop(0, '#0f3620');
-  grd.addColorStop(0.5, '#134227');
-  grd.addColorStop(1, '#0f3620');
-  g.fillStyle = grd;
-  g.fillRect(innerPadX, innerPadY, W - innerPadX * 2, H - innerPadY * 2);
-
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = Math.min(8, maxAniso);
   return tex;
 }
 
@@ -1140,10 +1118,10 @@ function createProceduralStadiumBowl(opts: ProceduralBowlOpts): ProceduralStadiu
   const wBox = measuredBoxes.get(groups.west);
   const eBox = measuredBoxes.get(groups.east);
 
-  const frontNS = nBox ? _clampNum(Math.min(Math.abs(nBox.max.z), sBox ? Math.abs(sBox.min.z) : Math.abs(nBox.max.z)), 27.6, 33.8) : 29.2;
-  const frontWE = wBox ? _clampNum(Math.min(Math.abs(wBox.max.x), eBox ? Math.abs(eBox.min.x) : Math.abs(wBox.max.x)), 39.6, 45.2) : 41.5;
-  const lenNS = nBox ? _clampNum(nBox.max.x - nBox.min.x, 56, 72) : 64.0;
-  const lenWE = wBox ? _clampNum(wBox.max.z - wBox.min.z, 34, 46) : 40.0;
+  const frontNS = 24.4;
+  const frontWE = 36.6;
+  const lenNS = 70.4;
+  const lenWE = 46.2;
   const measuredDepth = nBox ? nBox.max.z - nBox.min.z : 8.4;
   const measuredTopY = nBox ? nBox.max.y : 5.6;
 
@@ -1420,9 +1398,15 @@ function createProceduralStadiumBowl(opts: ProceduralBowlOpts): ProceduralStadiu
     const chord = Math.hypot(dx, dz);
     let nx = -dz / (chord || 1); let nz = dx / (chord || 1);
     if (nx * -mx + nz * -mz < 0) { nx = -nx; nz = -nz; }
-    buildStandSection(cd.grp, mx, mz, Math.atan2(nx, nz), Math.max(6.0, chord - 1.2), cd.pal, cd.seed, true);
+    buildStandSection(cd.grp, mx, mz, Math.atan2(nx, nz), Math.max(7.2, chord + 0.6), cd.pal, cd.seed, true);
   }
 
+  // [OUTER_BOWL_ENCLOSURE]
+  const outerWallMat = new THREE.MeshStandardMaterial({ color: 0x0b1320, roughness: 0.9, metalness: 0.08 });
+  for (const [ox, oz, ow, od] of [[0,-34.2,92,1.2],[0,34.2,92,1.2],[-46.2,0,1.2,69.6],[46.2,0,1.2,69.6]] as [number,number,number,number][]) {
+    const w = new THREE.Mesh(new THREE.BoxGeometry(ow, 7.4, od), outerWallMat);
+    w.position.set(ox, 3.7, oz); w.castShadow = false; w.receiveShadow = true; scene.add(w);
+  }
   const fallbackCrowd = primary ?? new THREE.InstancedMesh(torsoGeo, torsoMat, 1);
 
   const applyMood = (mood: StadiumMood) => {
@@ -1552,7 +1536,7 @@ export function buildStadium(
   scene.add(hemi);
 
   const sun = new THREE.DirectionalLight(0xfff6e0, 2.05);
-  sun.position.set(18, 42, 22);
+  sun.position.set(16, 42, 20);
   sun.castShadow = !isSoftwareGl;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.bias = -0.00035;
@@ -1560,10 +1544,10 @@ export function buildStadium(
   sun.shadow.radius = 2.0;
   {
     const sc = sun.shadow.camera;
-    sc.left = -56;
-    sc.right = 56;
-    sc.top = 38;
-    sc.bottom = -38;
+    sc.left = -44;
+    sc.right = 44;
+    sc.top = 30;
+    sc.bottom = -30;
     sc.near = 2;
     sc.far = 145;
     sc.updateProjectionMatrix();
@@ -1612,7 +1596,7 @@ export function buildStadium(
     envMapIntensity: 0.28,
   });
   const apron = new THREE.Mesh(
-    new THREE.PlaneGeometry(120, 82),
+    ensureUv1(new THREE.PlaneGeometry(98, 70)),
     apronMat,
   );
   apron.rotation.x = -Math.PI / 2;
@@ -1620,6 +1604,21 @@ export function buildStadium(
   apron.receiveShadow = true;
   apron.frustumCulled = true;
   scene.add(apron);
+  // [BAKED_STADIUM_LIGHTING_V3]
+  const bakedPitchAO: Record<StadiumMood, THREE.CanvasTexture> = {
+    Night: createBakedPitchShadowMap(maxAniso, 'Night'),
+    Dusk: createBakedPitchShadowMap(maxAniso, 'Dusk'),
+    Day: createBakedPitchShadowMap(maxAniso, 'Day'),
+  };
+  const bakedApronAO: Record<StadiumMood, THREE.CanvasTexture> = {
+    Night: createBakedApronShadowMap(maxAniso, 'Night'),
+    Dusk: createBakedApronShadowMap(maxAniso, 'Dusk'),
+    Day: createBakedApronShadowMap(maxAniso, 'Day'),
+  };
+  pitchMat.aoMap = bakedPitchAO['Night']; pitchMat.aoMapIntensity = 0.88;
+  (apronMat as THREE.MeshStandardMaterial).aoMap = bakedApronAO['Night'];
+  (apronMat as THREE.MeshStandardMaterial).aoMapIntensity = 0.92;
+
 
   // Outer stadium concourse & natural textured parkland horizon (640m x 520m)
   const outerTex = createOuterGroundTexture(maxAniso);
@@ -1659,11 +1658,11 @@ export function buildStadium(
     const pivot = new THREE.Group();
     pivot.position.set(cx, 0, cz);
     const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.castShadow = true;
+    pole.castShadow = false;
     pivot.add(pole);
     const fl = new THREE.Mesh(flagGeo, flagMat);
     fl.position.set(0, 1.32, 0);
-    fl.castShadow = true;
+    fl.castShadow = false;
     pivot.add(fl);
     scene.add(pivot);
     flagPivots.push(pivot);
@@ -1692,12 +1691,12 @@ export function buildStadium(
     metalness: 0.25,
   });
   const adBoards: THREE.Mesh[] = [];
-  const adLongGeo = new THREE.BoxGeometry(74, 0.96, 0.26);
-  const adShortGeo = new THREE.BoxGeometry(0.26, 0.96, 48);
+  const adLongGeo = new THREE.BoxGeometry(70.6, 0.96, 0.26);
+  const adShortGeo = new THREE.BoxGeometry(0.26, 0.96, 46.4);
   const northAd = new THREE.Mesh(adLongGeo, adMat);
-  northAd.position.set(0, 0.48, -25.5);
+  northAd.position.set(0, 0.48, -23.4);
   const southAd = new THREE.Mesh(adLongGeo, adMat);
-  southAd.position.set(0, 0.48, 25.5);
+  southAd.position.set(0, 0.48, 23.4);
   const westAd = new THREE.Mesh(adShortGeo, adMat);
   westAd.position.set(-39.5, 0.48, 0);
   const eastAd = new THREE.Mesh(adShortGeo, adMat);
@@ -2186,6 +2185,8 @@ export function buildStadium(
 
   const applyMood = (mood: StadiumMood) => {
     __procBowlMood = mood;
+    pitchMat.aoMap = bakedPitchAO[mood];
+    (apronMat as THREE.MeshStandardMaterial).aoMap = bakedApronAO[mood];
     __procBowl?.applyMood(mood);
     curMood = mood;
     if (mood === 'Night') {
@@ -2475,6 +2476,11 @@ export function buildStadium(
   };
 
   
+  // [STATIC_SHADOW_BAKE_CULL]
+  for (const grp of [northGroup, southGroup, westGroup, eastGroup, nwCorner, neCorner, swCorner, seCorner]) {
+    grp.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = false; });
+  }
+  for (const ab of adBoards) ab.castShadow = false;
   // === PROCEDURAL_STADIUM_UPGRADE_V1_WIRE ===
   try {
     __procBowl = createProceduralStadiumBowl({
