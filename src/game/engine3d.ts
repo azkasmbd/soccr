@@ -7896,75 +7896,152 @@ export class ApexPitchEngine {
   }
 
 
-  // === [CHARGE_BAR_SYNC_V7] Bar Shoot/Skill minimalis tepat di bawah kaki pemain ===
+  // === [CHARGE_BAR_SYNC_V8] Desain 3 bar seragam, tanpa tulisan, sekat pembeda, replace sprint ===
+  private _v8ShootLastActive = false;
+  private _v8ShootCh = 0;
+  private _v8SkillLastActive = false;
+  private _v8LastSyncMs = 0;
+
+  private _applyUnifiedBarStyle(el: HTMLDivElement): void {
+    el.style.width = '54px';
+    el.style.height = '6px';
+    el.style.background = 'rgba(6, 12, 21, 0.80)';
+    el.style.border = '1px solid rgba(255, 255, 255, 0.34)';
+    el.style.borderRadius = '3px';
+    el.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.45)';
+    el.style.overflow = 'hidden';
+    el.style.clipPath = 'none';
+    el.style.zIndex = '40';
+  }
+
+  private _setBarTicks(pcts: readonly number[]): void {
+    if (!this.shBar) return;
+    let ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v8-tick');
+    if (ticks.length < 4) {
+      for (let i = ticks.length; i < 4; i++) {
+        const t = document.createElement('div');
+        t.className = 'v8-tick';
+        this.shBar.appendChild(t);
+      }
+      ticks = this.shBar.querySelectorAll<HTMLDivElement>('.v8-tick');
+    }
+    for (let i = 0; i < ticks.length; i++) {
+      if (i < pcts.length) {
+        ticks[i].style.display = 'block';
+        ticks[i].style.left = `${pcts[i]}%`;
+      } else {
+        ticks[i].style.display = 'none';
+      }
+    }
+  }
+
   private syncActionChargeBar(): void {
     if (!this.shBar || !this.shFill) return;
     if (this.M.mode === 'DEMO' || this.M.mode === 'PENALTY' || this.M.ph === 'PEN_SHOOT') return;
     if (this.M.ph !== 'PLAYING' && this.M.ph !== 'SET_PIECE') {
       this.shBar.style.display = 'none';
+      if (this.stBar) this.stBar.style.display = 'none';
       return;
     }
+
+    const nowMs = performance.now();
+    const dt = this._v8LastSyncMs > 0 ? clamp((nowMs - this._v8LastSyncMs) / 1000, 0.001, 0.05) : FDT;
+    this._v8LastSyncMs = nowMs;
 
     const pIdx = this.M.act[0];
     const p = pIdx >= 0 && pIdx < this.pl.length ? this.pl[pIdx] : null;
     if (!p || p.off) {
       this.shBar.style.display = 'none';
+      if (this.stBar) this.stBar.style.display = 'none';
       return;
     }
+
+    const ballOwner = this.bl.ow >= 0 && this.bl.ow < this.pl.length ? this.pl[this.bl.ow] : null;
+    const oppOwnsBall = Boolean(ballOwner && ballOwner.tm !== p.tm);
+    const distBall = Math.hypot(this.bl.x - p.x, this.bl.y - p.y);
+    const canActOnBall = !oppOwnsBall && (this.bl.ow === p.id || distBall <= 72);
 
     const shootKeyHeld = Boolean(this.kDown[this.keys.p1.shoot] || this.vIn.sh);
     const skillKeyHeld = Boolean(this.skHeld || this.skMobHeld || this.kDown[this.keys.p1.skill]);
-    const ownOrClose = this.bl.ow === p.id || Math.hypot(this.bl.x - p.x, this.bl.y - p.y) <= 68;
-    const isShootBar = Boolean(p.isCh || this.localIsCh || (shootKeyHeld && ownOrClose && this.M.ph === 'PLAYING'));
-    const isSkillBar = Boolean(!isShootBar && skillKeyHeld && ownOrClose && this.M.ph === 'PLAYING');
 
-    if (!isShootBar && !isSkillBar) {
-      return;
+    const isShootBar = Boolean(p.isCh || this.localIsCh || (shootKeyHeld && canActOnBall && this.M.ph === 'PLAYING'));
+    if (isShootBar) {
+      if (p.isCh && p.chT > 0.02) {
+        this._v8ShootCh = clamp(p.chT, 0.04, 1);
+      } else if (this.localIsCh && this.localChT > 0.02) {
+        this._v8ShootCh = clamp(this.localChT, 0.04, 1);
+      } else {
+        this._v8ShootCh = clamp(this._v8ShootCh + C.ct.chRate * dt, 0.04, 1);
+      }
+      if (!p.isCh && shootKeyHeld && canActOnBall && this.M.ph === 'PLAYING' && this.M.mode !== 'ONLINE') {
+        p.isCh = true;
+        p.chT = this._v8ShootCh;
+      } else if (p.isCh && shootKeyHeld && p.chT < this._v8ShootCh) {
+        p.chT = this._v8ShootCh;
+      }
+      this._v8ShootLastActive = true;
+    } else if (this._v8ShootLastActive) {
+      this._v8ShootLastActive = false;
+      this._v8ShootCh = 0;
     }
 
-    if (!this.shBar.parentElement && this.overlayEl) {
-      this.overlayEl.appendChild(this.shBar);
+    const isSkillBar = Boolean(!isShootBar && skillKeyHeld && canActOnBall && this.M.ph === 'PLAYING');
+    if (isSkillBar) {
+      if (!this.skMobHeld) {
+        this.skHoldT = clamp(this.skHoldT + dt * 1.45, 0.05, 1);
+        this.skHeld = true;
+      }
+      this._v8SkillLastActive = true;
+    } else if (this._v8SkillLastActive && !skillKeyHeld) {
+      this._v8SkillLastActive = false;
     }
 
-    // Proyeksi tepat di bawah sepatu pemain (+14px layar ke bawah, lebar 48px -> offset -24px)
     this._v.set(wx(p.x), wy(p.z) + 0.02, wz(p.y));
     this._v.project(this.cam3D);
     if (this._v.z < -1 || this._v.z > 1) {
       this.shBar.style.display = 'none';
+      if (this.stBar) this.stBar.style.display = 'none';
       return;
     }
-    const sx = clamp((this._v.x * 0.5 + 0.5) * this.vpW, 34, this.vpW - 34);
-    const sy = clamp((-this._v.y * 0.5 + 0.5) * this.vpH + 14, 18, this.vpH - 22);
+    const sx = Math.round(clamp((this._v.x * 0.5 + 0.5) * this.vpW, 34, this.vpW - 34) - 27);
+    const sy = Math.round(clamp((-this._v.y * 0.5 + 0.5) * this.vpH + 14, 18, this.vpH - 18));
 
-    this.shBar.style.display = 'block';
-    this.shBar.style.opacity = '1';
-    this.shBar.style.visibility = 'visible';
-    this.shBar.style.overflow = 'visible';
-    this.shBar.style.zIndex = '40';
-    this.shBar.style.width = '48px';
-    this.shBar.style.height = '4px';
-    this.shBar.style.transform = `translate3d(${Math.round(sx - 24)}px, ${Math.round(sy)}px, 0)`;
+    if (this.shZoneLabelEl) {
+      this.shZoneLabelEl.textContent = '';
+      this.shZoneLabelEl.style.display = 'none';
+    }
+    if (this.shSweet) this.shSweet.style.display = 'none';
 
-    if (isShootBar) {
-      const ch = clamp(p.isCh ? p.chT : (this.localIsCh ? this.localChT : p.chT), 0.05, 1);
-      const z = getShotBarZone(ch);
-      this.shFill.style.width = `${Math.round(ch * 100)}%`;
-      this.shFill.style.background = z.color;
-      this.shBar.style.borderColor = 'rgba(255,255,255,0.28)';
-      if (this.shZoneLabelEl) {
-        this.shZoneLabelEl.textContent = z.label.replace(' / POKE', '');
-        this.shZoneLabelEl.style.color = z.color;
+    if (isShootBar || isSkillBar) {
+      if (this.stBar) this.stBar.style.display = 'none';
+      if (!this.shBar.parentElement && this.overlayEl) this.overlayEl.appendChild(this.shBar);
+      this._applyUnifiedBarStyle(this.shBar);
+      this.shBar.style.display = 'block';
+      this.shBar.style.opacity = '1';
+      this.shBar.style.visibility = 'visible';
+      this.shBar.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+
+      if (isShootBar) {
+        const ch = clamp(p.isCh ? p.chT : this._v8ShootCh, 0.04, 1);
+        const z = getShotBarZone(ch);
+        this.shFill.style.width = `${Math.round(ch * 100)}%`;
+        this.shFill.style.background = z.color;
+        this.shFill.style.borderRadius = '2px';
+        this._setBarTicks([30, 58, 80, 94]);
+      } else {
+        const skCh = clamp(this.skMobHeld ? this.skMobDrag01 : this.skHoldT, 0.05, 1);
+        const col = skCh < 0.42 ? '#e879f9' : skCh < 0.72 ? '#38bdf8' : '#34d399';
+        this.shFill.style.width = `${Math.round(skCh * 100)}%`;
+        this.shFill.style.background = col;
+        this.shFill.style.borderRadius = '2px';
+        this._setBarTicks([42, 72]);
       }
     } else {
-      const skCh = clamp(this.skMobHeld ? this.skMobDrag01 : this.skHoldT, 0.08, 1);
-      const label = skCh < 0.42 ? 'GOCEK' : skCh < 0.72 ? 'FLICK' : 'PASS';
-      const col = skCh < 0.42 ? '#e879f9' : skCh < 0.72 ? '#38bdf8' : '#34d399';
-      this.shFill.style.width = `${Math.round(skCh * 100)}%`;
-      this.shFill.style.background = col;
-      this.shBar.style.borderColor = 'rgba(255,255,255,0.28)';
-      if (this.shZoneLabelEl) {
-        this.shZoneLabelEl.textContent = label;
-        this.shZoneLabelEl.style.color = col;
+      this.shBar.style.display = 'none';
+      if (this.stBar && this.stBar.style.display !== 'none') {
+        this._applyUnifiedBarStyle(this.stBar);
+        this.stBar.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+        if (this.stFill) this.stFill.style.borderRadius = '2px';
       }
     }
   }
